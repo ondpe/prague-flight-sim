@@ -301,10 +301,11 @@ export class MobileFlightController {
     this.gyroHasSignal = true;
 
     // Gimbal-lock-free roll & pitch from screen-space DOWN gravity vector:
-    // - Tilt right edge DOWN -> gravity has +sx component (gx > 0) -> positive roll (right bank / right steer)
-    // - Tilt top of screen BACK toward user (screen faces sky more) -> gravity points into screen (gz < 0) -> -gz increases -> positive pitch (pull stick / nose up)
+    // - Tilt right edge DOWN -> gx > 0 -> positive roll (right bank / right steer)
+    // - Tilt top edge TOWARD user -> gz increases -> positive pitch (pull stick / nose up)
+    // - Tilt bottom edge TOWARD user -> gz decreases -> negative pitch (push stick / nose down)
     this.rawRollDeg = Math.atan2(this.gx, Math.max(0.15, -this.gy)) * RAD_TO_DEG;
-    this.rawPitchDeg = Math.atan2(-this.gz, Math.hypot(this.gx, this.gy)) * RAD_TO_DEG;
+    this.rawPitchDeg = Math.atan2(this.gz, Math.hypot(this.gx, this.gy)) * RAD_TO_DEG;
 
     if (this.needsAutoCalibrate) {
       this.neutralPitchDeg = this.rawPitchDeg;
