@@ -545,20 +545,50 @@ body.mobile-mode {
 }
 
 body.mobile-mode #top-bar {
-  padding: 4px max(8px, env(safe-area-inset-right)) 4px max(8px, env(safe-area-inset-left));
-  gap: 5px;
+  padding: 3px max(8px, env(safe-area-inset-right)) 3px max(8px, env(safe-area-inset-left));
+  gap: 4px;
   flex-wrap: nowrap;
-  overflow-x: auto;
+  height: 34px;
+  overflow: hidden;
 }
 
-body.mobile-mode .brand {
+body.mobile-mode .bar-group {
+  flex-wrap: nowrap;
+  gap: 4px;
+}
+
+body.mobile-mode .brand,
+body.mobile-mode .bar-field .ui-ico,
+body.mobile-mode #btn-autoyaw,
+body.mobile-mode #btn-help {
   display: none;
 }
 
 body.mobile-mode .bar-field select {
-  max-width: 118px;
-  padding: 3px 5px;
-  font-size: 11px;
+  max-width: 96px;
+  padding: 2px 4px;
+  font-size: 10.5px;
+  height: 24px;
+}
+
+body.mobile-mode #sel-aircraft {
+  max-width: 82px;
+}
+
+body.mobile-mode #sel-ils {
+  max-width: 78px;
+}
+
+body.mobile-mode .icon-btn {
+  width: 25px;
+  height: 24px;
+}
+
+body.mobile-mode .wx-btn {
+  height: 24px;
+  padding: 0 5px;
+  font-size: 10.5px;
+  gap: 3px;
 }
 
 body.mobile-mode #instruments .dial-row,
@@ -579,13 +609,13 @@ body.mobile-mode #instruments {
 
 .mob-side {
   position: fixed;
-  top: 44px;
-  bottom: max(12px, env(safe-area-inset-bottom));
+  top: 38px;
+  bottom: max(10px, env(safe-area-inset-bottom));
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   pointer-events: none;
 }
 
@@ -817,6 +847,67 @@ body.mobile-mode #instruments {
 .rotate-card span {
   font-size: 12.5px;
   color: #94a3b8;
+}
+
+.crash-card {
+  width: min(390px, 92vw);
+  text-align: center;
+  border-color: rgba(248, 113, 113, 0.55);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.crash-badge {
+  background: rgba(239, 68, 68, 0.22);
+  border: 1px solid #f87171;
+  color: #fecaca;
+  font-family: monospace;
+  font-weight: 800;
+  font-size: 12px;
+  letter-spacing: 0.14em;
+  padding: 3px 12px;
+  border-radius: 999px;
+}
+
+.crash-title {
+  font-size: 17px;
+  font-weight: 800;
+  color: #f8fafc;
+}
+
+.crash-detail {
+  font-size: 12.5px;
+  color: #9fb2c7;
+  line-height: 1.4;
+}
+
+.crash-stats {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px;
+  border-radius: 8px;
+  background: rgba(7, 11, 18, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  font-family: monospace;
+  font-size: 12px;
+  color: #cbd5e1;
+}
+
+.crash-stats b {
+  color: #f87171;
+}
+
+.crash-actions {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+  justify-content: center;
+  margin-top: 2px;
 }
 
 @media (orientation: portrait) {

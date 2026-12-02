@@ -458,6 +458,54 @@ async function bootstrap(): Promise<void> {
     mobileCtrl.setEnabled(true, true);
   }
 
+  // Crash report modal mounted directly on document.body
+  document.getElementById('crash-modal')?.remove();
+  const crashModal = document.createElement('div');
+  crashModal.id = 'crash-modal';
+  crashModal.className = 'help-modal hidden';
+  crashModal.innerHTML = `
+    <div class="help-card crash-card">
+      <div class="crash-badge">HAVÁRIE</div>
+      <div id="crash-title" class="crash-title"></div>
+      <div id="crash-detail" class="crash-detail"></div>
+      <div id="crash-stats" class="crash-stats"></div>
+      <div class="crash-actions">
+        <button id="btn-crash-reset" class="bar-btn mob-go-btn">↻ Znovu na start</button>
+        <button id="btn-crash-map" class="bar-btn">Mapa ČR</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(crashModal);
+  const crashTitleEl = crashModal.querySelector('#crash-title') as HTMLElement;
+  const crashDetailEl = crashModal.querySelector('#crash-detail') as HTMLElement;
+  const crashStatsEl = crashModal.querySelector('#crash-stats') as HTMLElement;
+
+  let crashShown = false;
+  let crashShakeSec = 0;
+
+  const hideCrashModal = () => {
+    crashShown = false;
+    crashShakeSec = 0;
+    crashModal.classList.add('hidden');
+  };
+
+  (crashModal.querySelector('#btn-crash-reset') as HTMLButtonElement).addEventListener('click', () => {
+    hideCrashModal();
+    applyPreset(currentPreset);
+  });
+  (crashModal.querySelector('#btn-crash-map') as HTMLButtonElement).addEventListener('click', () => {
+    hideCrashModal();
+    applyPreset(currentPreset);
+    if (!navMap.open) toggleNavMap();
+  });
+  window.addEventListener('keydown', (e) => {
+    if (crashShown && (e.code === 'Enter' || e.code === 'Space' || e.code === 'Backspace')) {
+      e.preventDefault();
+      hideCrashModal();
+      applyPreset(currentPreset);
+    }
+  });
+
   applyPreset(currentPreset);
 
   // PHASES 2–4: Progressive non-blocking background streaming (priority: VFR infra -> landcover -> adaptive 3D buildings)
@@ -528,7 +576,34 @@ async function bootstrap(): Promise<void> {
       }
     }
 
+    // Trigger crash modal, audio thud & brief camera shake once on impact
+    if (fdm.crashed && !crashShown && fdm.crashReport) {
+      crashShown = true;
+      crashShakeSec = 0.4;
+      if (controls.pointerLocked) document.exitPointerLock?.();
+      audio.playCrash();
+      const r = fdm.crashReport;
+      crashTitleEl.textContent = r.title;
+      crashDetailEl.textContent = r.detail;
+      crashStatsEl.innerHTML = `
+        <span><b>${r.iasKt}</b> kt</span>
+        <span><b>${r.vsiFpm}</b> fpm</span>
+        <span><b>${r.gLoad.toFixed(1)}</b> G</span>
+        <span><b>${r.rollDeg}°</b> roll</span>
+      `;
+      crashModal.classList.remove('hidden');
+    } else if (!fdm.crashed && crashShown) {
+      hideCrashModal();
+    }
+
     fdm.getEyeWorldPosition(eyePos);
+    if (crashShakeSec > 0) {
+      crashShakeSec = Math.max(0, crashShakeSec - frameDt);
+      const amp = (crashShakeSec / 0.4) * 0.65;
+      eyePos.x += (Math.random() - 0.5) * amp;
+      eyePos.y += (Math.random() - 0.5) * amp;
+      eyePos.z += (Math.random() - 0.5) * amp;
+    }
     camera.position.copy(eyePos);
     camera.quaternion.copy(fdm.orientation);
     skyDome.position.copy(eyePos);
@@ -572,7 +647,7 @@ async function bootstrap(): Promise<void> {
       wind.speedKt,
     );
     navMap.updateAircraft(fdm.position.x, fdm.position.z, telemetry.headingDeg);
-    audio.update(telemetry.rpm, controls.state.engineOn, telemetry.iasKt, telemetry.stallWarning);
+    audio.update(telemetry.rpm, controls.state.engineOn && !fdm.crashed, telemetry.iasKt, telemetry.stallWarning);
 
     renderer.render(scene, camera);
   }

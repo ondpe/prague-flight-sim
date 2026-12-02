@@ -247,24 +247,25 @@ export class MobileFlightController {
     const mag = Math.hypot(ax, ay, az);
     if (mag < 2) return;
 
-    // Determine landscape screen orientation angle (90 = top-left, 270/-90 = top-right)
+    // Determine landscape screen orientation angle (90 = Dynamic Island / top on LEFT, 270 = top on RIGHT)
     const rawAngle =
       typeof screen.orientation?.angle === 'number'
         ? screen.orientation.angle
         : ((window as unknown as { orientation?: number }).orientation ?? 90);
     const angle = ((rawAngle % 360) + 360) % 360;
 
-    // Map device accelerometer axes to landscape screen coordinates (sx=right, sy=up, sz=out of screen)
+    // Map device accelerometer axes to landscape screen coordinates (sx=right, sy=up, sz=out toward eyes):
+    // Portrait device axes: +X = right edge, +Y = top edge (Dynamic Island), +Z = out of screen.
+    // Rotating phone 90° CCW (angle=90, top on LEFT): +X points UP (+sy), +Y points LEFT (-sx).
+    // Rotating phone 90° CW  (angle=270, top on RIGHT): +X points DOWN (-sy), +Y points RIGHT (+sx).
     let sx: number;
     let sy: number;
     let sz: number;
     if (angle === 270) {
-      // Top edge of phone is on the RIGHT
       sx = ay;
-      sy = ax;
+      sy = -ax;
       sz = az;
     } else if (angle === 0) {
-      // Portrait fallback
       sx = ax;
       sy = ay;
       sz = az;
@@ -273,14 +274,16 @@ export class MobileFlightController {
       sy = -ay;
       sz = az;
     } else {
-      // Standard landscape (angle === 90, top edge of phone on the LEFT)
+      // Standard landscape (angle === 90, top edge on the LEFT)
       sx = -ay;
-      sy = -ax;
+      sy = ax;
       sz = az;
     }
 
-    // Auto-detect iOS vs Android gravity vector sign on first calibration:
-    // When holding phone normally upright in landscape, gravity pulls DOWN toward bottom of screen (sy < 0).
+    // Auto-detect iOS vs Android gravity sign on first calibration:
+    // We normalize the vector so it ALWAYS points DOWN toward Earth (sy < 0 when held upright).
+    // On iOS CoreMotion, accelerationIncludingGravity already points DOWN -> sy < 0 -> gravitySign = +1.
+    // On Android W3C, it points UP (reaction force) -> sy > 0 -> gravitySign = -1.
     if (this.needsAutoCalibrate && Math.abs(sy) > 1.5) {
       this.gravitySign = sy > 0 ? -1 : 1;
     }
@@ -297,11 +300,11 @@ export class MobileFlightController {
     this.gz += (nz - this.gz) * alpha;
     this.gyroHasSignal = true;
 
-    // Gimbal-lock-free roll & pitch from screen-space gravity vector:
-    // Tilting right side down -> gx > 0 -> positive roll (bank right)
-    // Tilting top of screen back toward user -> gz increases -> positive pitch (pull stick back / nose up)
+    // Gimbal-lock-free roll & pitch from screen-space DOWN gravity vector:
+    // - Tilt right edge DOWN -> gravity has +sx component (gx > 0) -> positive roll (right bank / right steer)
+    // - Tilt top of screen BACK toward user (screen faces sky more) -> gravity points into screen (gz < 0) -> -gz increases -> positive pitch (pull stick / nose up)
     this.rawRollDeg = Math.atan2(this.gx, Math.max(0.15, -this.gy)) * RAD_TO_DEG;
-    this.rawPitchDeg = Math.atan2(this.gz, Math.hypot(this.gx, this.gy)) * RAD_TO_DEG;
+    this.rawPitchDeg = Math.atan2(-this.gz, Math.hypot(this.gx, this.gy)) * RAD_TO_DEG;
 
     if (this.needsAutoCalibrate) {
       this.neutralPitchDeg = this.rawPitchDeg;
@@ -312,7 +315,7 @@ export class MobileFlightController {
     const dRoll = this.rawRollDeg - this.neutralRollDeg;
     const dPitch = this.rawPitchDeg - this.neutralPitchDeg;
 
-    const maxRollDeg = 28;
+    const maxRollDeg = 30;
     const maxPitchDeg = 22;
     this.controls.gyroRoll = Math.max(-1, Math.min(1, dRoll / maxRollDeg));
     this.controls.gyroPitch = Math.max(-1, Math.min(1, dPitch / maxPitchDeg));

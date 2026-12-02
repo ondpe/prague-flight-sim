@@ -107,4 +107,37 @@ export class EngineAudio {
 
     this.stallGain.gain.setTargetAtTime(stallWarning ? 0.025 : 0, t, 0.03);
   }
+
+  /** Short synthesized impact thud on crash (no external audio assets) */
+  playCrash(): void {
+    if (!this.enabled || !this.ctx) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    const len = Math.floor(ctx.sampleRate * 0.45);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const ch = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      const env = Math.exp(-i / (ctx.sampleRate * 0.11));
+      ch[i] = (Math.random() * 2 - 1) * env;
+    }
+
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+
+    const lpf = ctx.createBiquadFilter();
+    lpf.type = 'lowpass';
+    lpf.frequency.setValueAtTime(340, now);
+    lpf.frequency.exponentialRampToValueAtTime(55, now + 0.4);
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.45, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.44);
+
+    src.connect(lpf);
+    lpf.connect(g);
+    g.connect(ctx.destination);
+    src.start(now);
+    src.stop(now + 0.45);
+  }
 }

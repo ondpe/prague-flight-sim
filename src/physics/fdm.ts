@@ -70,6 +70,16 @@ export interface AircraftTelemetry {
   fpvYawRad: number;
 }
 
+export interface CrashReport {
+  reason: 'impact' | 'gear_up' | 'attitude' | 'overstress';
+  title: string;
+  detail: string;
+  iasKt: number;
+  vsiFpm: number;
+  gLoad: number;
+  rollDeg: number;
+}
+
 const _vTmp1 = new THREE.Vector3();
 const _vTmp2 = new THREE.Vector3();
 const _vForce = new THREE.Vector3();
@@ -106,6 +116,12 @@ export class FlightDynamicsModel {
   private smoothGLoad = 1;
   private lastNonGravBodyAcc = new THREE.Vector3(0, G, 0);
   onGround = true;
+
+  /** Crash detection state */
+  crashed = false;
+  crashReport: CrashReport | null = null;
+  private crashGraceSec = 0.8;
+  private overspeedSec = 0;
 
   constructor(spec: AircraftSpec) {
     this.spec = spec;
@@ -145,10 +161,21 @@ export class FlightDynamicsModel {
     this.smoothSlipBall = 0;
     this.smoothGLoad = 1;
     this.lastNonGravBodyAcc.set(0, G, 0);
+    this.crashed = false;
+    this.crashReport = null;
+    this.crashGraceSec = 0.8;
+    this.overspeedSec = 0;
   }
 
   /** Advance physics by one fixed step (recommended dt = 1/120 s) */
   step(dt: number, inputs: ControlInputs, terrain: TerrainQuery, wind: WindSample = ZERO_WIND): void {
+    if (this.crashed) {
+      this.rpm = Math.max(0, this.rpm - dt * 1400);
+      return;
+    }
+    if (this.crashGraceSec > 0) this.crashGraceSec -= dt;
+    const wasOnGround = this.onGround;
+    const preStepVy = this.velocity.y;
     const spec = this.spec;
     const atm = sampleISA(this.position.y);
 
@@ -351,10 +378,12 @@ export class FlightDynamicsModel {
     this.velocity.addScaledVector(_vWorldForce, dt / spec.massKg);
     this.position.addScaledVector(this.velocity, dt);
 
-    // Safety floor so aircraft never falls through terrain even on hard impact or gear-up belly landing
+    // Safety floor so aircraft never falls through terrain + crash detection triggers
     const cgGround = terrain.sample(this.position.x, this.position.z);
     const minCgY = cgGround.heightM + 0.65;
+    let bellyHit = false;
     if (this.position.y < minCgY) {
+      bellyHit = true;
       this.position.y = minCgY;
       if (this.velocity.y < 0) this.velocity.y = 0;
       this.velocity.x *= 1 - Math.min(0.5, dt * 2.5);
@@ -387,6 +416,80 @@ export class FlightDynamicsModel {
         Math.cos(halfAngle),
       );
       this.orientation.multiply(_qDelta).normalize();
+    }
+
+    // 6. Crash detection (after initial post-reset settling grace period)
+    if (this.crashGraceSec <= 0) {
+      _forward.set(0, 0, -1).applyQuaternion(this.orientation);
+      _right.set(1, 0, 0).applyQuaternion(this.orientation);
+      _up.set(0, 1, 0).applyQuaternion(this.orientation);
+
+      const pitchDeg = Math.asin(Math.max(-1, Math.min(1, _forward.y))) * RAD_TO_DEG;
+      const rollDeg = Math.atan2(-_right.y, _up.y) * RAD_TO_DEG;
+      const iasKt = tasToIas(vAirBody.length(), atm.density) * MPS_TO_KT;
+      const vsiFpm = preStepVy * MPS_TO_FPM;
+      const groundSpdKt = Math.hypot(this.velocity.x, this.velocity.z) * MPS_TO_KT;
+      const aglNow = this.position.y - cgGround.heightM;
+
+      const triggerCrash = (reason: CrashReport['reason'], title: string, detail: string) => {
+        this.crashed = true;
+        this.velocity.set(0, 0, 0);
+        this.angularVelocity.set(0, 0, 0);
+        this.crashReport = {
+          reason,
+          title,
+          detail,
+          iasKt: Math.round(iasKt),
+          vsiFpm: Math.round(vsiFpm),
+          gLoad: Math.round(this.smoothGLoad * 10) / 10,
+          rollDeg: Math.round(rollDeg),
+        };
+      };
+
+      // A) Belly / gear-up landing
+      if (bellyHit && spec.retractableGear && this.gearPosition < 0.65 && groundSpdKt > 18) {
+        triggerCrash('gear_up', 'Přistání bez podvozku', 'Podvozek nebyl před dotykem se zemí vysunut.');
+      }
+      // B) Hard vertical impact on touchdown or terrain collision
+      else if (((!wasOnGround && this.onGround) || bellyHit) && preStepVy < -4.8) {
+        triggerCrash(
+          'impact',
+          'Tvrdý náraz do terénu',
+          `Vertikální rychlost při dotyku ${Math.round(vsiFpm)} fpm překročila limit podvozku.`,
+        );
+      }
+      // C) Wingstrike, nose-in impact, or rollover near/on ground
+      else if (
+        (this.onGround || aglNow < 1.8) &&
+        (Math.abs(rollDeg) > 42 || pitchDeg < -24 || _up.y < 0.35)
+      ) {
+        triggerCrash(
+          'attitude',
+          'Náraz křídlem / převrácení',
+          `Extrémní poloha u země (náklon ${Math.round(rollDeg)}°, sklon ${Math.round(pitchDeg)}°).`,
+        );
+      }
+      // D) Severe structural overspeed (> 1.25 * Vne sustained) or extreme G-load
+      else {
+        if (iasKt > spec.speedsKt.vne * 1.25) {
+          this.overspeedSec += dt;
+        } else {
+          this.overspeedSec = Math.max(0, this.overspeedSec - dt * 2);
+        }
+        if (this.overspeedSec > 1.0) {
+          triggerCrash(
+            'overstress',
+            'Překročení max. rychlosti (Vne)',
+            `Rychlost ${Math.round(iasKt)} kt výrazně překročila konstrukční limit ${spec.speedsKt.vne} kt.`,
+          );
+        } else if (!this.onGround && (this.smoothGLoad > 6.5 || this.smoothGLoad < -3.5)) {
+          triggerCrash(
+            'overstress',
+            'Konstrukční přetížení draku',
+            `Přetížení ${this.smoothGLoad.toFixed(1)} G překročilo pevnost křídla.`,
+          );
+        }
+      }
     }
   }
 
