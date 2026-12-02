@@ -35,6 +35,7 @@ export class MobileFlightController {
   private readonly startOverlay: HTMLElement;
   private readonly rotateOverlay: HTMLElement;
 
+  private readonly barHandle: HTMLElement;
   private readonly btnEngine: HTMLButtonElement;
   private readonly throttleTrack: HTMLElement;
   private readonly throttleFill: HTMLElement;
@@ -50,6 +51,8 @@ export class MobileFlightController {
   private readonly startStatusEl: HTMLElement;
 
   enabled = false;
+  private topBarOpen = false;
+  private topBarHideTimer: number | null = null;
   private gyroListening = false;
   private gyroHasSignal = false;
   private needsAutoCalibrate = true;
@@ -81,6 +84,10 @@ export class MobileFlightController {
     this.rootEl.id = 'mobile-cockpit';
     this.rootEl.className = 'mobile-cockpit hidden';
     this.rootEl.innerHTML = `
+      <button id="mobile-bar-handle" class="mobile-bar-handle" type="button" aria-label="Otevřít horní lištu" title="Otevřít menu">
+        <span class="mobile-bar-pill"></span>
+      </button>
+
       <div class="mob-side mob-left">
         <button id="mob-engine" class="mob-btn mob-eng ok" title="Motor">${ICO_POWER}</button>
         <div id="mob-thr-track" class="mob-thr-track" title="Tah motoru">
@@ -116,7 +123,7 @@ export class MobileFlightController {
         <div class="mobile-start-title">Mobilní kokpit (Gyroskop)</div>
         <div class="mobile-start-sub">
           Nakláněj telefon v <b>landscape</b> režimu pro řízení.<br/>
-          Vlevo plyn, vpravo klapky a brzdy • Auto-Yaw zapnut.
+          Vlevo plyn, vpravo klapky a brzdy • Menu tapnutím u horní hrany.
         </div>
         <div class="mobile-start-actions">
           <button id="mob-start-go" class="bar-btn mob-go-btn">✈ Letět (aktivovat gyroskop)</button>
@@ -139,6 +146,7 @@ export class MobileFlightController {
     `;
     document.body.appendChild(this.rotateOverlay);
 
+    this.barHandle = this.rootEl.querySelector('#mobile-bar-handle') as HTMLElement;
     this.btnEngine = this.rootEl.querySelector('#mob-engine') as HTMLButtonElement;
     this.throttleTrack = this.rootEl.querySelector('#mob-thr-track') as HTMLElement;
     this.throttleFill = this.rootEl.querySelector('#mob-thr-fill') as HTMLElement;
@@ -154,7 +162,94 @@ export class MobileFlightController {
     this.startStatusEl = this.startOverlay.querySelector('#mob-start-status') as HTMLElement;
 
     this.bindTouchControls();
+    this.bindTopBarAutoHide();
     this.bindLifecycle();
+  }
+
+  setTopBarOpen(open: boolean): void {
+    this.topBarOpen = open && this.enabled;
+    document.body.classList.toggle('mobile-bar-open', this.topBarOpen);
+    this.clearTopBarTimer();
+    if (this.topBarOpen) {
+      this.scheduleTopBarAutoHide();
+    }
+  }
+
+  private clearTopBarTimer(): void {
+    if (this.topBarHideTimer !== null) {
+      window.clearTimeout(this.topBarHideTimer);
+      this.topBarHideTimer = null;
+    }
+  }
+
+  private scheduleTopBarAutoHide(): void {
+    this.clearTopBarTimer();
+    this.topBarHideTimer = window.setTimeout(() => {
+      if (!this.enabled || !this.topBarOpen) return;
+      const active = document.activeElement;
+      const topBar = document.getElementById('top-bar');
+      // Don't auto-close while a native <select> picker in top-bar is actively focused
+      if (active && topBar?.contains(active) && active.tagName === 'SELECT') {
+        this.scheduleTopBarAutoHide();
+        return;
+      }
+      this.setTopBarOpen(false);
+    }, 6000);
+  }
+
+  private bindTopBarAutoHide(): void {
+    const topBar = document.getElementById('top-bar');
+
+    // Open bar by tapping the top-edge handle
+    this.barHandle.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.setTopBarOpen(true);
+    });
+
+    // Also open bar if user taps anywhere along the top 42px edge of the viewport,
+    // or close it if user taps outside #top-bar while open.
+    window.addEventListener(
+      'pointerdown',
+      (e) => {
+        if (!this.enabled) return;
+        const target = e.target as Node | null;
+        if (topBar && target && topBar.contains(target)) {
+          this.scheduleTopBarAutoHide();
+          return;
+        }
+        if (this.topBarOpen) {
+          this.setTopBarOpen(false);
+          return;
+        }
+        // Tapping near top edge of the screen outside side controls opens the top bar
+        const viewport = document.getElementById('viewport');
+        if (e.clientY <= 44 && viewport && target && (target === viewport || viewport.contains(target))) {
+          this.setTopBarOpen(true);
+        }
+      },
+      { passive: true },
+    );
+
+    // Keep auto-hide timer fresh during interaction; auto-close shortly after button click/select change
+    if (topBar) {
+      topBar.addEventListener('change', () => {
+        if (this.enabled && this.topBarOpen) {
+          this.clearTopBarTimer();
+          this.topBarHideTimer = window.setTimeout(() => this.setTopBarOpen(false), 350);
+        }
+      });
+      topBar.addEventListener('click', (e) => {
+        if (!this.enabled || !this.topBarOpen) return;
+        const btn = (e.target as HTMLElement | null)?.closest('button');
+        if (btn && (btn.id === 'btn-nav' || btn.id === 'btn-weather' || btn.id === 'btn-reset')) {
+          this.clearTopBarTimer();
+          this.topBarHideTimer = window.setTimeout(() => this.setTopBarOpen(false), 120);
+        } else {
+          this.scheduleTopBarAutoHide();
+        }
+      });
+    }
   }
 
   setEnabled(on: boolean, showPromptIfNeeded = true): void {
@@ -162,6 +257,7 @@ export class MobileFlightController {
     this.controls.mobileActive = on;
     document.body.classList.toggle('mobile-mode', on);
     this.rootEl.classList.toggle('hidden', !on);
+    this.setTopBarOpen(false);
 
     if (on) {
       this.controls.state.autoYaw = true;
