@@ -503,7 +503,7 @@ async function buildOsmWorld(heights, step) {
     );
     extractPolygons(
       'aeroway',
-      (p) => p.class === 'apron' || p.class === 'taxiway' || p.class === 'runway',
+      (p) => p.class === 'apron' || p.class === 'taxiway',
       8000,
       15,
       aeroway,

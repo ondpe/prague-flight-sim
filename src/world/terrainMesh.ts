@@ -157,10 +157,10 @@ function buildRoadsLayer(roads: LanduseData['roads'], terrain: TerrainQuery): TH
     color: string;
     offset: number;
   }[] = [
-    { key: 's', halfW: 5.5, yOff: 1.5, color: '#7c818a', offset: -2 },
-    { key: 'p', halfW: 8.0, yOff: 1.7, color: '#6b7078', offset: -3 },
-    { key: 't', halfW: 11.5, yOff: 1.9, color: '#585e68', offset: -3 },
-    { key: 'm', halfW: 15.0, yOff: 2.1, color: '#474d56', offset: -4 },
+    { key: 's', halfW: 5.5, yOff: 0.65, color: '#7c818a', offset: -4 },
+    { key: 'p', halfW: 8.0, yOff: 0.72, color: '#6b7078', offset: -4 },
+    { key: 't', halfW: 11.5, yOff: 0.78, color: '#585e68', offset: -5 },
+    { key: 'm', halfW: 15.0, yOff: 0.85, color: '#474d56', offset: -5 },
   ];
 
   const buckets: Record<'m' | 't' | 'p' | 's', number[]> = { m: [], t: [], p: [], s: [] };
@@ -346,16 +346,16 @@ export function buildPragueWorld(
 
   world.add(makeFlatColoredTerrain(terrain));
 
-  const forestMesh = buildPolygonLayer(landuse.forest, terrain, '#3b6137', 1.1, -1);
+  const forestMesh = buildPolygonLayer(landuse.forest, terrain, '#3b6137', 0.25, -1);
   if (forestMesh) world.add(forestMesh);
 
-  const urbanMesh = buildPolygonLayer(landuse.urban, terrain, '#b39580', 1.35, -2);
+  const urbanMesh = buildPolygonLayer(landuse.urban, terrain, '#b39580', 0.35, -2);
   if (urbanMesh) world.add(urbanMesh);
 
-  const waterMesh = buildPolygonLayer(landuse.water, terrain, '#3574a8', 1.65, -3, 35);
+  const waterMesh = buildPolygonLayer(landuse.water, terrain, '#3574a8', 0.45, -3, 35);
   if (waterMesh) world.add(waterMesh);
 
-  const aerowayMesh = buildPolygonLayer(landuse.aeroway, terrain, '#8f949a', 0.4, -3);
+  const aerowayMesh = buildPolygonLayer(landuse.aeroway, terrain, '#8f949a', 0.55, -4);
   if (aerowayMesh) world.add(aerowayMesh);
 
   world.add(buildRoadsLayer(landuse.roads, terrain));

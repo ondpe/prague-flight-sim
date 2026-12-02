@@ -85,7 +85,7 @@ export class TerrainQuery {
       const across = Math.abs(vx * b.rx + vz * b.rz);
       if (across <= b.halfWid) {
         return {
-          heightM: b.elevationM + 0.08,
+          heightM: b.elevationM + 1.15,
           normalX: 0,
           normalY: 1,
           normalZ: 0,

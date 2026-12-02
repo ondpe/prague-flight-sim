@@ -29,25 +29,72 @@ export function buildAirportsWorld(airports: AirportData[]): AirportWorldHandle 
   const group = new THREE.Group();
   const papiUnits: PapiUnit[] = [];
 
+  // Paved runways: medium concrete/asphalt grey (not black) + darker grey/black touchdown rubber marks
   const pavedMat = new THREE.MeshLambertMaterial({
-    color: '#2c3036',
+    color: '#676e77',
     flatShading: true,
     polygonOffset: true,
-    polygonOffsetFactor: -5,
-    polygonOffsetUnits: -5,
+    polygonOffsetFactor: -8,
+    polygonOffsetUnits: -8,
   });
+  const pavedTdzOuterMat = new THREE.MeshLambertMaterial({
+    color: '#484e56',
+    flatShading: true,
+    polygonOffset: true,
+    polygonOffsetFactor: -9,
+    polygonOffsetUnits: -9,
+  });
+  const pavedTdzCoreMat = new THREE.MeshLambertMaterial({
+    color: '#292d33',
+    flatShading: true,
+    polygonOffset: true,
+    polygonOffsetFactor: -10,
+    polygonOffsetUnits: -10,
+  });
+
+  // Grass runways: brighter mowed green than surrounding countryside + darker green borders,
+  // subtle mowed bands for speed perception, and brownish worn-grass touchdown zones
   const grassMat = new THREE.MeshLambertMaterial({
-    color: '#4e7d3c',
+    color: '#8bb85c',
     flatShading: true,
     polygonOffset: true,
-    polygonOffsetFactor: -5,
-    polygonOffsetUnits: -5,
+    polygonOffsetFactor: -8,
+    polygonOffsetUnits: -8,
   });
+  const grassMowBandMat = new THREE.MeshLambertMaterial({
+    color: '#96c466',
+    flatShading: true,
+    polygonOffset: true,
+    polygonOffsetFactor: -9,
+    polygonOffsetUnits: -9,
+  });
+  const grassEdgeBandMat = new THREE.MeshLambertMaterial({
+    color: '#638c40',
+    flatShading: true,
+    polygonOffset: true,
+    polygonOffsetFactor: -9,
+    polygonOffsetUnits: -9,
+  });
+  const grassTdzOuterMat = new THREE.MeshLambertMaterial({
+    color: '#9a8c57',
+    flatShading: true,
+    polygonOffset: true,
+    polygonOffsetFactor: -10,
+    polygonOffsetUnits: -10,
+  });
+  const grassTdzCoreMat = new THREE.MeshLambertMaterial({
+    color: '#856e43',
+    flatShading: true,
+    polygonOffset: true,
+    polygonOffsetFactor: -11,
+    polygonOffsetUnits: -11,
+  });
+
   const markingMat = new THREE.MeshBasicMaterial({
     color: '#f2f4f7',
     polygonOffset: true,
-    polygonOffsetFactor: -7,
-    polygonOffsetUnits: -7,
+    polygonOffsetFactor: -12,
+    polygonOffsetUnits: -12,
   });
   const greenLightMat = new THREE.MeshBasicMaterial({ color: '#39ff7a' });
   const redLightMat = new THREE.MeshBasicMaterial({ color: '#ff3b3b' });
@@ -56,46 +103,77 @@ export function buildAirportsWorld(airports: AirportData[]): AirportWorldHandle 
   const lightSphereGeom = new THREE.SphereGeometry(1.1, 6, 6);
   const papiSphereGeom = new THREE.SphereGeometry(1.8, 8, 8);
 
+  const addFlatRect = (
+    parent: THREE.Group,
+    w: number,
+    l: number,
+    x: number,
+    y: number,
+    z: number,
+    mat: THREE.Material,
+    renderOrder: number,
+  ) => {
+    const g = new THREE.PlaneGeometry(w, l);
+    g.rotateX(-Math.PI / 2);
+    const m = new THREE.Mesh(g, mat);
+    m.position.set(x, y, z);
+    m.renderOrder = renderOrder;
+    parent.add(m);
+  };
+
   for (const ap of airports) {
     for (const rwy of ap.runways) {
       const [e0, e1] = rwy.ends;
       const cx = (e0.x + e1.x) * 0.5;
       const cz = (e0.z + e1.z) * 0.5;
-      const y = rwy.elevationM + 0.14;
+      // Cleanly above terrain/landuse/aeroway aprons so nothing ever pokes through runways
+      const y = rwy.elevationM + 1.15;
 
       const rwyGroup = new THREE.Group();
       rwyGroup.position.set(cx, y, cz);
       // Runway local -Z points from e0 toward e1 (heading e0.headingDeg)
       rwyGroup.rotation.y = -e0.headingDeg * DEG_TO_RAD;
 
-      // Main runway strip
-      const stripGeom = new THREE.PlaneGeometry(rwy.widthM, rwy.lengthM);
-      stripGeom.rotateX(-Math.PI / 2);
-      const strip = new THREE.Mesh(stripGeom, rwy.surface === 'paved' ? pavedMat : grassMat);
-      rwyGroup.add(strip);
-
       const halfL = rwy.lengthM * 0.5;
       const halfW = rwy.widthM * 0.5;
 
+      // Main runway strip
+      addFlatRect(
+        rwyGroup,
+        rwy.widthM,
+        rwy.lengthM,
+        0,
+        0,
+        0,
+        rwy.surface === 'paved' ? pavedMat : grassMat,
+        5,
+      );
+
       if (rwy.surface === 'paved') {
+        // Touchdown rubber skid zones at both ends (darker grey outer + dark charcoal wheel tracks)
+        const tdzLen = Math.min(360, rwy.lengthM * 0.24);
+        const tdzStartFromThr = Math.min(130, rwy.lengthM * 0.12);
+        const tdzCenterFromCenter = halfL - tdzStartFromThr - tdzLen * 0.5;
+        if (tdzLen > 60 && tdzCenterFromCenter > 20) {
+          for (const endSign of [-1, 1]) {
+            const zc = endSign * tdzCenterFromCenter;
+            addFlatRect(rwyGroup, rwy.widthM * 0.52, tdzLen, 0, 0.02, zc, pavedTdzOuterMat, 6);
+            // Twin darker tire-wear strips left & right of centerline
+            const trackOffset = Math.min(6.5, rwy.widthM * 0.14);
+            const trackW = Math.min(6.0, rwy.widthM * 0.15);
+            addFlatRect(rwyGroup, trackW, tdzLen * 0.72, -trackOffset, 0.03, zc, pavedTdzCoreMat, 6);
+            addFlatRect(rwyGroup, trackW, tdzLen * 0.72, trackOffset, 0.03, zc, pavedTdzCoreMat, 6);
+          }
+        }
+
         // Edge lines
         for (const side of [-1, 1]) {
-          const edgeG = new THREE.PlaneGeometry(0.9, rwy.lengthM - 12);
-          edgeG.rotateX(-Math.PI / 2);
-          const edgeM = new THREE.Mesh(edgeG, markingMat);
-          edgeM.position.set(side * (halfW - 1.4), 0.03, 0);
-          rwyGroup.add(edgeM);
+          addFlatRect(rwyGroup, 0.9, rwy.lengthM - 12, side * (halfW - 1.4), 0.05, 0, markingMat, 7);
         }
 
         // Centerline dashes
-        const dashLen = 30;
-        const dashStep = 50;
-        for (let z = -halfL + 90; z <= halfL - 90; z += dashStep) {
-          const dashG = new THREE.PlaneGeometry(0.9, dashLen);
-          dashG.rotateX(-Math.PI / 2);
-          const dashM = new THREE.Mesh(dashG, markingMat);
-          dashM.position.set(0, 0.03, z);
-          rwyGroup.add(dashM);
+        for (let z = -halfL + 90; z <= halfL - 90; z += 50) {
+          addFlatRect(rwyGroup, 0.9, 30, 0, 0.05, z, markingMat, 7);
         }
 
         // Threshold piano-key bars & aiming point blocks at both ends
@@ -105,25 +183,16 @@ export function buildAirportsWorld(airports: AirportData[]): AirportWorldHandle 
           for (let i = 0; i < barCount; i++) {
             const bx = -span * 0.5 + (i + 0.5) * (span / barCount);
             if (Math.abs(bx) < 2.2) continue;
-            const barG = new THREE.PlaneGeometry(1.6, 28);
-            barG.rotateX(-Math.PI / 2);
-            const barM = new THREE.Mesh(barG, markingMat);
-            barM.position.set(bx, 0.04, endSign * (halfL - 22));
-            rwyGroup.add(barM);
+            addFlatRect(rwyGroup, 1.6, 28, bx, 0.06, endSign * (halfL - 22), markingMat, 7);
           }
 
-          // Aiming point blocks (300 m inside threshold)
           if (rwy.lengthM >= 1200) {
             for (const side of [-1, 1]) {
-              const aimG = new THREE.PlaneGeometry(6.5, 45);
-              aimG.rotateX(-Math.PI / 2);
-              const aimM = new THREE.Mesh(aimG, markingMat);
-              aimM.position.set(side * (halfW * 0.45), 0.04, endSign * (halfL - 300));
-              rwyGroup.add(aimM);
+              addFlatRect(rwyGroup, 6.5, 45, side * (halfW * 0.45), 0.06, endSign * (halfL - 300), markingMat, 7);
             }
           }
 
-          // Threshold green/red edge lights
+          // Threshold green/red lights
           for (let i = -3; i <= 3; i++) {
             const lx = (i / 3) * (halfW - 1);
             const lm = new THREE.Mesh(lightSphereGeom, endSign === 1 ? greenLightMat : redLightMat);
@@ -132,7 +201,7 @@ export function buildAirportsWorld(airports: AirportData[]): AirportWorldHandle 
           }
         }
 
-        // Runway edge lights along length (every 120 m for crisp visual approach cue)
+        // Runway edge lights along length
         for (let z = -halfL + 60; z <= halfL - 60; z += 120) {
           for (const side of [-1, 1]) {
             const el = new THREE.Mesh(lightSphereGeom, edgeLightMat);
@@ -141,14 +210,55 @@ export function buildAirportsWorld(airports: AirportData[]): AirportWorldHandle 
           }
         }
       } else {
-        // Simple white threshold corner markers for grass airfields (LKLT, LKTC, etc.)
+        // Grass runway: contrasting darker green side edge strips
+        const edgeBandW = Math.min(4.2, Math.max(2.2, rwy.widthM * 0.1));
+        for (const side of [-1, 1]) {
+          addFlatRect(
+            rwyGroup,
+            edgeBandW,
+            rwy.lengthM,
+            side * (halfW - edgeBandW * 0.5),
+            0.02,
+            0,
+            grassEdgeBandMat,
+            6,
+          );
+        }
+
+        // Subtle mowed cross-bands every 48 m for clear optical-flow speed perception
+        const innerW = Math.max(6, rwy.widthM - edgeBandW * 2);
+        for (let z = -halfL + 24; z <= halfL - 24; z += 48) {
+          addFlatRect(rwyGroup, innerW, 22, 0, 0.02, z, grassMowBandMat, 6);
+        }
+
+        // Brownish worn-grass touchdown zones near both ends (shows frequent landing areas)
+        const tdzLen = Math.min(200, rwy.lengthM * 0.24);
+        const tdzStart = Math.min(70, rwy.lengthM * 0.1);
+        const tdzCenter = halfL - tdzStart - tdzLen * 0.5;
+        if (tdzLen > 45 && tdzCenter > 15) {
+          for (const endSign of [-1, 1]) {
+            const zc = endSign * tdzCenter;
+            addFlatRect(rwyGroup, innerW * 0.58, tdzLen, 0, 0.035, zc, grassTdzOuterMat, 6);
+            // Twin browner wheel-track strips inside worn touchdown zone
+            const trackOff = Math.min(4.2, innerW * 0.16);
+            const trackW = Math.min(3.2, innerW * 0.14);
+            addFlatRect(rwyGroup, trackW, tdzLen * 0.72, -trackOff, 0.045, zc, grassTdzCoreMat, 6);
+            addFlatRect(rwyGroup, trackW, tdzLen * 0.72, trackOff, 0.045, zc, grassTdzCoreMat, 6);
+          }
+        }
+
+        // White side boundary markers every 60 m (classic Czech grass airfield edge markers -> crisp speed reference)
+        for (let z = -halfL + 50; z <= halfL - 50; z += 60) {
+          for (const side of [-1, 1]) {
+            addFlatRect(rwyGroup, 3.2, 1.1, side * (halfW - 1.6), 0.06, z, markingMat, 7);
+          }
+        }
+
+        // Threshold white corner L-markers at both ends
         for (const endSign of [-1, 1]) {
           for (const side of [-1, 1]) {
-            const mkG = new THREE.PlaneGeometry(4, 14);
-            mkG.rotateX(-Math.PI / 2);
-            const mkM = new THREE.Mesh(mkG, markingMat);
-            mkM.position.set(side * (halfW - 2), 0.04, endSign * (halfL - 10));
-            rwyGroup.add(mkM);
+            addFlatRect(rwyGroup, 2.2, 12, side * (halfW - 1.4), 0.06, endSign * (halfL - 7), markingMat, 7);
+            addFlatRect(rwyGroup, 8.5, 2.0, side * (halfW - 4.6), 0.06, endSign * (halfL - 1.6), markingMat, 7);
           }
         }
       }
@@ -167,12 +277,11 @@ export function buildAirportsWorld(airports: AirportData[]): AirportWorldHandle 
         const tdzDist = Math.min(300, rwy.lengthM * 0.16);
         const papiCenterX = end.x + dirX * tdzDist - rightX * (halfW + 20);
         const papiCenterZ = end.z + dirZ * tdzDist - rightZ * (halfW + 20);
-        const papiY = rwy.elevationM + 1.8;
+        const papiY = rwy.elevationM + 2.4;
 
         const lights: THREE.Mesh[] = [];
         const materials: THREE.MeshBasicMaterial[] = [];
 
-        // 4 lights spaced 9 m apart perpendicular to runway (leftmost = 3.5°, rightmost = 2.5°)
         for (let i = 0; i < 4; i++) {
           const offsetLeft = (3 - i) * 9;
           const mat = new THREE.MeshBasicMaterial({ color: COLOR_WHITE.clone() });
@@ -205,7 +314,6 @@ export function buildAirportsWorld(airports: AirportData[]): AirportWorldHandle 
       const p = papiUnits[i];
       const rx = aircraftPos.x - p.x;
       const rz = aircraftPos.z - p.z;
-      // Positive distAhead when aircraft is on approach side of this PAPI
       const distAhead = -(rx * p.dirX + rz * p.dirZ);
       const horizDist = Math.hypot(rx, rz);
 
@@ -218,11 +326,9 @@ export function buildAirportsWorld(airports: AirportData[]): AirportWorldHandle 
       }
 
       const angleDeg = Math.atan2(aircraftPos.y - p.y, distAhead) * RAD_TO_DEG;
-      // Scale PAPI lamps mildly with distance so 4 distinct dots stay crisp on 5 NM final!
       const visScale = Math.max(1, Math.min(7.5, horizDist / 750));
 
       for (let k = 0; k < 4; k++) {
-        // Above threshold angle -> WHITE, below -> RED
         p.materials[k].color.copy(angleDeg >= PAPI_THRESHOLDS_DEG[k] ? COLOR_WHITE : COLOR_RED);
         p.lights[k].scale.setScalar(visScale);
       }

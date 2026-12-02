@@ -218,7 +218,7 @@ async function bootstrap(): Promise<void> {
   const airportsWorld = buildAirportsWorld(airports);
   scene.add(airportsWorld.group);
 
-  const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.4, 165000);
+  const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 1.2, 165000);
 
   let currentSpec = AIRCRAFT_LIST[0];
   let currentPreset = presets[0];
