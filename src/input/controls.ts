@@ -3,6 +3,7 @@ import type { ControlInputs } from '../physics/fdm';
 export interface ControlCallbacks {
   onPauseToggle: () => void;
   onReset: () => void;
+  onNavMapToggle: () => void;
   onPointerLockChange: (locked: boolean) => void;
 }
 
@@ -126,6 +127,13 @@ export class FlightControls {
       // M: toggle mouse joystick control (Pointer Lock ON/OFF)
       if (code === 'KeyM') {
         this.toggleMouseControl();
+        return;
+      }
+
+      // N: toggle left-side navigation map drawer
+      if (code === 'KeyN') {
+        if (this.pointerLocked) document.exitPointerLock?.();
+        this.callbacks.onNavMapToggle();
         return;
       }
 

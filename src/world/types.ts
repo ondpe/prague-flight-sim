@@ -51,7 +51,30 @@ export interface LanduseData {
   forest: number[][];
   urban: number[][];
   aeroway: number[][];
-  roads: { c: 'm' | 't'; p: number[] }[];
+  roads: { c: 'm' | 't' | 'p' | 's'; p: number[] }[];
+}
+
+export interface AirspaceData {
+  cls: string;
+  name: string;
+  lower: string;
+  upper: string;
+  freq?: string;
+  cx: number;
+  cz: number;
+  pts: number[];
+}
+
+export interface FlightDestination {
+  icao: string;
+  airportName: string;
+  runwayIdent: string;
+  x: number;
+  z: number;
+  elevationM: number;
+  headingDeg: number;
+  ilsId: string | null;
+  ilsFreqMhz: number | null;
 }
 
 export interface IlsStation {

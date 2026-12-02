@@ -5,15 +5,25 @@ import type { AircraftSpec } from './aircraft/types';
 import { EngineAudio } from './audio/engineSound';
 import { FlightControls } from './input/controls';
 import { buildIlsStations, computeIlsReading } from './nav/ils';
-import { DEG_TO_RAD, FT_TO_M, KT_TO_MPS } from './physics/atmosphere';
+import { DEG_TO_RAD, FT_TO_M, KT_TO_MPS, M_TO_NM, RAD_TO_DEG } from './physics/atmosphere';
 import { FlightDynamicsModel } from './physics/fdm';
 import { TerrainQuery } from './physics/terrainQuery';
 import { FlightHud } from './ui/hud';
 import { InstrumentPanel } from './ui/instruments';
 import { buildTopBar, type StartPreset } from './ui/menu';
+import { NavMapPanel } from './ui/navMap';
 import { buildAirportsWorld } from './world/airportMesh';
 import { buildPragueWorld } from './world/terrainMesh';
-import type { AirportData, IlsStation, LanduseData, RegionMetadata } from './world/types';
+import type {
+  AirportData,
+  AirspaceData,
+  FlightDestination,
+  IlsStation,
+  LanduseData,
+  RegionMetadata,
+  RunwayData,
+  RunwayEndData,
+} from './world/types';
 
 const AIRCRAFT_LIST: AircraftSpec[] = [
   cessna150Json as AircraftSpec,
@@ -23,22 +33,35 @@ const AIRCRAFT_LIST: AircraftSpec[] = [
 async function loadPragueData(): Promise<{
   meta: RegionMetadata;
   elevBuffer: ArrayBuffer;
+  buildingsBuffer: ArrayBuffer;
   airports: AirportData[];
   landuse: LanduseData;
+  airspaces: AirspaceData[];
 }> {
-  const [metaRes, elevRes, airportsRes, landuseRes] = await Promise.all([
+  const [metaRes, elevRes, bldgRes, airportsRes, landuseRes, airspacesRes] = await Promise.all([
     fetch('./data/prague/metadata.json'),
     fetch('./data/prague/elevation.bin'),
+    fetch('./data/prague/buildings.bin'),
     fetch('./data/prague/airports.json'),
     fetch('./data/prague/landuse.json'),
+    fetch('./data/prague/airspaces.json'),
   ]);
-  const [meta, elevBuffer, airportsJson, landuse] = await Promise.all([
+  const [meta, elevBuffer, buildingsBuffer, airportsJson, landuse, airspacesJson] = await Promise.all([
     metaRes.json() as Promise<RegionMetadata>,
     elevRes.arrayBuffer(),
+    bldgRes.arrayBuffer(),
     airportsRes.json() as Promise<{ airports: AirportData[] }>,
     landuseRes.json() as Promise<LanduseData>,
+    airspacesRes.json() as Promise<{ airspaces: AirspaceData[] }>,
   ]);
-  return { meta, elevBuffer, airports: airportsJson.airports, landuse };
+  return {
+    meta,
+    elevBuffer,
+    buildingsBuffer,
+    airports: airportsJson.airports,
+    landuse,
+    airspaces: airspacesJson.airspaces,
+  };
 }
 
 function buildPresets(airports: AirportData[], ilsStations: IlsStation[]): StartPreset[] {
@@ -74,10 +97,9 @@ function buildPresets(airports: AirportData[], ilsStations: IlsStation[]): Start
     });
   }
 
-  // 2. ILS 5 NM Final approach presets for all LKPR ILS runways
+  // 2. ILS 5 NM Final approach presets for LKPR + regional ILS airports
   for (const st of ilsStations) {
-    if (st.icao !== 'LKPR') continue;
-    const distM = 4.8 * 1852; // ~4.8 NM before touchdown on exact 3° glideslope
+    const distM = 4.8 * 1852;
     const altM = st.elevationM + 15 + distM * Math.tan(st.glideslopeDeg * DEG_TO_RAD);
     presets.push({
       id: `final_${st.id}`,
@@ -93,11 +115,13 @@ function buildPresets(airports: AirportData[], ilsStations: IlsStation[]): Start
     });
   }
 
-  // 3. Letňany & Točná VFR airfields
+  // 3. Popular Czech VFR airfields
   for (const [icao, label] of [
     ['LKLT', 'LKLT Letňany — Práh dráhy'],
     ['LKTC', 'LKTC Točná — Práh dráhy'],
     ['LKVO', 'LKVO Vodochody — Práh dráhy'],
+    ['LKPD', 'LKPD Pardubice — Práh dráhy'],
+    ['LKKV', 'LKKV Karlovy Vary — Práh dráhy'],
   ] as const) {
     const ap = airports.find((a) => a.icao === icao);
     if (ap && ap.runways[0]) {
@@ -142,7 +166,7 @@ async function bootstrap(): Promise<void> {
   const instrumentsEl = document.getElementById('instruments')!;
   const pointerHintEl = document.getElementById('pointer-hint')!;
 
-  const { meta, elevBuffer, airports, landuse } = await loadPragueData();
+  const { meta, elevBuffer, buildingsBuffer, airports, landuse, airspaces } = await loadPragueData();
   const terrain = new TerrainQuery(meta, elevBuffer, airports);
   const ilsStations = buildIlsStations(airports);
   const presets = buildPresets(airports, ilsStations);
@@ -159,24 +183,24 @@ async function bootstrap(): Promise<void> {
   const skyColor = new THREE.Color('#8ec5f0');
   const horizonColor = new THREE.Color('#cfe4f5');
   scene.background = horizonColor;
-  scene.fog = new THREE.FogExp2(horizonColor.getHex(), 0.000048);
+  scene.fog = new THREE.FogExp2(horizonColor.getHex(), 0.000024);
 
-  // Clean sunlit lighting for crisp flat-shaded polygon depth
   const hemiLight = new THREE.HemisphereLight(skyColor, '#5a6b48', 0.85);
   scene.add(hemiLight);
 
   const sunLight = new THREE.DirectionalLight('#fff6e3', 1.35);
-  sunLight.position.set(14000, 19000, 12000);
+  sunLight.position.set(28000, 36000, 22000);
   scene.add(sunLight);
 
-  // Simple gradient sky dome
-  const skyGeo = new THREE.SphereGeometry(48000, 24, 14);
+  // Expanded sky dome for 200 x 200 km region
+  const skyRadius = 145000;
+  const skyGeo = new THREE.SphereGeometry(skyRadius, 24, 14);
   const skyPos = skyGeo.attributes.position;
   const skyColors = new Float32Array(skyPos.count * 3);
   const zenith = new THREE.Color('#2d72b8');
   const tmpCol = new THREE.Color();
   for (let i = 0; i < skyPos.count; i++) {
-    const t = Math.max(0, Math.min(1, skyPos.getY(i) / 48000));
+    const t = Math.max(0, Math.min(1, skyPos.getY(i) / skyRadius));
     tmpCol.copy(horizonColor).lerp(zenith, Math.pow(t, 0.55));
     skyColors[i * 3] = tmpCol.r;
     skyColors[i * 3 + 1] = tmpCol.g;
@@ -189,16 +213,17 @@ async function bootstrap(): Promise<void> {
   );
   scene.add(skyDome);
 
-  // Build Prague 3D polygon world + all 11 airports & PAPI lights
-  scene.add(buildPragueWorld(terrain, landuse));
+  // Build 200x200 km Bohemia 3D polygon world + 20k OSM buildings + 60 airports & PAPI
+  scene.add(buildPragueWorld(terrain, landuse, buildingsBuffer));
   const airportsWorld = buildAirportsWorld(airports);
   scene.add(airportsWorld.group);
 
-  const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.4, 56000);
+  const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.4, 165000);
 
   let currentSpec = AIRCRAFT_LIST[0];
   let currentPreset = presets[0];
   let activeIls: IlsStation | null = ilsStations.find((s) => s.id === 'LKPR_24') ?? null;
+  let activeDestination: FlightDestination | null = null;
   let paused = false;
 
   const fdm = new FlightDynamicsModel(currentSpec);
@@ -206,7 +231,56 @@ async function bootstrap(): Promise<void> {
   const instruments = new InstrumentPanel(instrumentsEl, currentSpec);
   const hud = new FlightHud(hudSvg);
 
-  let topBarHandle!: { setIlsValue: (id: string | null) => void; setPauseBanner: (p: boolean) => void };
+  let topBarHandle!: {
+    setIlsValue: (id: string | null) => void;
+    setPauseBanner: (p: boolean) => void;
+    setNavMapActive: (open: boolean) => void;
+  };
+  let navMap!: NavMapPanel;
+
+  const setDestinationFromThreshold = (airport: AirportData, runway: RunwayData, end: RunwayEndData) => {
+    const ilsId = end.ils ? `${airport.icao}_${end.ident}` : null;
+    const station = ilsId ? ilsStations.find((s) => s.id === ilsId) ?? null : null;
+
+    activeDestination = {
+      icao: airport.icao,
+      airportName: airport.name,
+      runwayIdent: end.ident,
+      x: end.x,
+      z: end.z,
+      elevationM: runway.elevationM,
+      headingDeg: end.headingDeg,
+      ilsId: station ? station.id : null,
+      ilsFreqMhz: station ? station.freqMhz : null,
+    };
+
+    // Automatically tune ILS to match the selected destination runway (or clear if VFR runway)
+    activeIls = station;
+    topBarHandle?.setIlsValue(station?.id ?? null);
+    navMap?.setDestination(activeDestination);
+  };
+
+  const placeOnRunwayThreshold = (airport: AirportData, _runway: RunwayData, end: RunwayEndData) => {
+    const rad = end.headingDeg * DEG_TO_RAD;
+    const startX = end.x + Math.sin(rad) * 35;
+    const startZ = end.z - Math.cos(rad) * 35;
+    const startY = terrain.sample(startX, startZ).heightM + 1.38;
+
+    currentPreset = {
+      id: `custom_${airport.icao}_${end.ident}`,
+      label: `${airport.icao} RWY ${end.ident} — Práh`,
+      x: startX,
+      y: startY,
+      z: startZ,
+      headingDeg: end.headingDeg,
+      speedKt: 0,
+      pitchDeg: 0.5,
+      airborne: false,
+    };
+    fdm.reset(startX, startY, startZ, end.headingDeg, 0, 0.5, true);
+    controls.resetForFlight(false, 0, 0);
+    navMap?.clearTrail();
+  };
 
   const applyPreset = (preset: StartPreset) => {
     currentPreset = preset;
@@ -223,14 +297,20 @@ async function bootstrap(): Promise<void> {
       preset.pitchDeg,
       !preset.airborne,
     );
-    const initialThrottle = preset.airborne ? 0.5 : 0;
-    const initialTrim = preset.airborne ? 0.08 : 0;
+    const initialThrottle = preset.airborne ? 0.55 : 0;
+    const initialTrim = preset.airborne ? 0.05 : 0;
     controls.resetForFlight(preset.airborne, initialThrottle, initialTrim);
+    navMap?.clearTrail();
 
     if (preset.defaultIlsId) {
       activeIls = ilsStations.find((s) => s.id === preset.defaultIlsId) ?? activeIls;
       topBarHandle?.setIlsValue(activeIls?.id ?? null);
     }
+  };
+
+  const toggleNavMap = () => {
+    const isOpen = navMap.toggle();
+    topBarHandle.setNavMapActive(isOpen);
   };
 
   const controls = new FlightControls(renderer.domElement, {
@@ -239,11 +319,51 @@ async function bootstrap(): Promise<void> {
       topBarHandle.setPauseBanner(paused);
     },
     onReset: () => applyPreset(currentPreset),
+    onNavMapToggle: toggleNavMap,
     onPointerLockChange: (locked) => {
       pointerHintEl.classList.toggle('locked', locked);
     },
   });
   controls.setAircraftCapabilities(currentSpec.flapDetentsDeg.length, currentSpec.retractableGear);
+
+  navMap = new NavMapPanel(meta, terrain, airports, landuse, airspaces, {
+    onTeleportAir: (x, z) => {
+      const groundH = terrain.sampleRawHeight(x, z);
+      const targetY = Math.max(fdm.position.y, groundH + 650);
+      let hdg = fdm.getTelemetry(terrain, controls.state).headingDeg;
+      if (activeDestination) {
+        hdg = ((Math.atan2(activeDestination.x - x, -(activeDestination.z - z)) * RAD_TO_DEG) + 360) % 360;
+      }
+      const cruiseKt = currentSpec.speedsKt.cruise * 0.92;
+      fdm.reset(x, targetY, z, hdg, cruiseKt * KT_TO_MPS, 0, false);
+      controls.resetForFlight(true, 0.72, 0);
+      navMap.clearTrail();
+    },
+    onSetStartThreshold: (airport, runway, end) => {
+      placeOnRunwayThreshold(airport, runway, end);
+    },
+    onSetDestinationThreshold: (airport, runway, end) => {
+      setDestinationFromThreshold(airport, runway, end);
+    },
+    onTeleportFinal: (airport, runway, end) => {
+      setDestinationFromThreshold(airport, runway, end);
+      const rad = end.headingDeg * DEG_TO_RAD;
+      const dirX = Math.sin(rad);
+      const dirZ = -Math.cos(rad);
+      const distM = 4.8 * 1852;
+      const tdzOff = Math.min(300, runway.lengthM * 0.15);
+      const tdzX = end.x + dirX * tdzOff;
+      const tdzZ = end.z + dirZ * tdzOff;
+      const gsDeg = end.ils?.glideslopeDeg ?? 3.0;
+      const altM = runway.elevationM + 15 + distM * Math.tan(gsDeg * DEG_TO_RAD);
+      const fx = tdzX - dirX * distM;
+      const fz = tdzZ - dirZ * distM;
+      const appKt = Math.max(currentSpec.speedsKt.approach * 1.12, 65);
+      fdm.reset(fx, altM, fz, end.headingDeg, appKt * KT_TO_MPS, -2.0, false);
+      controls.resetForFlight(true, 0.45, 0.08);
+      navMap.clearTrail();
+    },
+  });
 
   topBarHandle = buildTopBar(topBarEl, AIRCRAFT_LIST, presets, ilsStations, {
     onAircraftChange: (id) => {
@@ -266,6 +386,7 @@ async function bootstrap(): Promise<void> {
     onAutoYawToggle: (enabled) => {
       controls.state.autoYaw = enabled;
     },
+    onNavMapToggle: toggleNavMap,
     onAudioToggle: () => audio.toggle(),
     onReset: () => applyPreset(currentPreset),
   });
@@ -278,7 +399,6 @@ async function bootstrap(): Promise<void> {
     renderer.setSize(window.innerWidth, window.innerHeight);
   });
 
-  // Fixed-timestep physics loop (120 Hz) + smooth render
   const FIXED_DT = 1 / 120;
   let accumulator = 0;
   let lastTime = performance.now();
@@ -298,21 +418,29 @@ async function bootstrap(): Promise<void> {
       }
     }
 
-    // Update 1st-person camera from pilot eye position & orientation
     fdm.getEyeWorldPosition(eyePos);
     camera.position.copy(eyePos);
     camera.quaternion.copy(fdm.orientation);
     skyDome.position.copy(eyePos);
 
-    // Update dynamic PAPI lights, telemetry, instruments, ILS HUD, and audio
     airportsWorld.updatePapi(fdm.position);
     const telemetry = fdm.getTelemetry(terrain, controls.state);
     const ilsReading = activeIls
       ? computeIlsReading(activeIls, fdm.position.x, fdm.position.y, fdm.position.z)
       : null;
 
+    let destSummary: string | null = null;
+    if (activeDestination) {
+      const dx = activeDestination.x - fdm.position.x;
+      const dz = activeDestination.z - fdm.position.z;
+      const distNm = Math.hypot(dx, dz) * M_TO_NM;
+      const brg = ((Math.atan2(dx, -dz) * RAD_TO_DEG) + 360) % 360;
+      destSummary = `CÍL ${activeDestination.icao} ${activeDestination.runwayIdent} • ${distNm.toFixed(1)} NM • ${String(Math.round(brg)).padStart(3, '0')}°`;
+    }
+
     instruments.update(telemetry, controls.state);
-    hud.update(telemetry, controls.stickRoll, controls.stickPitch, controls.pointerLocked, ilsReading);
+    hud.update(telemetry, controls.stickRoll, controls.stickPitch, controls.pointerLocked, ilsReading, destSummary);
+    navMap.updateAircraft(fdm.position.x, fdm.position.z, telemetry.headingDeg);
     audio.update(telemetry.rpm, controls.state.engineOn, telemetry.iasKt, telemetry.stallWarning);
 
     renderer.render(scene, camera);

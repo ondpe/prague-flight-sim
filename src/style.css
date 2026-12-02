@@ -265,6 +265,152 @@ body {
   display: none !important;
 }
 
+/* Left-side Navigation Map drawer (toggled with N) */
+.nav-drawer {
+  position: fixed;
+  top: 44px;
+  left: 0;
+  bottom: 0;
+  width: min(450px, 92vw);
+  z-index: 35;
+  display: flex;
+  flex-direction: column;
+  background: rgba(11, 16, 24, 0.92);
+  backdrop-filter: blur(10px);
+  border-right: 1px solid rgba(148, 163, 184, 0.28);
+  box-shadow: 12px 0 36px rgba(0, 0, 0, 0.45);
+  transform: translateX(-105%);
+  transition: transform 0.22s ease;
+}
+
+.nav-drawer.open {
+  transform: translateX(0);
+}
+
+.nav-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 12px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+  font-size: 13px;
+}
+
+.nav-sub {
+  display: block;
+  font-size: 11px;
+  color: #8ba0b5;
+}
+
+.nav-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+  font-size: 11.5px;
+  color: #cbd5e1;
+}
+
+.nav-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.nav-canvas-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+#nav-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: grab;
+}
+
+#nav-canvas:active {
+  cursor: grabbing;
+}
+
+.nav-footer {
+  padding: 8px 12px;
+  border-top: 1px solid rgba(148, 163, 184, 0.2);
+  font-size: 11px;
+  font-family: monospace;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  background: rgba(8, 12, 18, 0.85);
+}
+
+.nav-dest-ok {
+  color: #f0abfc;
+}
+
+.nav-dest-none {
+  color: #94a3b8;
+}
+
+.nav-cursor-info {
+  color: #9fb2c7;
+}
+
+.nav-context-menu {
+  position: fixed;
+  z-index: 70;
+  min-width: 245px;
+  max-width: 310px;
+  max-height: 75vh;
+  overflow-y: auto;
+  background: rgba(15, 22, 33, 0.97);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 8px;
+  padding: 5px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ctx-header {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #7dd3fc;
+  padding: 5px 8px 3px;
+}
+
+.ctx-item {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  border-radius: 5px;
+  padding: 6px 8px;
+  color: #e6eef7;
+  font-size: 12px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.ctx-item:hover {
+  background: rgba(56, 189, 248, 0.2);
+}
+
+.ctx-item small {
+  font-size: 10.5px;
+  color: #94a3b8;
+}
+
 @media (max-width: 720px) {
   .dial-svg {
     width: 74px;

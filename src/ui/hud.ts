@@ -32,6 +32,7 @@ export class FlightHud {
   private ilsGroup!: SVGGElement;
   private ilsLabel!: SVGTextElement;
   private ilsSub!: SVGTextElement;
+  private destLabel!: SVGTextElement;
   private locDiamond!: SVGPolygonElement;
   private gsDiamond!: SVGPolygonElement;
   private gsScaleGroup!: SVGGElement;
@@ -197,6 +198,10 @@ export class FlightHud {
     this.ilsGroup.append(this.ilsLabel, this.ilsSub);
 
     this.svg.appendChild(this.ilsGroup);
+
+    // Optional destination bearing/distance readout
+    this.destLabel = el('text', { x: 870, y: 158, fill: '#e879f9', 'font-size': 12, 'font-family': 'monospace', 'font-weight': '600' }, '');
+    this.svg.appendChild(this.destLabel);
   }
 
   update(
@@ -205,6 +210,7 @@ export class FlightHud {
     stickPitch: number,
     pointerLocked: boolean,
     ils: IlsReading | null,
+    destSummary: string | null = null,
   ): void {
     if (!this.visible) return;
     const cx = 600;
@@ -234,6 +240,7 @@ export class FlightHud {
     this.altBoxText.textContent = `${Math.round(t.altitudeFt)}`;
     this.aglBoxText.textContent = `AGL ${Math.round(t.aglFt)}`;
     this.hdgBoxText.textContent = `${String(Math.round(t.headingDeg) % 360).padStart(3, '0')}°`;
+    this.destLabel.textContent = destSummary ?? '';
 
     // ILS HUD guidance
     if (!ils) {

@@ -20,6 +20,7 @@ export interface TopBarCallbacks {
   onIlsChange: (ilsId: string | null) => void;
   onHudToggle: (visible: boolean) => void;
   onAutoYawToggle: (enabled: boolean) => void;
+  onNavMapToggle: () => void;
   onAudioToggle: () => boolean;
   onReset: () => void;
 }
@@ -30,7 +31,11 @@ export function buildTopBar(
   presets: StartPreset[],
   ilsStations: IlsStation[],
   callbacks: TopBarCallbacks,
-): { setIlsValue: (id: string | null) => void; setPauseBanner: (paused: boolean) => void } {
+): {
+  setIlsValue: (id: string | null) => void;
+  setPauseBanner: (paused: boolean) => void;
+  setNavMapActive: (open: boolean) => void;
+} {
   container.innerHTML = `
     <div class="bar-group">
       <span class="brand">PRAHA 3D SIM</span>
@@ -48,6 +53,7 @@ export function buildTopBar(
       </label>
     </div>
     <div class="bar-group">
+      <button id="btn-nav" class="bar-btn">Mapa [N]</button>
       <button id="btn-hud" class="bar-btn active">HUD</button>
       <button id="btn-autoyaw" class="bar-btn active">Auto-Yaw</button>
       <button id="btn-audio" class="bar-btn">Zvuk</button>
@@ -76,6 +82,7 @@ export function buildTopBar(
         <button id="btn-help-close" class="bar-btn">Zavřít</button>
       </div>
       <div class="help-grid">
+        <div><b>N</b></div><div>Otevřít / zavřít navigační mapu zleva (pravý klik: přesun, start, cíl + ILS)</div>
         <div><b>M</b></div><div>Zapnutí / vypnutí myši jako kniplu (Pointer Lock; případně Esc uvolní)</div>
         <div><b>Šipky ↑ ↓ ← →</b></div><div>Fallback: ↓ přitáhnout, ↑ potlačit, ←/→ náklon (roll)</div>
         <div><b>C</b></div><div>Vycentrování virtuálního kniplu</div>
@@ -133,6 +140,12 @@ export function buildTopBar(
     callbacks.onIlsChange(selIls.value || null);
   });
 
+  const btnNav = container.querySelector('#btn-nav') as HTMLButtonElement;
+  btnNav.addEventListener('click', () => {
+    btnNav.blur();
+    callbacks.onNavMapToggle();
+  });
+
   const btnHud = container.querySelector('#btn-hud') as HTMLButtonElement;
   let hudOn = true;
   btnHud.addEventListener('click', () => {
@@ -187,6 +200,9 @@ export function buildTopBar(
     },
     setPauseBanner(paused: boolean) {
       pauseBanner.classList.toggle('hidden', !paused);
+    },
+    setNavMapActive(open: boolean) {
+      btnNav.classList.toggle('active', open);
     },
   };
 }
