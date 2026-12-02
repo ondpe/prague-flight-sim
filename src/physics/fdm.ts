@@ -11,6 +11,9 @@ import {
   tasToIas,
 } from './atmosphere';
 import type { TerrainQuery } from './terrainQuery';
+import type { WindSample } from '../world/weather';
+
+const ZERO_WIND: WindSample = { x: 0, y: 0, z: 0, speedKt: 0, fromDeg: 0 };
 
 export interface ControlInputs {
   /** Pitch stick [-1..+1]: positive = pull back (nose up) */
@@ -145,7 +148,7 @@ export class FlightDynamicsModel {
   }
 
   /** Advance physics by one fixed step (recommended dt = 1/120 s) */
-  step(dt: number, inputs: ControlInputs, terrain: TerrainQuery): void {
+  step(dt: number, inputs: ControlInputs, terrain: TerrainQuery, wind: WindSample = ZERO_WIND): void {
     const spec = this.spec;
     const atm = sampleISA(this.position.y);
 
@@ -160,8 +163,13 @@ export class FlightDynamicsModel {
 
     _qInv.copy(this.orientation).invert();
 
-    // Body-frame air velocity (wind = 0 for now)
-    const vBody = _vTmp1.copy(this.velocity).applyQuaternion(_qInv);
+    // Ground-relative velocity in body frame (for landing gear wheels)
+    const vGroundBody = _vTmp2.copy(this.velocity).applyQuaternion(_qInv).clone();
+    // Air-relative velocity in body frame: v_air = v_ground - v_wind (for aerodynamics & prop)
+    const vAirBody = _vTmp1
+      .set(this.velocity.x - wind.x, this.velocity.y - wind.y, this.velocity.z - wind.z)
+      .applyQuaternion(_qInv);
+
     const groundAtCg = terrain.sample(this.position.x, this.position.z);
     const aglM = Math.max(0.5, this.position.y - groundAtCg.heightM);
 
@@ -172,8 +180,8 @@ export class FlightDynamicsModel {
     // Optional Auto-Yaw coordination helper (active in flight; gentle on ground)
     let yawCmd = inputs.yaw;
     if (inputs.autoYaw && !this.onGround) {
-      const fwdSpd = Math.max(15, -vBody.z);
-      const beta = Math.atan2(vBody.x, fwdSpd);
+      const fwdSpd = Math.max(15, -vAirBody.z);
+      const beta = Math.atan2(vAirBody.x, fwdSpd);
       const autoCoord = inputs.roll * 0.22 - beta * 1.4 - this.angularVelocity.y * 0.25;
       yawCmd = Math.max(-1, Math.min(1, yawCmd + autoCoord));
     }
@@ -181,80 +189,75 @@ export class FlightDynamicsModel {
     _vForce.set(0, 0, 0);
     _vTorque.set(0, 0, 0);
 
-    // 1. Aerodynamic surfaces
-    // Left & right wings (aileron differential + flaps + ground effect)
+    // 1. Aerodynamic surfaces (driven by air-relative velocity including wind & gusts)
     const flapCl = this.flapNormalized * spec.flapClMax;
     const flapCd = this.flapNormalized * spec.flapCdMax;
     this.accumulateSurface(
       spec.surfaces.leftWing,
-      vBody,
+      vAirBody,
       atm.density,
-      inputs.roll, // positive roll right -> left wing +Cl
+      inputs.roll,
       flapCl,
       flapCd,
       groundEffect,
     );
     this.accumulateSurface(
       spec.surfaces.rightWing,
-      vBody,
+      vAirBody,
       atm.density,
-      -inputs.roll, // positive roll right -> right wing -Cl
+      -inputs.roll,
       flapCl,
       flapCd,
       groundEffect,
     );
     // Flap pitching moment
-    const speedSq = vBody.lengthSq();
+    const speedSq = vAirBody.lengthSq();
     const qDyn = 0.5 * atm.density * speedSq;
     _vTorque.x += this.flapNormalized * spec.flapPitchMoment * (qDyn / 900);
 
-    // Horizontal tail (elevator + trim): positive pitch pull -> negative Cl at aft tail -> nose up (+tau_x)
+    // Horizontal tail (elevator + trim)
     const elevCmd = Math.max(-1.25, Math.min(1.25, inputs.pitch + inputs.trim * 0.45));
-    this.accumulateSurface(spec.surfaces.hTail, vBody, atm.density, -elevCmd, 0, 0, 0);
+    this.accumulateSurface(spec.surfaces.hTail, vAirBody, atm.density, -elevCmd, 0, 0, 0);
 
-    // Vertical tail (rudder): positive yaw right -> negative Cl along +X at aft tail -> yaw right (-tau_y)
-    this.accumulateSurface(spec.surfaces.vTail, vBody, atm.density, -yawCmd, 0, 0, 0);
+    // Vertical tail (rudder — naturally takes over directional authority as airspeed rises!)
+    this.accumulateSurface(spec.surfaces.vTail, vAirBody, atm.density, -yawCmd, 0, 0, 0);
 
-    // 2. Fuselage & landing gear parasite drag
-    const dragX = -0.5 * atm.density * spec.fuselageDragArea[0] * vBody.x * Math.abs(vBody.x);
-    const dragY = -0.5 * atm.density * spec.fuselageDragArea[1] * vBody.y * Math.abs(vBody.y);
+    // 2. Fuselage & landing gear parasite drag (air-relative)
+    const dragX = -0.5 * atm.density * spec.fuselageDragArea[0] * vAirBody.x * Math.abs(vAirBody.x);
+    const dragY = -0.5 * atm.density * spec.fuselageDragArea[1] * vAirBody.y * Math.abs(vAirBody.y);
     const extraGearArea = spec.gearDragArea * this.gearPosition;
-    const dragZ = -0.5 * atm.density * (spec.fuselageDragArea[2] + extraGearArea) * vBody.z * Math.abs(vBody.z);
+    const dragZ = -0.5 * atm.density * (spec.fuselageDragArea[2] + extraGearArea) * vAirBody.z * Math.abs(vAirBody.z);
     _vForce.x += dragX;
     _vForce.y += dragY;
     _vForce.z += dragZ;
 
     // 3. Engine & fixed-pitch propeller
-    const fwdSpeed = Math.max(0, -vBody.z);
+    const fwdAirSpeed = Math.max(0, -vAirBody.z);
     const targetRpm = inputs.engineOn
       ? spec.engine.idleRpm +
-        inputs.throttle * (spec.engine.maxRpm - spec.engine.idleRpm) * (0.88 + 0.12 * Math.min(1, fwdSpeed / 50))
-      : fwdSpeed > 18
-        ? Math.min(spec.engine.idleRpm * 0.8, fwdSpeed * 12) // windmilling prop
+        inputs.throttle * (spec.engine.maxRpm - spec.engine.idleRpm) * (0.88 + 0.12 * Math.min(1, fwdAirSpeed / 50))
+      : fwdAirSpeed > 18
+        ? Math.min(spec.engine.idleRpm * 0.8, fwdAirSpeed * 12)
         : 0;
     this.rpm += (targetRpm - this.rpm) * Math.min(1, dt * 3.8);
 
     let thrustN = 0;
     if (inputs.engineOn) {
-      // Piston engine power scales roughly with density ratio (normally aspirated)
       const densityPowerFactor = Math.max(0.15, (atm.densityRatio - 0.12) / 0.88);
-      // Power curve roughly cubic in RPM fraction, with minimal idle thrust
       const rpmFrac = Math.max(0, (this.rpm - spec.engine.idleRpm * 0.7) / (spec.engine.maxRpm - spec.engine.idleRpm * 0.7));
       const shaftPower = spec.engine.maxPowerW * Math.pow(rpmFrac, 1.45) * densityPowerFactor;
-      const effectiveV = Math.max(14, fwdSpeed);
+      const effectiveV = Math.max(14, fwdAirSpeed);
       thrustN = Math.min(spec.engine.maxStaticThrustN * densityPowerFactor, (shaftPower * spec.engine.propEfficiency) / effectiveV);
-      // Small idle creep force when engine is idling
       if (inputs.throttle < 0.02) {
         thrustN = Math.min(thrustN, spec.massKg * 0.25);
       }
-      _vForce.z -= thrustN; // Forward is -Z
-      // Subtle propeller torque (left roll) & P-factor (left yaw at high power & AoA)
+      _vForce.z -= thrustN;
       const torqueRoll = thrustN * spec.engine.torqueFactor;
       _vTorque.z += torqueRoll;
       _vTorque.y += thrustN * spec.engine.torqueFactor * 0.35;
     }
 
-    // 4. Landing gear ground contact (3-point spring-damper + steering + differential/parking brakes)
+    // 4. Landing gear ground contact (ground-relative velocity + speed-attenuated nosewheel steering)
     let wheelsInContact = 0;
     if (this.gearPosition > 0.75) {
       for (const wheel of spec.gear) {
@@ -266,27 +269,29 @@ export class FlightDynamicsModel {
         if (penetration > 0) {
           wheelsInContact++;
           const clampedPen = Math.min(penetration, wheel.travelM * 2.5);
-          // Wheel velocity in world frame: v + omega_world x r_world
           const rBody = _vTmp2.set(wheel.pos[0], wheel.pos[1], wheel.pos[2]);
-          const vWheelBody = new THREE.Vector3().crossVectors(this.angularVelocity, rBody).add(vBody);
+          const vWheelBody = new THREE.Vector3().crossVectors(this.angularVelocity, rBody).add(vGroundBody);
           const vWheelWorld = vWheelBody.clone().applyQuaternion(this.orientation);
 
           const vUp = vWheelWorld.y;
           const normalForce = Math.max(0, wheel.springK * clampedPen - wheel.damperC * vUp);
 
-          // Determine steering angle for nose wheel (positive yaw = D = steer right)
-          const steerRad =
-            wheel.name === 'nose' && wheel.maxSteerDeg
-              ? inputs.yaw * wheel.maxSteerDeg * DEG_TO_RAD
-              : 0;
+          // Speed-sensitive gentle nosewheel steering: full deflection at taxi speed, smoothly tapers
+          // down as speed builds so aerodynamic rudder takes over cleanly during takeoff roll!
+          let steerRad = 0;
+          if (wheel.name === 'nose' && wheel.maxSteerDeg) {
+            const groundSpd = Math.hypot(vWheelBody.x, vWheelBody.z);
+            const speedFade = Math.max(0.11, 1 / (1 + (groundSpd / 10.5) ** 2));
+            const absY = Math.abs(inputs.yaw);
+            const gentleYaw = Math.sign(inputs.yaw) * (0.42 * absY + 0.58 * absY * absY);
+            steerRad = gentleYaw * wheel.maxSteerDeg * speedFade * DEG_TO_RAD;
+          }
           const cosS = Math.cos(steerRad);
           const sinS = Math.sin(steerRad);
 
-          // Wheel local longitudinal (forward = -Z) and lateral (+X) speeds
           const vLon = -vWheelBody.z * cosS + vWheelBody.x * sinS;
           const vLat = vWheelBody.x * cosS + vWheelBody.z * sinS;
 
-          // Surface rolling resistance (grass has higher rolling drag than paved runway)
           const rollMu = ground.surface === 'paved' ? wheel.rollFriction : wheel.rollFriction * 2.6;
           let brakeEffort = 0;
           if (wheel.name === 'left') {
@@ -305,15 +310,11 @@ export class FlightDynamicsModel {
             brakeEffort = 0.5;
           }
 
-          // Smooth friction near zero speed to prevent jitter
           const lonSign = Math.tanh(vLon * 2.2);
           const maxLonF = normalForce * rollMu + brakeEffort * spec.maxBrakeForceN;
           const fLonWheel = -lonSign * maxLonF;
-
-          // Lateral tire grip
           const fLatWheel = -Math.tanh(vLat * 1.8) * normalForce * wheel.latFriction;
 
-          // Rotate wheel forces back to body frame (normal force transformed from world Up)
           const nBody = new THREE.Vector3(ground.normalX, ground.normalY, ground.normalZ)
             .applyQuaternion(_qInv)
             .multiplyScalar(normalForce);
@@ -486,12 +487,15 @@ export class FlightDynamicsModel {
     return out.set(ex, ey, ez).applyQuaternion(this.orientation).add(this.position);
   }
 
-  getTelemetry(terrain: TerrainQuery, inputs: ControlInputs): AircraftTelemetry {
+  getTelemetry(terrain: TerrainQuery, inputs: ControlInputs, wind: WindSample = ZERO_WIND): AircraftTelemetry {
     const atm = sampleISA(this.position.y);
     _qInv.copy(this.orientation).invert();
-    const vBody = _vTmp1.copy(this.velocity).applyQuaternion(_qInv);
+    const vAirBody = _vTmp1
+      .set(this.velocity.x - wind.x, this.velocity.y - wind.y, this.velocity.z - wind.z)
+      .applyQuaternion(_qInv);
+    const vGroundBody = _vTmp2.copy(this.velocity).applyQuaternion(_qInv);
 
-    const tasMps = this.velocity.length();
+    const tasMps = vAirBody.length();
     const iasMps = tasToIas(tasMps, atm.density);
     const gsMps = Math.hypot(this.velocity.x, this.velocity.z);
 
@@ -503,15 +507,14 @@ export class FlightDynamicsModel {
     const pitchDeg = Math.asin(Math.max(-1, Math.min(1, _forward.y))) * RAD_TO_DEG;
     const rollDeg = Math.atan2(-_right.y, _up.y) * RAD_TO_DEG;
 
-    const fwdSpd = Math.max(0.5, -vBody.z);
-    const aoaRad = Math.atan2(-vBody.y, fwdSpd);
-    const betaRad = Math.atan2(vBody.x, fwdSpd);
+    const fwdAirSpd = Math.max(0.5, -vAirBody.z);
+    const aoaRad = Math.atan2(-vAirBody.y, fwdAirSpd);
+    const betaRad = Math.atan2(vAirBody.x, fwdAirSpd);
 
     const groundH = terrain.sample(this.position.x, this.position.z).heightM;
     const aglM = Math.max(0, this.position.y - groundH);
 
-    // World yaw rate (deg/s, positive = turning right)
-    const omegaWorld = _vTmp2.copy(this.angularVelocity).applyQuaternion(this.orientation);
+    const omegaWorld = this.angularVelocity.clone().applyQuaternion(this.orientation);
     const turnRateDegS = -omegaWorld.y * RAD_TO_DEG;
 
     const maxFlap = this.spec.flapDetentsDeg[this.spec.flapDetentsDeg.length - 1] || 0;
@@ -521,9 +524,10 @@ export class FlightDynamicsModel {
       (aoaRad * RAD_TO_DEG > this.spec.surfaces.leftWing.stallDeg - 2.5 ||
         iasKt < this.spec.speedsKt.vs0 + (1 - this.flapNormalized) * (this.spec.speedsKt.vs1 - this.spec.speedsKt.vs0) + 2);
 
-    // Flight path vector relative to nose in body frame
-    const fpvPitchRad = tasMps > 5 ? Math.atan2(vBody.y, Math.max(1, -vBody.z)) : 0;
-    const fpvYawRad = tasMps > 5 ? Math.atan2(vBody.x, Math.max(1, -vBody.z)) : 0;
+    // Flight path vector relative to ground trajectory (shows true crab angle in crosswind!)
+    const groundSpd3 = this.velocity.length();
+    const fpvPitchRad = groundSpd3 > 5 ? Math.atan2(vGroundBody.y, Math.max(1, -vGroundBody.z)) : 0;
+    const fpvYawRad = groundSpd3 > 5 ? Math.atan2(vGroundBody.x, Math.max(1, -vGroundBody.z)) : 0;
 
     return {
       iasKt,

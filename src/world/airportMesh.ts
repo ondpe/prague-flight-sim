@@ -20,14 +20,59 @@ const COLOR_WHITE = new THREE.Color('#fff9e6');
 const COLOR_RED = new THREE.Color('#ff2424');
 const COLOR_OFF = new THREE.Color('#2a2a2a');
 
+interface WindsockUnit {
+  /** Rotates around Y to point downwind */
+  yawPivot: THREE.Group;
+  /** Pitches down in calm air, lifts horizontal in strong wind */
+  droopPivot: THREE.Group;
+  phase: number;
+}
+
 export interface AirportWorldHandle {
   group: THREE.Group;
   updatePapi(aircraftPos: THREE.Vector3): void;
+  updateWindsocks(windFromDeg: number, windSpeedKt: number, timeSec: number): void;
 }
 
 export function buildAirportsWorld(airports: AirportData[]): AirportWorldHandle {
   const group = new THREE.Group();
   const papiUnits: PapiUnit[] = [];
+  const windsocks: WindsockUnit[] = [];
+
+  const poleMat = new THREE.MeshLambertMaterial({ color: '#e2e8f0', flatShading: true });
+  const sockRedMat = new THREE.MeshLambertMaterial({ color: '#ef4444', flatShading: true, side: THREE.DoubleSide });
+  const sockWhiteMat = new THREE.MeshLambertMaterial({ color: '#f8fafc', flatShading: true, side: THREE.DoubleSide });
+  const poleGeom = new THREE.CylinderGeometry(0.16, 0.24, 9.5, 6);
+  // 5 tapered red/white rings extending along local -Z (so yawPivot.rotation.y = -downwindDeg points downwind!)
+  const sockSegGeoms = [
+    new THREE.CylinderGeometry(0.75, 0.85, 1.0, 8, 1, true),
+    new THREE.CylinderGeometry(0.64, 0.75, 1.0, 8, 1, true),
+    new THREE.CylinderGeometry(0.53, 0.64, 1.0, 8, 1, true),
+    new THREE.CylinderGeometry(0.42, 0.53, 1.0, 8, 1, true),
+    new THREE.CylinderGeometry(0.30, 0.42, 1.0, 8, 1, true),
+  ];
+  for (const sg of sockSegGeoms) sg.rotateX(Math.PI / 2);
+
+  const createWindsock = (wx: number, wy: number, wz: number, phase: number) => {
+    const base = new THREE.Group();
+    base.position.set(wx, wy, wz);
+    const pole = new THREE.Mesh(poleGeom, poleMat);
+    pole.position.y = 4.75;
+    base.add(pole);
+
+    const yawPivot = new THREE.Group();
+    yawPivot.position.y = 9.3;
+    const droopPivot = new THREE.Group();
+    for (let s = 0; s < 5; s++) {
+      const seg = new THREE.Mesh(sockSegGeoms[s], s % 2 === 0 ? sockRedMat : sockWhiteMat);
+      seg.position.z = -(0.55 + s * 1.0);
+      droopPivot.add(seg);
+    }
+    yawPivot.add(droopPivot);
+    base.add(yawPivot);
+    group.add(base);
+    windsocks.push({ yawPivot, droopPivot, phase });
+  };
 
   // Paved runways: medium concrete/asphalt grey (not black) + darker grey/black touchdown rubber marks
   const pavedMat = new THREE.MeshLambertMaterial({
@@ -307,6 +352,29 @@ export function buildAirportsWorld(airports: AirportData[]): AirportWorldHandle 
         });
       }
     }
+
+    // Place 3D windsock(s) beside the airport's primary runway (clearly visible at takeoff & landing)
+    if (ap.runways.length > 0) {
+      const rwy = ap.runways[0];
+      const [e0, e1] = rwy.ends;
+      const rad = e0.headingDeg * DEG_TO_RAD;
+      const dirX = Math.sin(rad);
+      const dirZ = -Math.cos(rad);
+      const rightX = -dirZ;
+      const rightZ = dirX;
+      const sideOffset = rwy.widthM * 0.5 + 34;
+
+      // Put one windsock ~160 m inside each threshold on the right side (so visible right from takeoff!)
+      const ws1X = e0.x + dirX * Math.min(180, rwy.lengthM * 0.25) + rightX * sideOffset;
+      const ws1Z = e0.z + dirZ * Math.min(180, rwy.lengthM * 0.25) + rightZ * sideOffset;
+      createWindsock(ws1X, rwy.elevationM + 1.0, ws1Z, ap.x * 0.001);
+
+      if (rwy.lengthM >= 900) {
+        const ws2X = e1.x - dirX * Math.min(180, rwy.lengthM * 0.25) - rightX * sideOffset;
+        const ws2Z = e1.z - dirZ * Math.min(180, rwy.lengthM * 0.25) - rightZ * sideOffset;
+        createWindsock(ws2X, rwy.elevationM + 1.0, ws2Z, ap.z * 0.001 + 1.7);
+      }
+    }
   }
 
   function updatePapi(aircraftPos: THREE.Vector3): void {
@@ -335,5 +403,22 @@ export function buildAirportsWorld(airports: AirportData[]): AirportWorldHandle 
     }
   }
 
-  return { group, updatePapi };
+  function updateWindsocks(windFromDeg: number, windSpeedKt: number, timeSec: number): void {
+    // Windsock points DOWNWIND (180° opposite of windFromDeg)
+    const downwindRad = ((windFromDeg + 180) % 360) * DEG_TO_RAD;
+    // Standard FAA/ICAO windsock extends fully horizontal at ~15 kt, droops ~70° at 0 kt
+    const fill = Math.min(1, Math.max(0, windSpeedKt / 15));
+    const baseDroop = -(1 - fill) * 1.22; // negative X rotation pitches -Z downward
+
+    for (let i = 0; i < windsocks.length; i++) {
+      const ws = windsocks[i];
+      const flutterAmp = Math.min(0.16, (windSpeedKt / 35) * 0.14);
+      const yawFlutter = Math.sin(timeSec * 4.5 + ws.phase) * flutterAmp;
+      const droopFlutter = Math.sin(timeSec * 6.2 + ws.phase * 1.7) * flutterAmp * 0.65;
+      ws.yawPivot.rotation.y = -downwindRad + yawFlutter;
+      ws.droopPivot.rotation.x = baseDroop + droopFlutter;
+    }
+  }
+
+  return { group, updatePapi, updateWindsocks };
 }

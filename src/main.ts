@@ -14,6 +14,7 @@ import { buildTopBar, type StartPreset } from './ui/menu';
 import { NavMapPanel } from './ui/navMap';
 import { buildAirportsWorld } from './world/airportMesh';
 import { buildPragueWorld } from './world/terrainMesh';
+import { WeatherSystem } from './world/weather';
 import type {
   AirportData,
   AirspaceData,
@@ -183,7 +184,8 @@ async function bootstrap(): Promise<void> {
   const skyColor = new THREE.Color('#8ec5f0');
   const horizonColor = new THREE.Color('#cfe4f5');
   scene.background = horizonColor;
-  scene.fog = new THREE.FogExp2(horizonColor.getHex(), 0.000024);
+  const fog = new THREE.FogExp2(horizonColor.getHex(), 0.000024);
+  scene.fog = fog;
 
   const hemiLight = new THREE.HemisphereLight(skyColor, '#5a6b48', 0.85);
   scene.add(hemiLight);
@@ -197,15 +199,6 @@ async function bootstrap(): Promise<void> {
   const skyGeo = new THREE.SphereGeometry(skyRadius, 24, 14);
   const skyPos = skyGeo.attributes.position;
   const skyColors = new Float32Array(skyPos.count * 3);
-  const zenith = new THREE.Color('#2d72b8');
-  const tmpCol = new THREE.Color();
-  for (let i = 0; i < skyPos.count; i++) {
-    const t = Math.max(0, Math.min(1, skyPos.getY(i) / skyRadius));
-    tmpCol.copy(horizonColor).lerp(zenith, Math.pow(t, 0.55));
-    skyColors[i * 3] = tmpCol.r;
-    skyColors[i * 3 + 1] = tmpCol.g;
-    skyColors[i * 3 + 2] = tmpCol.b;
-  }
   skyGeo.setAttribute('color', new THREE.BufferAttribute(skyColors, 3));
   const skyDome = new THREE.Mesh(
     skyGeo,
@@ -213,7 +206,9 @@ async function bootstrap(): Promise<void> {
   );
   scene.add(skyDome);
 
-  // Build 200x200 km Bohemia 3D polygon world + 20k OSM buildings + 60 airports & PAPI
+  const weather = new WeatherSystem(scene, fog, sunLight, hemiLight, skyGeo, skyRadius);
+
+  // Build 200x200 km Bohemia 3D polygon world + 20k OSM buildings + 60 airports, PAPI & windsocks
   scene.add(buildPragueWorld(terrain, landuse, buildingsBuffer));
   const airportsWorld = buildAirportsWorld(airports);
   scene.add(airportsWorld.group);
@@ -235,6 +230,7 @@ async function bootstrap(): Promise<void> {
     setIlsValue: (id: string | null) => void;
     setPauseBanner: (p: boolean) => void;
     setNavMapActive: (open: boolean) => void;
+    updateWeatherLabel: (state: typeof weather.state) => void;
   };
   let navMap!: NavMapPanel;
 
@@ -254,7 +250,6 @@ async function bootstrap(): Promise<void> {
       ilsFreqMhz: station ? station.freqMhz : null,
     };
 
-    // Automatically tune ILS to match the selected destination runway (or clear if VFR runway)
     activeIls = station;
     topBarHandle?.setIlsValue(station?.id ?? null);
     navMap?.setDestination(activeDestination);
@@ -365,7 +360,7 @@ async function bootstrap(): Promise<void> {
     },
   });
 
-  topBarHandle = buildTopBar(topBarEl, AIRCRAFT_LIST, presets, ilsStations, {
+  topBarHandle = buildTopBar(topBarEl, AIRCRAFT_LIST, presets, ilsStations, weather.state, {
     onAircraftChange: (id) => {
       const next = AIRCRAFT_LIST.find((a) => a.id === id);
       if (!next) return;
@@ -389,6 +384,13 @@ async function bootstrap(): Promise<void> {
     onNavMapToggle: toggleNavMap,
     onAudioToggle: () => audio.toggle(),
     onReset: () => applyPreset(currentPreset),
+    onWeatherChange: (patch) => {
+      if (patch.level !== undefined) weather.setLevel(patch.level);
+      if (patch.windFromDeg !== undefined) weather.setWindFromDeg(patch.windFromDeg);
+      if (patch.timeHours !== undefined) weather.setTimeHours(patch.timeHours);
+      if (patch.timeScale !== undefined) weather.state.timeScale = patch.timeScale;
+      topBarHandle.updateWeatherLabel(weather.state);
+    },
   });
 
   applyPreset(currentPreset);
@@ -402,6 +404,7 @@ async function bootstrap(): Promise<void> {
   const FIXED_DT = 1 / 120;
   let accumulator = 0;
   let lastTime = performance.now();
+  let uiClockAccum = 0;
   const eyePos = new THREE.Vector3();
 
   function frame(now: number): void {
@@ -409,11 +412,15 @@ async function bootstrap(): Promise<void> {
     const frameDt = Math.min(0.05, (now - lastTime) / 1000);
     lastTime = now;
 
+    const groundAtAc = terrain.sampleRawHeight(fdm.position.x, fdm.position.z);
+    const aglM = Math.max(0, fdm.position.y - groundAtAc);
+    const wind = weather.sampleWind(fdm.position.x, fdm.position.y, fdm.position.z, aglM);
+
     if (!paused) {
       controls.update(frameDt);
       accumulator += frameDt;
       while (accumulator >= FIXED_DT) {
-        fdm.step(FIXED_DT, controls.state, terrain);
+        fdm.step(FIXED_DT, controls.state, terrain, wind);
         accumulator -= FIXED_DT;
       }
     }
@@ -423,8 +430,11 @@ async function bootstrap(): Promise<void> {
     camera.quaternion.copy(fdm.orientation);
     skyDome.position.copy(eyePos);
 
+    weather.update(paused ? 0 : frameDt, eyePos, fdm.velocity);
     airportsWorld.updatePapi(fdm.position);
-    const telemetry = fdm.getTelemetry(terrain, controls.state);
+    airportsWorld.updateWindsocks(wind.fromDeg, wind.speedKt, now * 0.001);
+
+    const telemetry = fdm.getTelemetry(terrain, controls.state, wind);
     const ilsReading = activeIls
       ? computeIlsReading(activeIls, fdm.position.x, fdm.position.y, fdm.position.z)
       : null;
@@ -438,8 +448,23 @@ async function bootstrap(): Promise<void> {
       destSummary = `CÍL ${activeDestination.icao} ${activeDestination.runwayIdent} • ${distNm.toFixed(1)} NM • ${String(Math.round(brg)).padStart(3, '0')}°`;
     }
 
+    uiClockAccum += frameDt;
+    if (uiClockAccum >= 0.5) {
+      uiClockAccum = 0;
+      topBarHandle.updateWeatherLabel(weather.state);
+    }
+
     instruments.update(telemetry, controls.state);
-    hud.update(telemetry, controls.stickRoll, controls.stickPitch, controls.pointerLocked, ilsReading, destSummary);
+    hud.update(
+      telemetry,
+      controls.stickRoll,
+      controls.stickPitch,
+      controls.pointerLocked,
+      ilsReading,
+      destSummary,
+      wind.fromDeg,
+      wind.speedKt,
+    );
     navMap.updateAircraft(fdm.position.x, fdm.position.z, telemetry.headingDeg);
     audio.update(telemetry.rpm, controls.state.engineOn, telemetry.iasKt, telemetry.stallWarning);
 

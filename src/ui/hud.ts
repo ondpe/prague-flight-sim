@@ -33,6 +33,8 @@ export class FlightHud {
   private ilsLabel!: SVGTextElement;
   private ilsSub!: SVGTextElement;
   private destLabel!: SVGTextElement;
+  private windArrow!: SVGGElement;
+  private windText!: SVGTextElement;
   private locDiamond!: SVGPolygonElement;
   private gsDiamond!: SVGPolygonElement;
   private gsScaleGroup!: SVGGElement;
@@ -202,6 +204,18 @@ export class FlightHud {
     // Optional destination bearing/distance readout
     this.destLabel = el('text', { x: 870, y: 158, fill: '#e879f9', 'font-size': 12, 'font-family': 'monospace', 'font-weight': '600' }, '');
     this.svg.appendChild(this.destLabel);
+
+    // Wind direction & speed HUD indicator (left side, above IAS box)
+    const windBox = el('g', { transform: 'translate(294 272)' });
+    windBox.appendChild(el('rect', { x: -42, y: -22, width: 108, height: 40, rx: 4, fill: 'rgba(6,14,10,0.45)', stroke: 'rgba(93,255,158,0.55)', 'stroke-width': 1.2 }));
+    this.windArrow = el('g', { transform: 'translate(-22 -2) rotate(180)' });
+    this.windArrow.appendChild(el('line', { x1: 0, y1: 10, x2: 0, y2: -10, stroke: '#5dff9e', 'stroke-width': 2 }));
+    this.windArrow.appendChild(el('polygon', { points: '0,-12 -4.5,-4 4.5,-4', fill: '#5dff9e' }));
+    windBox.appendChild(this.windArrow);
+    this.windText = el('text', { x: -4, y: 2, fill: '#5dff9e', 'font-size': 11, 'font-family': 'monospace', 'font-weight': '700' }, 'CALM');
+    windBox.appendChild(this.windText);
+    windBox.appendChild(el('text', { x: -4, y: -10, fill: '#8fffbc', 'font-size': 9, 'font-family': 'monospace' }, 'VÍTR'));
+    this.svg.appendChild(windBox);
   }
 
   update(
@@ -211,6 +225,8 @@ export class FlightHud {
     pointerLocked: boolean,
     ils: IlsReading | null,
     destSummary: string | null = null,
+    windFromDeg = 0,
+    windSpeedKt = 0,
   ): void {
     if (!this.visible) return;
     const cx = 600;
@@ -241,6 +257,18 @@ export class FlightHud {
     this.aglBoxText.textContent = `AGL ${Math.round(t.aglFt)}`;
     this.hdgBoxText.textContent = `${String(Math.round(t.headingDeg) % 360).padStart(3, '0')}°`;
     this.destLabel.textContent = destSummary ?? '';
+
+    // Wind arrow points in direction wind blows RELATIVE to aircraft heading
+    // e.g. headwind (windFrom == heading) -> arrow points straight DOWN (180°)
+    if (windSpeedKt < 1.5) {
+      this.windText.textContent = 'CALM';
+      this.windArrow.setAttribute('opacity', '0.3');
+    } else {
+      const relDownwindDeg = ((windFromDeg + 180 - t.headingDeg) % 360 + 360) % 360;
+      this.windArrow.setAttribute('opacity', '1');
+      this.windArrow.setAttribute('transform', `translate(-22 -2) rotate(${relDownwindDeg.toFixed(1)})`);
+      this.windText.textContent = `${String(Math.round(windFromDeg) % 360).padStart(3, '0')}°/${Math.round(windSpeedKt)}kt`;
+    }
 
     // ILS HUD guidance
     if (!ils) {
