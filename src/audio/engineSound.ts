@@ -1,0 +1,110 @@
+/** Pure Web Audio API engine & airflow synthesizer (zero audio assets needed) */
+export class EngineAudio {
+  private ctx: AudioContext | null = null;
+  private oscMain: OscillatorNode | null = null;
+  private oscSub: OscillatorNode | null = null;
+  private engineGain: GainNode | null = null;
+  private windGain: GainNode | null = null;
+  private stallGain: GainNode | null = null;
+  enabled = false;
+
+  toggle(): boolean {
+    if (!this.ctx) {
+      this.init();
+    }
+    this.enabled = !this.enabled;
+    if (this.ctx && this.enabled && this.ctx.state === 'suspended') {
+      this.ctx.resume();
+    }
+    if (!this.enabled) {
+      if (this.engineGain) this.engineGain.gain.value = 0;
+      if (this.windGain) this.windGain.gain.value = 0;
+      if (this.stallGain) this.stallGain.gain.value = 0;
+    }
+    return this.enabled;
+  }
+
+  private init(): void {
+    const ctx = new AudioContext();
+    this.ctx = ctx;
+
+    // Propeller / piston fundamental + harmonic through warm lowpass filter
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = 260;
+
+    const engGain = ctx.createGain();
+    engGain.gain.value = 0;
+
+    const oscMain = ctx.createOscillator();
+    oscMain.type = 'sawtooth';
+    oscMain.frequency.value = 55;
+
+    const oscSub = ctx.createOscillator();
+    oscSub.type = 'triangle';
+    oscSub.frequency.value = 27.5;
+
+    oscMain.connect(filter);
+    oscSub.connect(filter);
+    filter.connect(engGain);
+    engGain.connect(ctx.destination);
+    oscMain.start();
+    oscSub.start();
+
+    this.oscMain = oscMain;
+    this.oscSub = oscSub;
+    this.engineGain = engGain;
+
+    // Airflow wind noise
+    const bufSize = ctx.sampleRate * 2;
+    const noiseBuf = ctx.createBuffer(1, bufSize, ctx.sampleRate);
+    const data = noiseBuf.getChannelData(0);
+    for (let i = 0; i < bufSize; i++) data[i] = Math.random() * 2 - 1;
+    const noiseSrc = ctx.createBufferSource();
+    noiseSrc.buffer = noiseBuf;
+    noiseSrc.loop = true;
+
+    const windFilter = ctx.createBiquadFilter();
+    windFilter.type = 'bandpass';
+    windFilter.frequency.value = 520;
+    windFilter.Q.value = 0.7;
+
+    const windGain = ctx.createGain();
+    windGain.gain.value = 0;
+    noiseSrc.connect(windFilter);
+    windFilter.connect(windGain);
+    windGain.connect(ctx.destination);
+    noiseSrc.start();
+    this.windGain = windGain;
+
+    // Classic Cessna stall horn
+    const stallOsc = ctx.createOscillator();
+    stallOsc.type = 'square';
+    stallOsc.frequency.value = 1180;
+    const stallGain = ctx.createGain();
+    stallGain.gain.value = 0;
+    stallOsc.connect(stallGain);
+    stallGain.connect(ctx.destination);
+    stallOsc.start();
+    this.stallGain = stallGain;
+  }
+
+  update(rpm: number, engineOn: boolean, iasKt: number, stallWarning: boolean): void {
+    if (!this.enabled || !this.ctx || !this.oscMain || !this.oscSub || !this.engineGain || !this.windGain || !this.stallGain) {
+      return;
+    }
+    const t = this.ctx.currentTime;
+    // 4-cylinder 4-stroke firing frequency ~ RPM / 30 Hz
+    const freq = Math.max(18, rpm / 26);
+    this.oscMain.frequency.setTargetAtTime(freq, t, 0.05);
+    this.oscSub.frequency.setTargetAtTime(freq * 0.5, t, 0.05);
+
+    const engVol = engineOn ? 0.03 + Math.min(0.085, (rpm / 2800) * 0.085) : rpm > 100 ? 0.015 : 0;
+    this.engineGain.gain.setTargetAtTime(engVol, t, 0.06);
+
+    const windVol = Math.min(0.06, Math.max(0, (iasKt - 25) / 140) * 0.06);
+    this.windGain.gain.setTargetAtTime(windVol, t, 0.08);
+
+    this.stallGain.gain.setTargetAtTime(stallWarning ? 0.025 : 0, t, 0.03);
+  }
+}

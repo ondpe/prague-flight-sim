@@ -1,0 +1,83 @@
+export interface RegionMetadata {
+  region: string;
+  originLat: number;
+  originLon: number;
+  halfSizeM: number;
+  gridSize: number;
+  stepM: number;
+  elevationScale: number;
+  minElevM: number;
+  maxElevM: number;
+}
+
+export interface IlsSpec {
+  ident: string;
+  freqMhz: number;
+  glideslopeDeg: number;
+}
+
+export interface RunwayEndData {
+  ident: string;
+  x: number;
+  z: number;
+  headingDeg: number;
+  papi: boolean;
+  ils: IlsSpec | null;
+}
+
+export interface RunwayData {
+  id: string;
+  surface: 'paved' | 'grass';
+  lengthM: number;
+  widthM: number;
+  elevationM: number;
+  ends: [RunwayEndData, RunwayEndData];
+}
+
+export interface AirportData {
+  icao: string;
+  name: string;
+  type: string;
+  lat: number;
+  lon: number;
+  x: number;
+  z: number;
+  elevationM: number;
+  runways: RunwayData[];
+}
+
+export interface LanduseData {
+  water: number[][];
+  forest: number[][];
+  urban: number[][];
+  aeroway: number[][];
+  roads: { c: 'm' | 't'; p: number[] }[];
+}
+
+export interface IlsStation {
+  id: string;
+  label: string;
+  icao: string;
+  runwayIdent: string;
+  ident: string;
+  freqMhz: number;
+  glideslopeDeg: number;
+  /** Touchdown point (300 m past threshold along runway) */
+  tdzX: number;
+  tdzZ: number;
+  /** Threshold coordinates */
+  thrX: number;
+  thrZ: number;
+  /** Runway elevation (m) */
+  elevationM: number;
+  /** Runway length (m) */
+  lengthM: number;
+  /** True approach course heading (deg, direction aircraft flies during landing) */
+  courseDeg: number;
+  /** Unit vector pointing in landing direction (from threshold toward far end) */
+  dirX: number;
+  dirZ: number;
+  /** Unit vector pointing to pilot's right during approach */
+  rightX: number;
+  rightZ: number;
+}

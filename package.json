@@ -1,0 +1,25 @@
+{
+  "name": "prague-flight-sim",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "data:prague": "node scripts/build-prague.mjs"
+  },
+  "dependencies": {
+    "earcut": "^3.0.1",
+    "three": "^0.172.0"
+  },
+  "devDependencies": {
+    "@mapbox/vector-tile": "^3.0.0",
+    "@types/earcut": "^2.1.4",
+    "@types/three": "^0.172.0",
+    "pbf": "^5.2.1",
+    "pngjs": "^7.0.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0"
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "region": "Prague (LKPR)",
+  "originLat": 50.100833,
+  "originLon": 14.26,
+  "halfSizeM": 30000,
+  "gridSize": 301,
+  "stepM": 200,
+  "elevationScale": 0.1,
+  "minElevM": 156,
+  "maxElevM": 648.8
+}
