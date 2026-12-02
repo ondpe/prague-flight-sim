@@ -71,7 +71,7 @@ async function loadPragueData(): Promise<{
   };
 }
 
-function buildPresets(airports: AirportData[], ilsStations: IlsStation[]): StartPreset[] {
+function buildPresets(meta: RegionMetadata, airports: AirportData[], ilsStations: IlsStation[]): StartPreset[] {
   const presets: StartPreset[] = [];
 
   const findEnd = (icao: string, ident: string) => {
@@ -92,7 +92,7 @@ function buildPresets(airports: AirportData[], ilsStations: IlsStation[]): Start
     const dz = -Math.cos(rad);
     presets.push({
       id: 'lkpr_24_thr',
-      label: 'LKPR RWY 24 — Práh dráhy (vzlet)',
+      label: 'LKPR 24 • Vzlet',
       x: lkpr24.end.x + dx * 45,
       y: lkpr24.r.elevationM + 1.4,
       z: lkpr24.end.z + dz * 45,
@@ -104,13 +104,45 @@ function buildPresets(airports: AirportData[], ilsStations: IlsStation[]): Start
     });
   }
 
-  // 2. ILS 5 NM Final approach presets for LKPR + regional ILS airports
+  // 2. Major Czech regional & VFR airfields across the whole republic
+  for (const [icao, prefEnd, label] of [
+    ['LKTB', '27', 'LKTB Brno • Vzlet'],
+    ['LKMT', '22', 'LKMT Ostrava • Vzlet'],
+    ['LKCS', '27', 'LKCS Č. Budějovice • Vzlet'],
+    ['LKPD', '27', 'LKPD Pardubice • Vzlet'],
+    ['LKKV', '29', 'LKKV K. Vary • Vzlet'],
+    ['LKVO', '10', 'LKVO Vodochody • Vzlet'],
+    ['LKLT', '', 'LKLT Letňany • Vzlet'],
+    ['LKTC', '', 'LKTC Točná • Vzlet'],
+  ] as const) {
+    const found = prefEnd ? findEnd(icao, prefEnd) : null;
+    const ap = found?.ap ?? airports.find((a) => a.icao === icao);
+    const r = found?.r ?? ap?.runways[0];
+    const end = found?.end ?? r?.ends[0];
+    if (ap && r && end) {
+      const rad = end.headingDeg * DEG_TO_RAD;
+      presets.push({
+        id: `${icao}_thr`,
+        label,
+        x: end.x + Math.sin(rad) * 35,
+        y: r.elevationM + 1.4,
+        z: end.z - Math.cos(rad) * 35,
+        headingDeg: end.headingDeg,
+        speedKt: 0,
+        pitchDeg: 0.5,
+        airborne: false,
+        defaultIlsId: end.ils ? `${ap.icao}_${end.ident}` : undefined,
+      });
+    }
+  }
+
+  // 3. ILS 5 NM Final approach presets across Czechia
   for (const st of ilsStations) {
     const distM = 4.8 * 1852;
     const altM = st.elevationM + 15 + distM * Math.tan(st.glideslopeDeg * DEG_TO_RAD);
     presets.push({
       id: `final_${st.id}`,
-      label: `${st.icao} RWY ${st.runwayIdent} — Finále ILS 5 NM`,
+      label: `${st.icao} ${st.runwayIdent} • ILS 5 NM`,
       x: st.tdzX - st.dirX * distM,
       y: altM,
       z: st.tdzZ - st.dirZ * distM,
@@ -122,40 +154,17 @@ function buildPresets(airports: AirportData[], ilsStations: IlsStation[]): Start
     });
   }
 
-  // 3. Popular Czech VFR airfields
-  for (const [icao, label] of [
-    ['LKLT', 'LKLT Letňany — Práh dráhy'],
-    ['LKTC', 'LKTC Točná — Práh dráhy'],
-    ['LKVO', 'LKVO Vodochody — Práh dráhy'],
-    ['LKPD', 'LKPD Pardubice — Práh dráhy'],
-    ['LKKV', 'LKKV Karlovy Vary — Práh dráhy'],
-  ] as const) {
-    const ap = airports.find((a) => a.icao === icao);
-    if (ap && ap.runways[0]) {
-      const r = ap.runways[0];
-      const end = r.ends[0];
-      const rad = end.headingDeg * DEG_TO_RAD;
-      presets.push({
-        id: `${icao}_thr`,
-        label,
-        x: end.x + Math.sin(rad) * 30,
-        y: r.elevationM + 1.4,
-        z: end.z - Math.cos(rad) * 30,
-        headingDeg: end.headingDeg,
-        speedKt: 0,
-        pitchDeg: 0.5,
-        airborne: false,
-      });
-    }
-  }
-
   // 4. Scenic VFR over Prague center / Vltava facing LKPR
+  const mPerLat = 111320;
+  const mPerLon = 111320 * Math.cos((meta.originLat * Math.PI) / 180);
+  const pragueX = (14.415 - meta.originLon) * mPerLon;
+  const pragueZ = -(50.087 - meta.originLat) * mPerLat;
   presets.push({
     id: 'prague_vltava',
-    label: 'Nad Prahou (Vltava 2800 ft)',
-    x: 10800,
+    label: 'Praha Vltava • 2800 ft',
+    x: pragueX,
     y: 2800 * FT_TO_M,
-    z: 2200,
+    z: pragueZ,
     headingDeg: 285,
     speedKt: 88,
     pitchDeg: 0,
@@ -176,7 +185,7 @@ async function bootstrap(): Promise<void> {
   const { meta, elevBuffer, buildingsBuffer, airports, landuse, airspaces, airportGround } = await loadPragueData();
   const terrain = new TerrainQuery(meta, elevBuffer, airports, airportGround);
   const ilsStations = buildIlsStations(airports);
-  const presets = buildPresets(airports, ilsStations);
+  const presets = buildPresets(meta, airports, ilsStations);
 
   // Three.js renderer & atmospheric scene (zero textures!)
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -200,8 +209,8 @@ async function bootstrap(): Promise<void> {
   sunLight.position.set(28000, 36000, 22000);
   scene.add(sunLight);
 
-  // Expanded sky dome for 200 x 200 km region
-  const skyRadius = 145000;
+  // Sky dome sized for full 510×310 km Czech Republic region
+  const skyRadius = 180000;
   const skyGeo = new THREE.SphereGeometry(skyRadius, 24, 14);
   const skyPos = skyGeo.attributes.position;
   const skyColors = new Float32Array(skyPos.count * 3);
@@ -214,12 +223,12 @@ async function bootstrap(): Promise<void> {
 
   const weather = new WeatherSystem(scene, fog, sunLight, hemiLight, skyGeo, skyRadius);
 
-  // Build 200x200 km Bohemia 3D polygon world + 20k OSM buildings + 60 airports, taxiways, aprons, PAPI & windsocks
+  // Build 510×310 km Czech Republic 3D polygon world + 20k OSM buildings + 126 airports, taxiways, aprons, PAPI & windsocks
   scene.add(buildPragueWorld(terrain, landuse, buildingsBuffer));
   const airportsWorld = buildAirportsWorld(airports, airportGround);
   scene.add(airportsWorld.group);
 
-  const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 1.2, 165000);
+  const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 1.2, 210000);
 
   let currentSpec = AIRCRAFT_LIST[0];
   let currentPreset = presets[0];
@@ -460,7 +469,7 @@ async function bootstrap(): Promise<void> {
       const dz = activeDestination.z - fdm.position.z;
       const distNm = Math.hypot(dx, dz) * M_TO_NM;
       const brg = ((Math.atan2(dx, -dz) * RAD_TO_DEG) + 360) % 360;
-      destSummary = `CÍL ${activeDestination.icao} ${activeDestination.runwayIdent} • ${distNm.toFixed(1)} NM • ${String(Math.round(brg)).padStart(3, '0')}°`;
+      destSummary = `▸ ${activeDestination.icao} ${activeDestination.runwayIdent} • ${distNm.toFixed(1)} NM • ${String(Math.round(brg)).padStart(3, '0')}°`;
     }
 
     uiClockAccum += frameDt;

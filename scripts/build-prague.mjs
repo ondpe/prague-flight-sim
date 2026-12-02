@@ -1,13 +1,14 @@
 /**
- * Offline data pipeline for the 200x200 km Prague / Central Bohemia region (±100 km from LKPR).
+ * Offline data pipeline for the ENTIRE Czech Republic (510 x 310 km).
  * Fetches real open data once and saves compact static assets into public/data/prague/:
- *   1. AWS Mapzen Terrarium DEM tiles (z=10) -> elevation.bin (Int16 decimeters) + metadata.json
- *   2. OurAirports CSV + verified CZ AIP ILS/PAPI data -> airports.json
+ *   1. AWS Mapzen Terrarium DEM tiles (z=9) -> elevation.bin (511x311 Int16 decimeters) + metadata.json
+ *   2. OurAirports CSV (all CZ airports) + verified CZ AIP ILS/PAPI -> airports.json
  *   3. OpenFreeMap (OSM) vector tiles:
- *      - z=10 across full 200x200 km -> water, forest, urban, aeroway, regional roads (motorway/trunk/primary)
- *      - z=12 across Greater Prague (±28 km) -> crisp highway/primary/secondary road geometry
- *      - z=13 across Greater Prague & LKPR -> real 3D OSM buildings -> buildings.bin (14 bytes/building)
- *   4. Aeroklub ČR OpenAir file (CZ_low) -> airspaces.json (CTR, TMA, P, R, Q, ATZ)
+ *      - z=14 around all Czech paved airports -> taxiways.json (aprons & taxiway centerlines)
+ *      - z=9 across all of Czechia -> water, forest, urban, motorways/trunks/primary roads
+ *      - z=12 around Greater Prague -> crisp highway/primary/secondary road geometry
+ *      - z=14 in Prague, Brno & Ostrava -> 20,000 real 3D OSM buildings -> buildings.bin (18 bytes/building)
+ *   4. Aeroklub ČR OpenAir file (CZ_low) -> airspaces.json (all Czech CTR, TMA, P, R, Q, ATZ)
  */
 
 import fs from 'node:fs/promises';
@@ -19,21 +20,23 @@ import { VectorTile } from '@mapbox/vector-tile';
 
 const OUT_DIR = path.resolve('public/data/prague');
 
-// Local ENU origin: LKPR (Václav Havel Airport Prague) ARP
-const ORIGIN_LAT = 50.100833;
-const ORIGIN_LON = 14.260000;
-const HALF_SIZE_M = 100000; // 200 x 200 km (±100 km in every direction)
-const GRID_SIZE = 401;      // 500 m spacing (~320k terrain triangles, 321 KB)
+// Geographic center of the Czech Republic (~Havlíčkův Brod / Číhošť)
+const ORIGIN_LAT = 49.82;
+const ORIGIN_LON = 15.47;
+const HALF_SIZE_X = 255000; // 510 km East–West (Aš 12.0°E .. Jablunkov 18.9°E)
+const HALF_SIZE_Z = 155000; // 310 km North–South (Lipno/Mikulov 48.4°N .. Krkonoše/Šluknov 51.2°N)
+const GRID_X = 511;         // 1000 m spacing
+const GRID_Z = 311;         // 1000 m spacing (~316k terrain triangles, 310 KB)
 
-const DEM_ZOOM = 10;
-const REGION_MVT_ZOOM = 10;
+const DEM_ZOOM = 9;
+const REGION_MVT_ZOOM = 9;
 const PRAGUE_ROAD_ZOOM = 12;
-const PRAGUE_BLDG_ZOOM = 14;
+const BLDG_ZOOM = 14;
 
 const METERS_PER_DEG_LAT = 111320;
 const METERS_PER_DEG_LON = 111320 * Math.cos((ORIGIN_LAT * Math.PI) / 180);
 
-// Verified Czech eAIP ILS + PAPI metadata for airports within ~100 km of Prague
+// Verified Czech eAIP ILS + PAPI metadata across the Czech Republic
 const ILS_OVERRIDES = {
   LKPR: {
     '06': { ident: 'PH', freqMhz: 111.15, glideslopeDeg: 3.0, papi: true },
@@ -41,9 +44,15 @@ const ILS_OVERRIDES = {
     '12': { ident: 'PA', freqMhz: 109.95, glideslopeDeg: 3.0, papi: true },
     '30': { ident: 'PG', freqMhz: 109.50, glideslopeDeg: 3.0, papi: true },
   },
-  LKVO: {
-    '10': { ident: 'VO', freqMhz: 110.30, glideslopeDeg: 3.0, papi: true },
-    '28': { ident: null, freqMhz: null, glideslopeDeg: 3.0, papi: true },
+  LKTB: {
+    '27': { ident: 'BO', freqMhz: 111.50, glideslopeDeg: 3.0, papi: true },
+    '28': { ident: 'BO', freqMhz: 111.50, glideslopeDeg: 3.0, papi: true },
+    '09': { ident: null, freqMhz: null, glideslopeDeg: 3.0, papi: true },
+    '10': { ident: null, freqMhz: null, glideslopeDeg: 3.0, papi: true },
+  },
+  LKMT: {
+    '22': { ident: 'OSV', freqMhz: 110.95, glideslopeDeg: 3.0, papi: true },
+    '04': { ident: null, freqMhz: null, glideslopeDeg: 3.0, papi: true },
   },
   LKPD: {
     '27': { ident: 'PK', freqMhz: 109.35, glideslopeDeg: 3.0, papi: true },
@@ -53,17 +62,34 @@ const ILS_OVERRIDES = {
     '29': { ident: 'KVY', freqMhz: 111.55, glideslopeDeg: 3.0, papi: true },
     '11': { ident: null, freqMhz: null, glideslopeDeg: 3.0, papi: true },
   },
-  LKKB: {
-    '06': { ident: null, freqMhz: null, glideslopeDeg: 3.0, papi: true },
-    '24': { ident: null, freqMhz: null, glideslopeDeg: 3.0, papi: true },
+  LKVO: {
+    '10': { ident: 'VO', freqMhz: 110.30, glideslopeDeg: 3.0, papi: true },
+    '28': { ident: null, freqMhz: null, glideslopeDeg: 3.0, papi: true },
   },
   LKCV: {
     '13': { ident: 'CL', freqMhz: 108.90, glideslopeDeg: 3.0, papi: true },
     '31': { ident: null, freqMhz: null, glideslopeDeg: 3.0, papi: true },
   },
+  LKCS: {
+    '27': { ident: 'CB', freqMhz: 109.70, glideslopeDeg: 3.0, papi: true },
+    '09': { ident: null, freqMhz: null, glideslopeDeg: 3.0, papi: true },
+  },
+  LKKU: {
+    '20C': { ident: 'KU', freqMhz: 110.75, glideslopeDeg: 3.0, papi: true },
+    '20': { ident: 'KU', freqMhz: 110.75, glideslopeDeg: 3.0, papi: true },
+    '02C': { ident: null, freqMhz: null, glideslopeDeg: 3.0, papi: true },
+    '02': { ident: null, freqMhz: null, glideslopeDeg: 3.0, papi: true },
+  },
+  LKNA: {
+    '30': { ident: 'NA', freqMhz: 110.50, glideslopeDeg: 3.0, papi: true },
+    '12': { ident: null, freqMhz: null, glideslopeDeg: 3.0, papi: true },
+  },
+  LKKB: {
+    '06': { ident: null, freqMhz: null, glideslopeDeg: 3.0, papi: true },
+    '24': { ident: null, freqMhz: null, glideslopeDeg: 3.0, papi: true },
+  },
 };
 
-/** WGS84 -> Three.js local ENU: X = East, Z = -North (meters) */
 function latLonToXZ(lat, lon) {
   const x = (lon - ORIGIN_LON) * METERS_PER_DEG_LON;
   const north = (lat - ORIGIN_LAT) * METERS_PER_DEG_LAT;
@@ -94,13 +120,12 @@ function tilePixelToLatLon(tx, ty, px, py, extent, z) {
 
 async function fetchBuffer(url) {
   const res = await fetch(url, {
-    headers: { 'User-Agent': 'PragueFlightSim/0.2 (open-data-builder)' },
+    headers: { 'User-Agent': 'CzechFlightSim/0.3 (open-data-builder)' },
   });
   if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
   return Buffer.from(await res.arrayBuffer());
 }
 
-/** Run async tasks with bounded concurrency to be polite to public tile servers */
 async function mapConcurrent(items, concurrency, fn) {
   const results = new Array(items.length);
   let idx = 0;
@@ -161,7 +186,6 @@ function polygonArea(ring) {
   return Math.abs(area) * 0.5;
 }
 
-/** Douglas-Peucker polyline simplification (preserves road curves accurately) */
 function simplifyDP(pts, tol) {
   if (pts.length <= 2) return pts;
   const tolSq = tol * tol;
@@ -216,9 +240,9 @@ function tileRangeForBox(minX, maxX, minZ, maxZ, z) {
   };
 }
 
-/** 1. Fetch AWS Terrarium DEM tiles (z=10) & build 401x401 elevation grid */
+/** 1. Fetch AWS Terrarium DEM tiles (z=9) & build 511x311 Czech elevation grid */
 async function buildElevation() {
-  const { txMin, txMax, tyMin, tyMax } = tileRangeForBox(-HALF_SIZE_M, HALF_SIZE_M, -HALF_SIZE_M, HALF_SIZE_M, DEM_ZOOM);
+  const { txMin, txMax, tyMin, tyMax } = tileRangeForBox(-HALF_SIZE_X, HALF_SIZE_X, -HALF_SIZE_Z, HALF_SIZE_Z, DEM_ZOOM);
   const coords = [];
   for (let tx = txMin; tx <= txMax; tx++) {
     for (let ty = tyMin; ty <= tyMax; ty++) coords.push([tx, ty]);
@@ -237,7 +261,7 @@ async function buildElevation() {
     const tx = Math.floor(fx);
     const ty = Math.floor(fy);
     const png = tiles.get(`${tx}_${ty}`);
-    if (!png) return 300;
+    if (!png) return 350;
     const px = Math.min(255, Math.max(0, Math.floor((fx - tx) * 256)));
     const py = Math.min(255, Math.max(0, Math.floor((fy - ty) * 256)));
     const idx = (py * png.width + px) * 4;
@@ -247,35 +271,36 @@ async function buildElevation() {
     return r * 256 + g + b / 256 - 32768;
   }
 
-  const heights = new Float32Array(GRID_SIZE * GRID_SIZE);
-  const step = (HALF_SIZE_M * 2) / (GRID_SIZE - 1);
-  for (let iz = 0; iz < GRID_SIZE; iz++) {
-    const z = -HALF_SIZE_M + iz * step;
-    for (let ix = 0; ix < GRID_SIZE; ix++) {
-      const x = -HALF_SIZE_M + ix * step;
+  const heights = new Float32Array(GRID_X * GRID_Z);
+  const stepX = (HALF_SIZE_X * 2) / (GRID_X - 1);
+  const stepZ = (HALF_SIZE_Z * 2) / (GRID_Z - 1);
+  for (let iz = 0; iz < GRID_Z; iz++) {
+    const z = -HALF_SIZE_Z + iz * stepZ;
+    for (let ix = 0; ix < GRID_X; ix++) {
+      const x = -HALF_SIZE_X + ix * stepX;
       const [lat, lon] = xzToLatLon(x, z);
-      heights[iz * GRID_SIZE + ix] = sampleTerrarium(lat, lon);
+      heights[iz * GRID_X + ix] = sampleTerrarium(lat, lon);
     }
   }
-  return { heights, step };
+  return { heights, stepX, stepZ };
 }
 
-function sampleGrid(heights, step, x, z) {
-  const gx = (x + HALF_SIZE_M) / step;
-  const gz = (z + HALF_SIZE_M) / step;
-  const ix = Math.max(0, Math.min(GRID_SIZE - 2, Math.floor(gx)));
-  const iz = Math.max(0, Math.min(GRID_SIZE - 2, Math.floor(gz)));
+function sampleGrid(heights, stepX, stepZ, x, z) {
+  const gx = (x + HALF_SIZE_X) / stepX;
+  const gz = (z + HALF_SIZE_Z) / stepZ;
+  const ix = Math.max(0, Math.min(GRID_X - 2, Math.floor(gx)));
+  const iz = Math.max(0, Math.min(GRID_Z - 2, Math.floor(gz)));
   const fx = Math.max(0, Math.min(1, gx - ix));
   const fz = Math.max(0, Math.min(1, gz - iz));
-  const h00 = heights[iz * GRID_SIZE + ix];
-  const h10 = heights[iz * GRID_SIZE + ix + 1];
-  const h01 = heights[(iz + 1) * GRID_SIZE + ix];
-  const h11 = heights[(iz + 1) * GRID_SIZE + ix + 1];
+  const h00 = heights[iz * GRID_X + ix];
+  const h10 = heights[iz * GRID_X + ix + 1];
+  const h01 = heights[(iz + 1) * GRID_X + ix];
+  const h11 = heights[(iz + 1) * GRID_X + ix + 1];
   return (h00 * (1 - fx) + h10 * fx) * (1 - fz) + (h01 * (1 - fx) + h11 * fx) * fz;
 }
 
-/** 2. Fetch OurAirports CSV and build airports + runways + ILS/PAPI across 200x200 km */
-async function buildAirports(heights, step) {
+/** 2. Fetch OurAirports CSV and extract all Czech airports with runways */
+async function buildAirports(heights, stepX, stepZ) {
   console.log('Downloading OurAirports airports.csv and runways.csv...');
   const [airportsBuf, runwaysBuf] = await Promise.all([
     fetchBuffer('https://davidmegginson.github.io/ourairports-data/airports.csv'),
@@ -286,12 +311,13 @@ async function buildAirports(heights, step) {
 
   const inRegion = new Map();
   for (const a of airportRows) {
+    if (a.iso_country !== 'CZ') continue;
     if (a.type === 'heliport' || a.type === 'closed' || a.type === 'balloonport') continue;
     const lat = Number(a.latitude_deg);
     const lon = Number(a.longitude_deg);
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
     const [x, z] = latLonToXZ(lat, lon);
-    if (Math.abs(x) <= HALF_SIZE_M - 2000 && Math.abs(z) <= HALF_SIZE_M - 2000) {
+    if (Math.abs(x) <= HALF_SIZE_X - 2000 && Math.abs(z) <= HALF_SIZE_Z - 2000) {
       inRegion.set(a.ident, {
         icao: a.ident,
         name: a.name,
@@ -300,7 +326,7 @@ async function buildAirports(heights, step) {
         lon,
         x: Math.round(x),
         z: Math.round(z),
-        elevationM: a.elevation_ft ? Number(a.elevation_ft) * 0.3048 : sampleGrid(heights, step, x, z),
+        elevationM: a.elevation_ft ? Number(a.elevation_ft) * 0.3048 : sampleGrid(heights, stepX, stepZ, x, z),
         runways: [],
       });
     }
@@ -368,9 +394,15 @@ async function buildAirports(heights, step) {
     });
   }
 
+  const priority = ['LKPR', 'LKTB', 'LKMT', 'LKPD', 'LKKV', 'LKCS', 'LKVO', 'LKKU'];
   const airports = [...inRegion.values()]
     .filter((a) => a.runways.length > 0)
-    .sort((a, b) => (a.icao === 'LKPR' ? -1 : b.icao === 'LKPR' ? 1 : a.icao.localeCompare(b.icao)));
+    .sort((a, b) => {
+      const pa = priority.indexOf(a.icao);
+      const pb = priority.indexOf(b.icao);
+      if (pa !== -1 || pb !== -1) return (pa === -1 ? 99 : pa) - (pb === -1 ? 99 : pb);
+      return a.icao.localeCompare(b.icao);
+    });
 
   for (const ap of airports) {
     const avgElev =
@@ -378,11 +410,11 @@ async function buildAirports(heights, step) {
     for (const r of ap.runways) r.elevationM = avgElev;
   }
 
-  console.log(`Found ${airports.length} airports with runways across 200x200 km`);
+  console.log(`Found ${airports.length} Czech airports with runways`);
   return airports;
 }
 
-function flattenRunways(heights, step, airports) {
+function flattenRunways(heights, stepX, stepZ, airports) {
   for (const ap of airports) {
     for (const rwy of ap.runways) {
       const [e0, e1] = rwy.ends;
@@ -396,20 +428,20 @@ function flattenRunways(heights, step, airports) {
       const rx = -uz;
       const rz = ux;
 
-      const halfLen = len * 0.5 + 320;
-      const halfWid = rwy.widthM * 0.5 + 260;
-      const blendDist = 650;
+      const halfLen = len * 0.5 + 520;
+      const halfWid = rwy.widthM * 0.5 + 480;
+      const blendDist = 900;
       const maxR = Math.hypot(halfLen + blendDist, halfWid + blendDist);
 
-      const ixMin = Math.max(0, Math.floor((cx - maxR + HALF_SIZE_M) / step));
-      const ixMax = Math.min(GRID_SIZE - 1, Math.ceil((cx + maxR + HALF_SIZE_M) / step));
-      const izMin = Math.max(0, Math.floor((cz - maxR + HALF_SIZE_M) / step));
-      const izMax = Math.min(GRID_SIZE - 1, Math.ceil((cz + maxR + HALF_SIZE_M) / step));
+      const ixMin = Math.max(0, Math.floor((cx - maxR + HALF_SIZE_X) / stepX));
+      const ixMax = Math.min(GRID_X - 1, Math.ceil((cx + maxR + HALF_SIZE_X) / stepX));
+      const izMin = Math.max(0, Math.floor((cz - maxR + HALF_SIZE_Z) / stepZ));
+      const izMax = Math.min(GRID_Z - 1, Math.ceil((cz + maxR + HALF_SIZE_Z) / stepZ));
 
       for (let iz = izMin; iz <= izMax; iz++) {
-        const z = -HALF_SIZE_M + iz * step;
+        const z = -HALF_SIZE_Z + iz * stepZ;
         for (let ix = ixMin; ix <= ixMax; ix++) {
-          const x = -HALF_SIZE_M + ix * step;
+          const x = -HALF_SIZE_X + ix * stepX;
           const vx = x - cx;
           const vz = z - cz;
           const along = Math.abs(vx * ux + vz * uz);
@@ -420,7 +452,7 @@ function flattenRunways(heights, step, airports) {
           if (dist < blendDist) {
             const t = dist / blendDist;
             const w = 0.5 * (1 + Math.cos(Math.PI * t));
-            const idx = iz * GRID_SIZE + ix;
+            const idx = iz * GRID_X + ix;
             heights[idx] = heights[idx] * (1 - w) + rwy.elevationM * w;
           }
         }
@@ -429,36 +461,177 @@ function flattenRunways(heights, step, airports) {
   }
 }
 
+const tileCache = new Map();
 async function fetchVectorTile(template, z, tx, ty) {
+  const key = `${z}_${tx}_${ty}`;
+  if (tileCache.has(key)) return tileCache.get(key);
   const url = template.replace('{z}', String(z)).replace('{x}', String(tx)).replace('{y}', String(ty));
   const raw = await fetchBuffer(url);
   const buf = raw[0] === 0x1f && raw[1] === 0x8b ? zlib.gunzipSync(raw) : raw;
-  return new VectorTile(new PbfReader(buf));
+  const tile = new VectorTile(new PbfReader(buf));
+  tileCache.set(key, tile);
+  return tile;
 }
 
-/** 3. Fetch OpenFreeMap MVT tiles: regional z=10 landuse/roads + high-detail Prague z=12 roads + z=13 3D buildings */
-async function buildOsmWorld(heights, step) {
-  const tjBuf = await fetchBuffer('https://tiles.openfreemap.org/planet');
-  const tj = JSON.parse(tjBuf.toString('utf8'));
-  const template = tj.tiles[0];
+/** 3a. High-precision z=14 airport taxiways & aprons across ALL Czech paved + key VFR airports */
+async function buildAirportGroundNetworks(template, airports, heights, stepX, stepZ) {
+  const targetAirports = airports.filter(
+    (a) => a.runways.some((r) => r.surface === 'paved') || ['LKLT', 'LKTC', 'LKBU', 'LKHO'].includes(a.icao),
+  );
 
+  const tileSet = new Map();
+  for (const ap of targetAirports) {
+    const padM = ap.icao === 'LKPR' ? 3200 : ap.type === 'large_airport' || ap.type === 'medium_airport' ? 2200 : 1500;
+    const box = tileRangeForBox(ap.x - padM, ap.x + padM, ap.z - padM, ap.z + padM, 14);
+    for (let tx = box.txMin; tx <= box.txMax; tx++) {
+      for (let ty = box.tyMin; ty <= box.tyMax; ty++) {
+        tileSet.set(`${tx}_${ty}`, [tx, ty]);
+      }
+    }
+  }
+
+  const tileCoords = [...tileSet.values()];
+  console.log(`Downloading ${tileCoords.length} z=14 airport detail tiles for ${targetAirports.length} Czech airports...`);
+
+  const aprons = [];
+  const taxiways = [];
+
+  const nearestTargetAirport = (x, z) => {
+    let best = null;
+    let bestD = Infinity;
+    for (const ap of targetAirports) {
+      const maxR = ap.icao === 'LKPR' ? 3600 : 2500;
+      const d = Math.hypot(x - ap.x, z - ap.z);
+      if (d < maxR && d < bestD) {
+        bestD = d;
+        best = ap;
+      }
+    }
+    return best;
+  };
+
+  await mapConcurrent(tileCoords, 16, async ([tx, ty]) => {
+    const tile = await fetchVectorTile(template, 14, tx, ty);
+    const layer = tile.layers.aeroway;
+    if (!layer) return;
+
+    for (let i = 0; i < layer.length; i++) {
+      const feat = layer.feature(i);
+      const cls = feat.properties.class;
+
+      if (feat.type === 3 && cls === 'apron') {
+        const geom = feat.loadGeometry();
+        for (const ring of geom) {
+          if (!ring || ring.length < 4) continue;
+          let signedArea = 0;
+          for (let k = 0; k < ring.length - 1; k++) {
+            signedArea += (ring[k + 1].x - ring[k].x) * (ring[k + 1].y + ring[k].y);
+          }
+          if (signedArea > 0) continue;
+
+          const pts = [];
+          let sx = 0, sz = 0;
+          for (const pt of ring) {
+            const [lat, lon] = tilePixelToLatLon(tx, ty, pt.x, pt.y, feat.extent, 14);
+            const [x, z] = latLonToXZ(lat, lon);
+            pts.push([Math.round(x * 2) / 2, Math.round(z * 2) / 2]);
+            sx += x;
+            sz += z;
+          }
+          const ap = nearestTargetAirport(sx / pts.length, sz / pts.length);
+          if (!ap) continue;
+          const simp = simplifyDP(pts, 1.5);
+          if (simp.length < 4 || polygonArea(simp) < 120) continue;
+          const elev = ap.runways[0]?.elevationM ?? ap.elevationM;
+          const flat = [];
+          for (const [px, pz] of simp) flat.push(px, pz);
+          aprons.push({ icao: ap.icao, elev, pts: flat });
+        }
+      }
+
+      if (feat.type === 2 && cls === 'taxiway') {
+        const geom = feat.loadGeometry();
+        for (const line of geom) {
+          if (!line || line.length < 2) continue;
+          const pts = [];
+          let sx = 0, sz = 0;
+          for (const pt of line) {
+            const [lat, lon] = tilePixelToLatLon(tx, ty, pt.x, pt.y, feat.extent, 14);
+            const [x, z] = latLonToXZ(lat, lon);
+            pts.push([Math.round(x * 2) / 2, Math.round(z * 2) / 2]);
+            sx += x;
+            sz += z;
+          }
+          const ap = nearestTargetAirport(sx / pts.length, sz / pts.length);
+          if (!ap) continue;
+          const simp = simplifyDP(pts, 1.2);
+          if (simp.length < 2) continue;
+          const elev = ap.runways[0]?.elevationM ?? ap.elevationM;
+          const width = ap.type === 'large_airport' ? 22 : ap.type === 'medium_airport' ? 16 : 11;
+          const flat = [];
+          for (const [px, pz] of simp) flat.push(px, pz);
+          taxiways.push({ icao: ap.icao, elev, w: width, pts: flat });
+        }
+      }
+    }
+  });
+
+  const flattenPoint = (cx, cz, elev, radius, blend) => {
+    const maxR = radius + blend;
+    const ixMin = Math.max(0, Math.floor((cx - maxR + HALF_SIZE_X) / stepX));
+    const ixMax = Math.min(GRID_X - 1, Math.ceil((cx + maxR + HALF_SIZE_X) / stepX));
+    const izMin = Math.max(0, Math.floor((cz - maxR + HALF_SIZE_Z) / stepZ));
+    const izMax = Math.min(GRID_Z - 1, Math.ceil((cz + maxR + HALF_SIZE_Z) / stepZ));
+    for (let iz = izMin; iz <= izMax; iz++) {
+      const z = -HALF_SIZE_Z + iz * stepZ;
+      for (let ix = ixMin; ix <= ixMax; ix++) {
+        const x = -HALF_SIZE_X + ix * stepX;
+        const d = Math.hypot(x - cx, z - cz);
+        if (d < maxR) {
+          const t = Math.max(0, (d - radius) / blend);
+          const w = 0.5 * (1 + Math.cos(Math.PI * t));
+          const idx = iz * GRID_X + ix;
+          heights[idx] = heights[idx] * (1 - w) + elev * w;
+        }
+      }
+    }
+  };
+
+  for (const tw of taxiways) {
+    for (let i = 0; i < tw.pts.length; i += 8) {
+      flattenPoint(tw.pts[i], tw.pts[i + 1], tw.elev, 420, 700);
+    }
+  }
+  for (const apr of aprons) {
+    for (let i = 0; i < apr.pts.length; i += 8) {
+      flattenPoint(apr.pts[i], apr.pts[i + 1], apr.elev, 450, 700);
+    }
+  }
+
+  console.log(`Extracted z=14 Czech airport detail: aprons=${aprons.length}, taxiways=${taxiways.length}`);
+  return { aprons, taxiways };
+}
+
+/** 3b. Regional Czech OSM landuse/roads (z=9) + crisp Prague roads (z=12) + 3D buildings in Prague/Brno/Ostrava */
+async function buildOsmWorld(template, heights, stepX, stepZ) {
   const water = [];
   const forest = [];
   const urban = [];
   const aeroway = [];
   const roads = [];
 
-  // A) Full 200x200 km region at z=10
-  const regBox = tileRangeForBox(-HALF_SIZE_M, HALF_SIZE_M, -HALF_SIZE_M, HALF_SIZE_M, REGION_MVT_ZOOM);
+  const [pragueX, pragueZ] = latLonToXZ(50.087, 14.42);
+  const INNER_PRAGUE_M = 25000;
+
+  // A) Full Czech Republic at z=9
+  const regBox = tileRangeForBox(-HALF_SIZE_X, HALF_SIZE_X, -HALF_SIZE_Z, HALF_SIZE_Z, REGION_MVT_ZOOM);
   const regCoords = [];
   for (let tx = regBox.txMin; tx <= regBox.txMax; tx++) {
     for (let ty = regBox.tyMin; ty <= regBox.tyMax; ty++) regCoords.push([tx, ty]);
   }
-  console.log(`Downloading ${regCoords.length} OpenFreeMap regional tiles z=${REGION_MVT_ZOOM}...`);
+  console.log(`Downloading ${regCoords.length} OpenFreeMap Czech regional tiles z=${REGION_MVT_ZOOM}...`);
 
-  const INNER_PRAGUE_M = 28000;
-
-  await mapConcurrent(regCoords, 10, async ([tx, ty]) => {
+  await mapConcurrent(regCoords, 12, async ([tx, ty]) => {
     const tile = await fetchVectorTile(template, REGION_MVT_ZOOM, tx, ty);
 
     const extractPolygons = (layerName, filterFn, minAreaM2, dpTolM, target) => {
@@ -475,10 +648,10 @@ async function buildOsmWorld(heights, step) {
           for (const pt of ring) {
             const [lat, lon] = tilePixelToLatLon(tx, ty, pt.x, pt.y, feat.extent, REGION_MVT_ZOOM);
             const [x, z] = latLonToXZ(lat, lon);
-            if (Math.abs(x) <= HALF_SIZE_M && Math.abs(z) <= HALF_SIZE_M) inBounds = true;
+            if (Math.abs(x) <= HALF_SIZE_X && Math.abs(z) <= HALF_SIZE_Z) inBounds = true;
             pts.push([
-              Math.max(-HALF_SIZE_M, Math.min(HALF_SIZE_M, Math.round(x))),
-              Math.max(-HALF_SIZE_M, Math.min(HALF_SIZE_M, Math.round(z))),
+              Math.max(-HALF_SIZE_X, Math.min(HALF_SIZE_X, Math.round(x))),
+              Math.max(-HALF_SIZE_Z, Math.min(HALF_SIZE_Z, Math.round(z))),
             ]);
           }
           if (!inBounds || pts.length < 4) continue;
@@ -492,24 +665,16 @@ async function buildOsmWorld(heights, step) {
       }
     };
 
-    extractPolygons('water', () => true, 30000, 26, water);
-    extractPolygons('landcover', (p) => p.class === 'wood', 320000, 65, forest);
+    extractPolygons('water', () => true, 65000, 40, water);
+    extractPolygons('landcover', (p) => p.class === 'wood', 650000, 95, forest);
     extractPolygons(
       'landuse',
       (p) => p.class === 'residential' || p.class === 'industrial' || p.class === 'commercial',
-      220000,
-      55,
+      380000,
+      80,
       urban,
     );
-    extractPolygons(
-      'aeroway',
-      (p) => p.class === 'apron' || p.class === 'taxiway',
-      8000,
-      15,
-      aeroway,
-    );
 
-    // Regional roads (outside high-detail Prague core, which gets crisp z=12 geometry below)
     const tr = tile.layers.transportation;
     if (tr) {
       for (let i = 0; i < tr.length; i++) {
@@ -525,15 +690,17 @@ async function buildOsmWorld(heights, step) {
           for (const pt of line) {
             const [lat, lon] = tilePixelToLatLon(tx, ty, pt.x, pt.y, feat.extent, REGION_MVT_ZOOM);
             const [x, z] = latLonToXZ(lat, lon);
-            if (Math.abs(x) <= HALF_SIZE_M && Math.abs(z) <= HALF_SIZE_M) inBounds = true;
-            if (Math.abs(x) > INNER_PRAGUE_M || Math.abs(z) > INNER_PRAGUE_M) allInsidePrague = false;
+            if (Math.abs(x) <= HALF_SIZE_X && Math.abs(z) <= HALF_SIZE_Z) inBounds = true;
+            if (Math.abs(x - pragueX) > INNER_PRAGUE_M || Math.abs(z - pragueZ) > INNER_PRAGUE_M) {
+              allInsidePrague = false;
+            }
             pts.push([
-              Math.max(-HALF_SIZE_M, Math.min(HALF_SIZE_M, Math.round(x))),
-              Math.max(-HALF_SIZE_M, Math.min(HALF_SIZE_M, Math.round(z))),
+              Math.max(-HALF_SIZE_X, Math.min(HALF_SIZE_X, Math.round(x))),
+              Math.max(-HALF_SIZE_Z, Math.min(HALF_SIZE_Z, Math.round(z))),
             ]);
           }
           if (!inBounds || allInsidePrague || pts.length < 2) continue;
-          const simp = simplifyDP(pts, 20);
+          const simp = simplifyDP(pts, 28);
           if (simp.length < 2) continue;
           const flat = [];
           for (const [px, pz] of simp) flat.push(px, pz);
@@ -543,8 +710,14 @@ async function buildOsmWorld(heights, step) {
     }
   });
 
-  // B) Crisp Prague road geometry at z=12 (±28 km around Prague: motorway, trunk, primary, secondary)
-  const rdBox = tileRangeForBox(-INNER_PRAGUE_M, INNER_PRAGUE_M, -INNER_PRAGUE_M, INNER_PRAGUE_M, PRAGUE_ROAD_ZOOM);
+  // B) Crisp Prague road geometry at z=12 (±25 km around Prague)
+  const rdBox = tileRangeForBox(
+    pragueX - INNER_PRAGUE_M,
+    pragueX + INNER_PRAGUE_M,
+    pragueZ - INNER_PRAGUE_M,
+    pragueZ + INNER_PRAGUE_M,
+    PRAGUE_ROAD_ZOOM,
+  );
   const rdCoords = [];
   for (let tx = rdBox.txMin; tx <= rdBox.txMax; tx++) {
     for (let ty = rdBox.tyMin; ty <= rdBox.tyMax; ty++) rdCoords.push([tx, ty]);
@@ -567,11 +740,11 @@ async function buildOsmWorld(heights, step) {
         for (const pt of line) {
           const [lat, lon] = tilePixelToLatLon(tx, ty, pt.x, pt.y, feat.extent, PRAGUE_ROAD_ZOOM);
           const [x, z] = latLonToXZ(lat, lon);
-          if (Math.abs(x) <= INNER_PRAGUE_M && Math.abs(z) <= INNER_PRAGUE_M) inCore = true;
+          if (Math.abs(x - pragueX) <= INNER_PRAGUE_M && Math.abs(z - pragueZ) <= INNER_PRAGUE_M) inCore = true;
           pts.push([Math.round(x), Math.round(z)]);
         }
         if (!inCore || pts.length < 2) continue;
-        const simp = simplifyDP(pts, 9);
+        const simp = simplifyDP(pts, 10);
         if (simp.length < 2) continue;
         const flat = [];
         for (const [px, pz] of simp) flat.push(px, pz);
@@ -581,119 +754,125 @@ async function buildOsmWorld(heights, step) {
     }
   });
 
-  // C) Real 3D OSM Buildings around Greater Prague + LKPR + Letňany + Kbely (z=14)
-  // Covers ~25 x 18 km (LKPR/Hostivice to Černý Most, Letňany/Kbely to Modřany/Chodov)
-  const bldgMinX = -4500, bldgMaxX = 20500;
-  const bldgMinZ = -7000, bldgMaxZ = 11000;
-  const bldgBox = tileRangeForBox(bldgMinX, bldgMaxX, bldgMinZ, bldgMaxZ, PRAGUE_BLDG_ZOOM);
-  const bldgCoords = [];
-  for (let tx = bldgBox.txMin; tx <= bldgBox.txMax; tx++) {
-    for (let ty = bldgBox.tyMin; ty <= bldgBox.tyMax; ty++) bldgCoords.push([tx, ty]);
-  }
-  console.log(`Downloading ${bldgCoords.length} OpenFreeMap building tiles z=${PRAGUE_BLDG_ZOOM}...`);
+  // C) Real 3D OSM buildings in Prague (14k), Brno (3k), and Ostrava (3k) — 18 bytes/building binary!
+  const cityBoxes = [
+    { name: 'Prague', lat: 50.087, lon: 14.38, rx: 13500, rz: 9500, cap: 14000 },
+    { name: 'Brno', lat: 49.195, lon: 16.61, rx: 6500, rz: 5500, cap: 3200 },
+    { name: 'Ostrava', lat: 49.82, lon: 18.25, rx: 6500, rz: 5500, cap: 2800 },
+  ];
 
-  const rawBuildings = [];
-  await mapConcurrent(bldgCoords, 16, async ([tx, ty]) => {
-    const tile = await fetchVectorTile(template, PRAGUE_BLDG_ZOOM, tx, ty);
-    const layer = tile.layers.building;
-    if (!layer) return;
-
-    for (let i = 0; i < layer.length; i++) {
-      const feat = layer.feature(i);
-      if (feat.type !== 3) continue;
-      const geom = feat.loadGeometry();
-      const rh = Number(feat.properties.render_height) || 0;
-
-      for (const ring of geom) {
-        if (!ring || ring.length < 4) continue;
-        // Skip interior courtyards/holes (in MVT screen coords, exterior rings have positive shoelace area)
-        let signedArea = 0;
-        for (let k = 0; k < ring.length - 1; k++) {
-          signedArea += (ring[k + 1].x - ring[k].x) * (ring[k + 1].y + ring[k].y);
-        }
-        if (signedArea > 0) continue;
-
-        const pts = [];
-        let sx = 0, sz = 0;
-        for (let k = 0; k < ring.length - 1; k++) {
-          const [lat, lon] = tilePixelToLatLon(tx, ty, ring[k].x, ring[k].y, feat.extent, PRAGUE_BLDG_ZOOM);
-          const [x, z] = latLonToXZ(lat, lon);
-          pts.push([x, z]);
-          sx += x;
-          sz += z;
-        }
-        if (pts.length < 3) continue;
-        const cx = sx / pts.length;
-        const cz = sz / pts.length;
-        if (cx < bldgMinX || cx > bldgMaxX || cz < bldgMinZ || cz > bldgMaxZ) continue;
-
-        let bestLenSq = 0;
-        let yaw = 0;
-        for (let k = 0; k < pts.length; k++) {
-          const p0 = pts[k];
-          const p1 = pts[(k + 1) % pts.length];
-          const dx = p1[0] - p0[0];
-          const dz = p1[1] - p0[1];
-          const lSq = dx * dx + dz * dz;
-          if (lSq > bestLenSq) {
-            bestLenSq = lSq;
-            yaw = Math.atan2(dz, dx);
-          }
-        }
-        const cosA = Math.cos(-yaw);
-        const sinA = Math.sin(-yaw);
-        let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
-        for (const [px, pz] of pts) {
-          const rx = px - cx;
-          const rz = pz - cz;
-          const u = rx * cosA - rz * sinA;
-          const v = rx * sinA + rz * cosA;
-          if (u < minU) minU = u;
-          if (u > maxU) maxU = u;
-          if (v < minV) minV = v;
-          if (v > maxV) maxV = v;
-        }
-        const w = Math.min(240, Math.max(5, maxU - minU));
-        const d = Math.min(240, Math.max(5, maxV - minV));
-        const footprint = w * d;
-        const distToCenter = Math.hypot(cx - 11500, cz - 1800);
-        const centerBoost = distToCenter < 4500 ? 6 : distToCenter < 9000 ? 3 : 0;
-        const hashH = Math.abs(Math.round(cx * 0.13 + cz * 0.29)) % 9;
-        const h = rh >= 4 ? Math.min(180, rh) : footprint > 1400 ? 11 + (hashH % 5) : 9 + centerBoost + hashH;
-
-        if (footprint < 120 && rh < 12) continue;
-
-        const baseY = sampleGrid(heights, step, cx, cz);
-        const score = footprint * 0.45 + h * h * 6 + (distToCenter < 12000 ? 300 : 0);
-        rawBuildings.push({ cx, cz, baseY, w, d, h, yaw, score });
-      }
+  const keptBuildings = [];
+  for (const city of cityBoxes) {
+    const [ccx, ccz] = latLonToXZ(city.lat, city.lon);
+    const box = tileRangeForBox(ccx - city.rx, ccx + city.rx, ccz - city.rz, ccz + city.rz, BLDG_ZOOM);
+    const coords = [];
+    for (let tx = box.txMin; tx <= box.txMax; tx++) {
+      for (let ty = box.tyMin; ty <= box.tyMax; ty++) coords.push([tx, ty]);
     }
-  });
+    console.log(`Downloading ${coords.length} z=14 building tiles for ${city.name}...`);
 
-  // Cap to 20,000 prominent Prague buildings (~280 KB binary, 1 GPU InstancedMesh draw call!)
-  rawBuildings.sort((a, b) => b.score - a.score);
-  const keptBuildings = rawBuildings.slice(0, 20000);
+    const raw = [];
+    await mapConcurrent(coords, 16, async ([tx, ty]) => {
+      const tile = await fetchVectorTile(template, BLDG_ZOOM, tx, ty);
+      const layer = tile.layers.building;
+      if (!layer) return;
 
-  const bldgBuf = new Int16Array(keptBuildings.length * 7);
+      for (let i = 0; i < layer.length; i++) {
+        const feat = layer.feature(i);
+        if (feat.type !== 3) continue;
+        const geom = feat.loadGeometry();
+        const rh = Number(feat.properties.render_height) || 0;
+
+        for (const ring of geom) {
+          if (!ring || ring.length < 4) continue;
+          let signedArea = 0;
+          for (let k = 0; k < ring.length - 1; k++) {
+            signedArea += (ring[k + 1].x - ring[k].x) * (ring[k + 1].y + ring[k].y);
+          }
+          if (signedArea > 0) continue;
+
+          const pts = [];
+          let sx = 0, sz = 0;
+          for (let k = 0; k < ring.length - 1; k++) {
+            const [lat, lon] = tilePixelToLatLon(tx, ty, ring[k].x, ring[k].y, feat.extent, BLDG_ZOOM);
+            const [x, z] = latLonToXZ(lat, lon);
+            pts.push([x, z]);
+            sx += x;
+            sz += z;
+          }
+          if (pts.length < 3) continue;
+          const cx = sx / pts.length;
+          const cz = sz / pts.length;
+          if (Math.abs(cx - ccx) > city.rx || Math.abs(cz - ccz) > city.rz) continue;
+
+          let bestLenSq = 0;
+          let yaw = 0;
+          for (let k = 0; k < pts.length; k++) {
+            const p0 = pts[k];
+            const p1 = pts[(k + 1) % pts.length];
+            const dx = p1[0] - p0[0];
+            const dz = p1[1] - p0[1];
+            const lSq = dx * dx + dz * dz;
+            if (lSq > bestLenSq) {
+              bestLenSq = lSq;
+              yaw = Math.atan2(dz, dx);
+            }
+          }
+          const cosA = Math.cos(-yaw);
+          const sinA = Math.sin(-yaw);
+          let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+          for (const [px, pz] of pts) {
+            const rx = px - cx;
+            const rz = pz - cz;
+            const u = rx * cosA - rz * sinA;
+            const v = rx * sinA + rz * cosA;
+            if (u < minU) minU = u;
+            if (u > maxU) maxU = u;
+            if (v < minV) minV = v;
+            if (v > maxV) maxV = v;
+          }
+          const w = Math.min(240, Math.max(5, maxU - minU));
+          const d = Math.min(240, Math.max(5, maxV - minV));
+          const footprint = w * d;
+          if (footprint < 140 && rh < 12) continue;
+
+          const distCenter = Math.hypot(cx - ccx, cz - ccz);
+          const centerBoost = distCenter < 3500 ? 6 : distCenter < 7000 ? 3 : 0;
+          const hashH = Math.abs(Math.round(cx * 0.13 + cz * 0.29)) % 9;
+          const h = rh >= 4 ? Math.min(180, rh) : footprint > 1400 ? 11 + (hashH % 5) : 9 + centerBoost + hashH;
+          const baseY = sampleGrid(heights, stepX, stepZ, cx, cz);
+          const score = footprint * 0.45 + h * h * 6 + (distCenter < 8000 ? 300 : 0);
+          raw.push({ cx, cz, baseY, w, d, h, yaw, score, isCenter: distCenter < 4200 ? 1 : 0 });
+        }
+      }
+    });
+
+    raw.sort((a, b) => b.score - a.score);
+    keptBuildings.push(...raw.slice(0, city.cap));
+  }
+
+  // Binary format (20 bytes/building, 4-byte aligned):
+  // Int32 cx(m), Int32 cz(m), Int16 baseY(dm), Int16 w(dm), Int16 d(dm), Int16 h(dm), Int16 yaw(mrad), Int16 flags
+  const bldgRawBuf = Buffer.alloc(keptBuildings.length * 20);
   for (let i = 0; i < keptBuildings.length; i++) {
     const b = keptBuildings[i];
-    const o = i * 7;
-    bldgBuf[o] = Math.round(b.cx);
-    bldgBuf[o + 1] = Math.round(b.cz);
-    bldgBuf[o + 2] = Math.round(b.baseY * 10);
-    bldgBuf[o + 3] = Math.round(b.w * 10);
-    bldgBuf[o + 4] = Math.round(b.d * 10);
-    bldgBuf[o + 5] = Math.round(b.h * 10);
-    bldgBuf[o + 6] = Math.round(b.yaw * 1000);
+    const o = i * 20;
+    bldgRawBuf.writeInt32LE(Math.round(b.cx), o);
+    bldgRawBuf.writeInt32LE(Math.round(b.cz), o + 4);
+    bldgRawBuf.writeInt16LE(Math.round(b.baseY * 10), o + 8);
+    bldgRawBuf.writeInt16LE(Math.round(b.w * 10), o + 10);
+    bldgRawBuf.writeInt16LE(Math.round(b.d * 10), o + 12);
+    bldgRawBuf.writeInt16LE(Math.round(b.h * 10), o + 14);
+    bldgRawBuf.writeInt16LE(Math.round(b.yaw * 1000), o + 16);
+    bldgRawBuf.writeInt16LE(b.isCenter, o + 18);
   }
 
   console.log(
-    `Extracted OSM: water=${water.length}, forest=${forest.length}, urban=${urban.length}, aeroway=${aeroway.length}, roads=${roads.length}, 3D buildings=${keptBuildings.length} (of ${rawBuildings.length})`,
+    `Extracted CZ OSM: water=${water.length}, forest=${forest.length}, urban=${urban.length}, roads=${roads.length}, 3D buildings=${keptBuildings.length}`,
   );
-  return { landuse: { water, forest, urban, aeroway, roads }, bldgBuf };
+  return { landuse: { water, forest, urban, aeroway, roads }, bldgRawBuf };
 }
 
-/** Parse OpenAir DMS coordinate string like "50:06:03 N 014:15:36 E" */
 function parseOpenAirCoord(str) {
   const m = /(\d+):(\d+):([\d.]+)\s*([NS])\s+(\d+):(\d+):([\d.]+)\s*([EW])/i.exec(str);
   if (!m) return null;
@@ -704,23 +883,22 @@ function parseOpenAirCoord(str) {
   return [lat, lon];
 }
 
-/** 4. Download & parse real Czech Airspaces (Aeroklub ČR OpenAir file) */
+/** 4. Download & parse ALL Czech Airspaces (Aeroklub ČR OpenAir file) */
 async function buildAirspaces() {
   const indexHtml = (await fetchBuffer('https://airspace.aeroklub.cz/docs/public/')).toString('utf8');
   const match = /href="(CZ_low_[^"]+\.txt)"/.exec(indexHtml);
   const fileName = match ? match[1] : 'CZ_low_26-04-01.txt';
   const url = `https://airspace.aeroklub.cz/docs/public/${fileName}`;
-  console.log(`Downloading Czech airspaces from ${url}...`);
+  console.log(`Downloading all Czech airspaces from ${url}...`);
   const text = (await fetchBuffer(url)).toString('utf8');
 
   const airspaces = [];
   let cur = null;
-  let arcCenter = null; // [x, z]
-  let arcDir = 1; // +1 clockwise, -1 counter-clockwise
+  let arcCenter = null;
+  let arcDir = 1;
 
   const flush = () => {
     if (!cur || cur.pts.length < 3) return;
-    // Keep only airspaces intersecting our 200x200 km region
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
     for (const [x, z] of cur.pts) {
       if (x < minX) minX = x;
@@ -728,9 +906,9 @@ async function buildAirspaces() {
       if (z < minZ) minZ = z;
       if (z > maxZ) maxZ = z;
     }
-    if (maxX < -HALF_SIZE_M || minX > HALF_SIZE_M || maxZ < -HALF_SIZE_M || minZ > HALF_SIZE_M) return;
+    if (maxX < -HALF_SIZE_X || minX > HALF_SIZE_X || maxZ < -HALF_SIZE_Z || minZ > HALF_SIZE_Z) return;
 
-    const simp = simplifyDP(cur.pts, 120);
+    const simp = simplifyDP(cur.pts, 140);
     const flat = [];
     for (const [x, z] of simp) flat.push(Math.round(x), Math.round(z));
     airspaces.push({
@@ -794,7 +972,6 @@ async function buildAirspaces() {
           const p1 = latLonToXZ(ll1[0], ll1[1]);
           const p2 = latLonToXZ(ll2[0], ll2[1]);
           const r = Math.hypot(p1[0] - arcCenter[0], p1[1] - arcCenter[1]);
-          // In ENU (X east, Z south), clockwise on map = increasing atan2(dz, dx)
           let a1 = Math.atan2(p1[1] - arcCenter[1], p1[0] - arcCenter[0]);
           let a2 = Math.atan2(p2[1] - arcCenter[1], p2[0] - arcCenter[0]);
           let delta = a2 - a1;
@@ -814,161 +991,14 @@ async function buildAirspaces() {
   }
   flush();
 
-  // Promote CTR-named Class D airspaces to 'CTR' for crisp visual distinction on map
   for (const a of airspaces) {
     if (/\bCTR\b/i.test(a.name)) a.cls = 'CTR';
     else if (/\bTMA\b/i.test(a.name)) a.cls = 'TMA';
     else if (/\bATZ\b/i.test(a.name)) a.cls = 'ATZ';
   }
 
-  console.log(`Parsed ${airspaces.length} Czech airspaces inside 200x200 km region`);
+  console.log(`Parsed ${airspaces.length} Czech airspaces across all of Czechia`);
   return airspaces;
-}
-
-/**
- * 3b. High-precision z=14 airport taxiway networks & concrete aprons around airports.
- * Produces crisp 0.5 m-accurate taxiway centerlines + apron polygons tagged with airport plateau elevation.
- */
-async function buildAirportGroundNetworks(template, airports, heights, step) {
-  // Select all paved airports plus key Prague VFR airfields for high-detail ground layouts
-  const targetAirports = airports.filter(
-    (a) => a.runways.some((r) => r.surface === 'paved') || ['LKLT', 'LKTC', 'LKBU'].includes(a.icao),
-  );
-
-  const tileSet = new Map();
-  for (const ap of targetAirports) {
-    const padM = ap.icao === 'LKPR' ? 3200 : 1800;
-    const box = tileRangeForBox(ap.x - padM, ap.x + padM, ap.z - padM, ap.z + padM, 14);
-    for (let tx = box.txMin; tx <= box.txMax; tx++) {
-      for (let ty = box.tyMin; ty <= box.tyMax; ty++) {
-        tileSet.set(`${tx}_${ty}`, [tx, ty]);
-      }
-    }
-  }
-
-  const tileCoords = [...tileSet.values()];
-  console.log(`Downloading ${tileCoords.length} z=14 airport detail tiles for ${targetAirports.length} airports...`);
-
-  const aprons = [];
-  const taxiways = [];
-
-  const nearestTargetAirport = (x, z) => {
-    let best = null;
-    let bestD = Infinity;
-    for (const ap of targetAirports) {
-      const maxR = ap.icao === 'LKPR' ? 3600 : 2200;
-      const d = Math.hypot(x - ap.x, z - ap.z);
-      if (d < maxR && d < bestD) {
-        bestD = d;
-        best = ap;
-      }
-    }
-    return best;
-  };
-
-  await mapConcurrent(tileCoords, 16, async ([tx, ty]) => {
-    const tile = await fetchVectorTile(template, 14, tx, ty);
-    const layer = tile.layers.aeroway;
-    if (!layer) return;
-
-    for (let i = 0; i < layer.length; i++) {
-      const feat = layer.feature(i);
-      const cls = feat.properties.class;
-
-      // Aprons (Polygon)
-      if (feat.type === 3 && cls === 'apron') {
-        const geom = feat.loadGeometry();
-        for (const ring of geom) {
-          if (!ring || ring.length < 4) continue;
-          let signedArea = 0;
-          for (let k = 0; k < ring.length - 1; k++) {
-            signedArea += (ring[k + 1].x - ring[k].x) * (ring[k + 1].y + ring[k].y);
-          }
-          if (signedArea > 0) continue; // skip holes
-
-          const pts = [];
-          let sx = 0, sz = 0;
-          for (const pt of ring) {
-            const [lat, lon] = tilePixelToLatLon(tx, ty, pt.x, pt.y, feat.extent, 14);
-            const [x, z] = latLonToXZ(lat, lon);
-            pts.push([Math.round(x * 2) / 2, Math.round(z * 2) / 2]);
-            sx += x;
-            sz += z;
-          }
-          const ap = nearestTargetAirport(sx / pts.length, sz / pts.length);
-          if (!ap) continue;
-          const simp = simplifyDP(pts, 1.5);
-          if (simp.length < 4 || polygonArea(simp) < 120) continue;
-          const elev = ap.runways[0]?.elevationM ?? ap.elevationM;
-          const flat = [];
-          for (const [px, pz] of simp) flat.push(px, pz);
-          aprons.push({ icao: ap.icao, elev, pts: flat });
-        }
-      }
-
-      // Taxiways (LineString)
-      if (feat.type === 2 && cls === 'taxiway') {
-        const geom = feat.loadGeometry();
-        for (const line of geom) {
-          if (!line || line.length < 2) continue;
-          const pts = [];
-          let sx = 0, sz = 0;
-          for (const pt of line) {
-            const [lat, lon] = tilePixelToLatLon(tx, ty, pt.x, pt.y, feat.extent, 14);
-            const [x, z] = latLonToXZ(lat, lon);
-            pts.push([Math.round(x * 2) / 2, Math.round(z * 2) / 2]);
-            sx += x;
-            sz += z;
-          }
-          const ap = nearestTargetAirport(sx / pts.length, sz / pts.length);
-          if (!ap) continue;
-          const simp = simplifyDP(pts, 1.2);
-          if (simp.length < 2) continue;
-          const elev = ap.runways[0]?.elevationM ?? ap.elevationM;
-          const width = ap.type === 'large_airport' ? 22 : ap.type === 'medium_airport' ? 16 : 11;
-          const flat = [];
-          for (const [px, pz] of simp) flat.push(px, pz);
-          taxiways.push({ icao: ap.icao, elev, w: width, pts: flat });
-        }
-      }
-    }
-  });
-
-  // Smoothly flatten DEM terrain around aprons and taxiways so airport grounds are seamless
-  const flattenPoint = (cx, cz, elev, radius, blend) => {
-    const maxR = radius + blend;
-    const ixMin = Math.max(0, Math.floor((cx - maxR + HALF_SIZE_M) / step));
-    const ixMax = Math.min(GRID_SIZE - 1, Math.ceil((cx + maxR + HALF_SIZE_M) / step));
-    const izMin = Math.max(0, Math.floor((cz - maxR + HALF_SIZE_M) / step));
-    const izMax = Math.min(GRID_SIZE - 1, Math.ceil((cz + maxR + HALF_SIZE_M) / step));
-    for (let iz = izMin; iz <= izMax; iz++) {
-      const z = -HALF_SIZE_M + iz * step;
-      for (let ix = ixMin; ix <= ixMax; ix++) {
-        const x = -HALF_SIZE_M + ix * step;
-        const d = Math.hypot(x - cx, z - cz);
-        if (d < maxR) {
-          const t = Math.max(0, (d - radius) / blend);
-          const w = 0.5 * (1 + Math.cos(Math.PI * t));
-          const idx = iz * GRID_SIZE + ix;
-          heights[idx] = heights[idx] * (1 - w) + elev * w;
-        }
-      }
-    }
-  };
-
-  for (const tw of taxiways) {
-    for (let i = 0; i < tw.pts.length; i += 6) {
-      flattenPoint(tw.pts[i], tw.pts[i + 1], tw.elev, 180, 420);
-    }
-  }
-  for (const apr of aprons) {
-    for (let i = 0; i < apr.pts.length; i += 6) {
-      flattenPoint(apr.pts[i], apr.pts[i + 1], apr.elev, 220, 420);
-    }
-  }
-
-  console.log(`Extracted z=14 airport detail: aprons=${aprons.length}, taxiways=${taxiways.length}`);
-  return { aprons, taxiways };
 }
 
 async function main() {
@@ -978,12 +1008,10 @@ async function main() {
   const tj = JSON.parse(tjBuf.toString('utf8'));
   const mvtTemplate = tj.tiles[0];
 
-  const { heights, step } = await buildElevation();
-  const airports = await buildAirports(heights, step);
-  flattenRunways(heights, step, airports);
-
-  // Extract detailed z=14 airport taxiways & aprons BEFORE saving elevation.bin so plateau flattening is baked in!
-  const airportGround = await buildAirportGroundNetworks(mvtTemplate, airports, heights, step);
+  const { heights, stepX, stepZ } = await buildElevation();
+  const airports = await buildAirports(heights, stepX, stepZ);
+  flattenRunways(heights, stepX, stepZ, airports);
+  const airportGround = await buildAirportGroundNetworks(mvtTemplate, airports, heights, stepX, stepZ);
 
   const int16 = new Int16Array(heights.length);
   let minElev = Infinity;
@@ -999,12 +1027,15 @@ async function main() {
     path.join(OUT_DIR, 'metadata.json'),
     JSON.stringify(
       {
-        region: 'Prague & Bohemia 200×200 km (LKPR)',
+        region: 'Česká republika (510×310 km)',
         originLat: ORIGIN_LAT,
         originLon: ORIGIN_LON,
-        halfSizeM: HALF_SIZE_M,
-        gridSize: GRID_SIZE,
-        stepM: step,
+        halfSizeX: HALF_SIZE_X,
+        halfSizeZ: HALF_SIZE_Z,
+        gridX: GRID_X,
+        gridZ: GRID_Z,
+        stepX,
+        stepZ,
         elevationScale: 0.1,
         minElevM: Math.round(minElev * 10) / 10,
         maxElevM: Math.round(maxElev * 10) / 10,
@@ -1016,13 +1047,13 @@ async function main() {
   await fs.writeFile(path.join(OUT_DIR, 'airports.json'), JSON.stringify({ airports }, null, 2));
   await fs.writeFile(path.join(OUT_DIR, 'taxiways.json'), JSON.stringify(airportGround));
 
-  const [{ landuse, bldgBuf }, airspaces] = await Promise.all([
-    buildOsmWorld(heights, step),
+  const [{ landuse, bldgRawBuf }, airspaces] = await Promise.all([
+    buildOsmWorld(mvtTemplate, heights, stepX, stepZ),
     buildAirspaces(),
   ]);
 
   await fs.writeFile(path.join(OUT_DIR, 'landuse.json'), JSON.stringify(landuse));
-  await fs.writeFile(path.join(OUT_DIR, 'buildings.bin'), Buffer.from(bldgBuf.buffer));
+  await fs.writeFile(path.join(OUT_DIR, 'buildings.bin'), bldgRawBuf);
   await fs.writeFile(path.join(OUT_DIR, 'airspaces.json'), JSON.stringify({ airspaces }));
 
   console.log(`Done! Elevation range: ${minElev.toFixed(1)} m .. ${maxElev.toFixed(1)} m`);

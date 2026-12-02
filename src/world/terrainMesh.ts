@@ -5,8 +5,8 @@ import type { TerrainQuery } from '../physics/terrainQuery';
 import { appendSmoothRibbon } from './ribbon';
 
 function makeFlatColoredTerrain(terrain: TerrainQuery): THREE.Mesh {
-  const { halfSizeM, gridSize, stepM } = terrain.meta;
-  const vertCount = gridSize * gridSize;
+  const { halfSizeX, halfSizeZ, gridX, gridZ, stepX, stepZ } = terrain.meta;
+  const vertCount = gridX * gridZ;
   const positions = new Float32Array(vertCount * 3);
   const colors = new Float32Array(vertCount * 3);
 
@@ -17,24 +17,24 @@ function makeFlatColoredTerrain(terrain: TerrainQuery): THREE.Mesh {
   const cSlope = new THREE.Color('#7a7865');
   const tmpColor = new THREE.Color();
 
-  for (let iz = 0; iz < gridSize; iz++) {
-    const z = -halfSizeM + iz * stepM;
-    for (let ix = 0; ix < gridSize; ix++) {
-      const x = -halfSizeM + ix * stepM;
-      const idx = iz * gridSize + ix;
+  for (let iz = 0; iz < gridZ; iz++) {
+    const z = -halfSizeZ + iz * stepZ;
+    for (let ix = 0; ix < gridX; ix++) {
+      const x = -halfSizeX + ix * stepX;
+      const idx = iz * gridX + ix;
       const h = terrain.heights[idx];
 
       positions[idx * 3] = x;
       positions[idx * 3 + 1] = h;
       positions[idx * 3 + 2] = z;
 
-      const hL = terrain.heights[iz * gridSize + Math.max(0, ix - 1)];
-      const hR = terrain.heights[iz * gridSize + Math.min(gridSize - 1, ix + 1)];
-      const hU = terrain.heights[Math.max(0, iz - 1) * gridSize + ix];
-      const hD = terrain.heights[Math.min(gridSize - 1, iz + 1) * gridSize + ix];
-      const slope = Math.hypot((hR - hL) / (2 * stepM), (hD - hU) / (2 * stepM));
+      const hL = terrain.heights[iz * gridX + Math.max(0, ix - 1)];
+      const hR = terrain.heights[iz * gridX + Math.min(gridX - 1, ix + 1)];
+      const hU = terrain.heights[Math.max(0, iz - 1) * gridX + ix];
+      const hD = terrain.heights[Math.min(gridZ - 1, iz + 1) * gridX + ix];
+      const slope = Math.hypot((hR - hL) / (2 * stepX), (hD - hU) / (2 * stepZ));
 
-      const elevT = Math.max(0, Math.min(1, (h - 160) / 900));
+      const elevT = Math.max(0, Math.min(1, (h - 160) / 1100));
       if (elevT < 0.25) {
         tmpColor.copy(cValley).lerp(cField, elevT / 0.25);
       } else if (elevT < 0.65) {
@@ -42,8 +42,8 @@ function makeFlatColoredTerrain(terrain: TerrainQuery): THREE.Mesh {
       } else {
         tmpColor.copy(cUpland).lerp(cMountain, (elevT - 0.65) / 0.35);
       }
-      if (slope > 0.09) {
-        tmpColor.lerp(cSlope, Math.min(0.65, (slope - 0.09) * 2.8));
+      if (slope > 0.08) {
+        tmpColor.lerp(cSlope, Math.min(0.65, (slope - 0.08) * 2.8));
       }
       const hash = Math.sin(ix * 12.9898 + iz * 78.233) * 43758.5453;
       const jitter = (hash - Math.floor(hash) - 0.5) * 0.032;
@@ -54,13 +54,13 @@ function makeFlatColoredTerrain(terrain: TerrainQuery): THREE.Mesh {
     }
   }
 
-  const indices = new Uint32Array((gridSize - 1) * (gridSize - 1) * 6);
+  const indices = new Uint32Array((gridX - 1) * (gridZ - 1) * 6);
   let ptr = 0;
-  for (let iz = 0; iz < gridSize - 1; iz++) {
-    for (let ix = 0; ix < gridSize - 1; ix++) {
-      const a = iz * gridSize + ix;
+  for (let iz = 0; iz < gridZ - 1; iz++) {
+    for (let ix = 0; ix < gridX - 1; ix++) {
+      const a = iz * gridX + ix;
       const b = a + 1;
-      const c = (iz + 1) * gridSize + ix;
+      const c = (iz + 1) * gridX + ix;
       const d = c + 1;
       indices[ptr++] = a;
       indices[ptr++] = c;
@@ -204,14 +204,14 @@ function buildRoadsLayer(roads: LanduseData['roads'], terrain: TerrainQuery): TH
 }
 
 /**
- * Render up to 20,000 real OSM 3D buildings in ONE InstancedMesh draw call.
- * Binary format: 7 Int16 per building [cx(m), cz(m), baseY(dm), w(dm), d(dm), h(dm), yaw(mrad)].
+ * Render up to 20,000 real OSM 3D buildings across Prague, Brno, and Ostrava in ONE draw call.
+ * Binary format (20 bytes/building, LE): Int32 cx(m), Int32 cz(m), Int16 baseY(dm), w(dm), d(dm), h(dm), yaw(mrad), isCenter.
  */
 function buildOsmBuildings(buildingsBuffer: ArrayBuffer): THREE.InstancedMesh | null {
-  const arr = new Int16Array(buildingsBuffer);
-  const count = Math.floor(arr.length / 7);
+  const count = Math.floor(buildingsBuffer.byteLength / 20);
   if (count === 0) return null;
 
+  const dv = new DataView(buildingsBuffer);
   const boxGeo = new THREE.BoxGeometry(1, 1, 1);
   const mat = new THREE.MeshLambertMaterial({ flatShading: true });
   const mesh = new THREE.InstancedMesh(boxGeo, mat, count);
@@ -219,7 +219,6 @@ function buildOsmBuildings(buildingsBuffer: ArrayBuffer): THREE.InstancedMesh | 
   const dummy = new THREE.Object3D();
   const color = new THREE.Color();
 
-  // Architectural color palette (Prague terracotta/ochre, concrete paneláky, industrial halls, tall glass towers)
   const cCenter1 = new THREE.Color('#c99474');
   const cCenter2 = new THREE.Color('#d4b48a');
   const cPanel = new THREE.Color('#b8bcc2');
@@ -228,16 +227,16 @@ function buildOsmBuildings(buildingsBuffer: ArrayBuffer): THREE.InstancedMesh | 
   const cTower = new THREE.Color('#86a4bd');
 
   for (let i = 0; i < count; i++) {
-    const o = i * 7;
-    const cx = arr[o];
-    const cz = arr[o + 1];
-    const baseY = arr[o + 2] * 0.1;
-    const w = arr[o + 3] * 0.1;
-    const d = arr[o + 4] * 0.1;
-    const h = arr[o + 5] * 0.1;
-    const yaw = arr[o + 6] * 0.001;
+    const o = i * 20;
+    const cx = dv.getInt32(o, true);
+    const cz = dv.getInt32(o + 4, true);
+    const baseY = dv.getInt16(o + 8, true) * 0.1;
+    const w = dv.getInt16(o + 10, true) * 0.1;
+    const d = dv.getInt16(o + 12, true) * 0.1;
+    const h = dv.getInt16(o + 14, true) * 0.1;
+    const yaw = dv.getInt16(o + 16, true) * 0.001;
+    const isCenter = dv.getInt16(o + 18, true);
 
-    // Sink base 4 m into sloped ground so hillside buildings never float
     const sink = 4;
     const totalH = h + sink;
     dummy.position.set(cx, baseY - sink + totalH * 0.5, cz);
@@ -246,13 +245,12 @@ function buildOsmBuildings(buildingsBuffer: ArrayBuffer): THREE.InstancedMesh | 
     dummy.updateMatrix();
     mesh.setMatrixAt(i, dummy.matrix);
 
-    const distCenter = Math.hypot(cx - 11500, cz - 1800);
     const hHash = Math.abs(cx * 31 + cz * 17) % 100;
     if (h > 42) {
       color.copy(cTower);
     } else if (w * d > 1800 && h < 18) {
       color.copy(cIndustrial);
-    } else if (distCenter < 4800) {
+    } else if (isCenter) {
       color.copy(hHash < 55 ? cCenter1 : cCenter2);
     } else if (h >= 18) {
       color.copy(cPanel);

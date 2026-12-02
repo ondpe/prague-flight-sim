@@ -29,6 +29,20 @@ export interface TopBarCallbacks {
   onLoadLiveMetar: () => Promise<ParsedMetar>;
 }
 
+const ICO_PLANE = `<svg class="ui-ico" viewBox="0 0 24 24"><path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"/></svg>`;
+const ICO_PIN = `<svg class="ui-ico" viewBox="0 0 24 24"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>`;
+const ICO_ILS = `<svg class="ui-ico" viewBox="0 0 24 24"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5M19.1 4.9c3.9 3.9 3.9 10.2 0 14.1M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><circle cx="12" cy="12" r="2"/></svg>`;
+const ICO_MAP = `<svg class="ui-ico" viewBox="0 0 24 24"><polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21"/><line x1="9" y1="3" x2="9" y2="18"/><line x1="15" y1="6" x2="15" y2="21"/></svg>`;
+const ICO_WX = `<svg class="ui-ico" viewBox="0 0 24 24"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>`;
+const ICO_HUD = `<svg class="ui-ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/></svg>`;
+const ICO_YAW = `<svg class="ui-ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>`;
+const ICO_VOL_ON = `<svg class="ui-ico" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`;
+const ICO_VOL_OFF = `<svg class="ui-ico" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></svg>`;
+const ICO_RESET = `<svg class="ui-ico" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>`;
+const ICO_HELP = `<svg class="ui-ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`;
+const ICO_CLOSE = `<svg class="ui-ico" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>`;
+const ICO_LIVE = `<svg class="ui-ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>`;
+
 function formatTime(hours: number): string {
   const totalMin = Math.floor((((hours % 24) + 24) % 24) * 60);
   const hh = String(Math.floor(totalMin / 60)).padStart(2, '0');
@@ -51,28 +65,28 @@ export function buildTopBar(
 } {
   container.innerHTML = `
     <div class="bar-group">
-      <span class="brand">PRAHA 3D SIM</span>
-      <label class="bar-field">
-        <span>Letadlo</span>
+      <span class="brand" title="3D letecký simulátor — Česká republika">CZ SIM</span>
+      <label class="bar-field" title="Letadlo">
+        ${ICO_PLANE}
         <select id="sel-aircraft"></select>
       </label>
-      <label class="bar-field">
-        <span>Start</span>
+      <label class="bar-field" title="Startovní pozice">
+        ${ICO_PIN}
         <select id="sel-preset"></select>
       </label>
-      <label class="bar-field">
-        <span>ILS</span>
+      <label class="bar-field" title="Naladění ILS">
+        ${ICO_ILS}
         <select id="sel-ils"></select>
       </label>
     </div>
     <div class="bar-group">
-      <button id="btn-nav" class="bar-btn">Mapa [N]</button>
-      <button id="btn-weather" class="bar-btn">Počasí ${initialWeather.level} • ${formatTime(initialWeather.timeHours)}</button>
-      <button id="btn-hud" class="bar-btn active">HUD</button>
-      <button id="btn-autoyaw" class="bar-btn active">Auto-Yaw</button>
-      <button id="btn-audio" class="bar-btn">Zvuk</button>
-      <button id="btn-reset" class="bar-btn">Reset</button>
-      <button id="btn-help" class="bar-btn">? Ovládání</button>
+      <button id="btn-nav" class="bar-btn icon-btn" title="Navigační mapa [N]">${ICO_MAP}</button>
+      <button id="btn-weather" class="bar-btn wx-btn" title="Počasí, vítr a čas dne">${ICO_WX}<span id="btn-weather-txt">${initialWeather.level} · ${formatTime(initialWeather.timeHours)}</span></button>
+      <button id="btn-hud" class="bar-btn icon-btn active" title="HUD displej">${ICO_HUD}</button>
+      <button id="btn-autoyaw" class="bar-btn icon-btn active" title="Auto-koordinace směrovky">${ICO_YAW}</button>
+      <button id="btn-audio" class="bar-btn icon-btn" title="Zvuk motoru">${ICO_VOL_OFF}</button>
+      <button id="btn-reset" class="bar-btn icon-btn" title="Reset pozice [Backspace]">${ICO_RESET}</button>
+      <button id="btn-help" class="bar-btn icon-btn" title="Ovládání">${ICO_HELP}</button>
     </div>
   `;
 
@@ -93,23 +107,23 @@ export function buildTopBar(
   helpModal.innerHTML = `
     <div class="help-card">
       <div class="help-header">
-        <strong>Ovládání simulátoru</strong>
-        <button id="btn-help-close" class="bar-btn">Zavřít</button>
+        <strong>Ovládání</strong>
+        <button id="btn-help-close" class="bar-btn icon-btn" title="Zavřít [Esc]">${ICO_CLOSE}</button>
       </div>
       <div class="help-grid">
-        <div><b>N</b></div><div>Otevřít / zavřít navigační mapu zleva (pravý klik: přesun, start, cíl + ILS)</div>
-        <div><b>M</b></div><div>Zapnutí / vypnutí myši jako kniplu (Pointer Lock; případně Esc uvolní)</div>
-        <div><b>Šipky ↑ ↓ ← →</b></div><div>Fallback: ↓ přitáhnout, ↑ potlačit, ←/→ náklon (roll)</div>
-        <div><b>C</b></div><div>Vycentrování virtuálního kniplu</div>
-        <div><b>0</b></div><div>Vypnutí / zapnutí motoru</div>
-        <div><b>1 – 9</b></div><div>Tah motoru (1 = volnoběh, 9 = plný plyn)</div>
-        <div><b>A / D</b></div><div>Směrovka (yaw) a jemné řízení příďového kola na zemi</div>
-        <div><b>W / S / kolečko</b></div><div>Trim výškovky (W dolů, S nahoru)</div>
-        <div><b>F / R</b></div><div>Klapky: F vysunout +1, R stáhnout −1</div>
-        <div><b>G</b></div><div>Podvozek (u letadel se zatahovacím podvozkem)</div>
-        <div><b>, / .</b></div><div>Levá / pravá brzda (nebo symetrická brzda)</div>
-        <div><b>Mezerník</b></div><div>Parkovací brzda (zapnout / vypnout)</div>
-        <div><b>P / Backspace</b></div><div>Pauza / Reset na zvolenou startovní pozici</div>
+        <div><b>N</b></div><div>Mapa ČR (klik na letiště: start/cíl • pravý klik: přesun)</div>
+        <div><b>M</b></div><div>Myš jako knipl (Pointer Lock; Esc uvolní)</div>
+        <div><b>↑ ↓ ← →</b></div><div>Knipl klávesnicí (↓ přitáhnout, ↑ potlačit)</div>
+        <div><b>C</b></div><div>Vycentrování kniplu</div>
+        <div><b>0</b></div><div>Motor zap / vyp</div>
+        <div><b>1 – 9</b></div><div>Tah (1 volnoběh, 9 plný)</div>
+        <div><b>A / D</b></div><div>Směrovka a příďové kolo</div>
+        <div><b>W / S / kolečko</b></div><div>Trim výškovky</div>
+        <div><b>F / R</b></div><div>Klapky +1 / −1</div>
+        <div><b>G</b></div><div>Podvozek</div>
+        <div><b>, / .</b></div><div>Levá / pravá brzda</div>
+        <div><b>Mezerník</b></div><div>Parkovací brzda</div>
+        <div><b>P / Backspace</b></div><div>Pauza / Reset</div>
       </div>
     </div>
   `;
@@ -122,21 +136,21 @@ export function buildTopBar(
   weatherModal.innerHTML = `
     <div class="help-card weather-card">
       <div class="help-header">
-        <strong>Počasí a čas dne</strong>
-        <button id="btn-weather-close" class="bar-btn">Zavřít</button>
+        <strong>Počasí a čas</strong>
+        <button id="btn-weather-close" class="bar-btn icon-btn" title="Zavřít [Esc]">${ICO_CLOSE}</button>
       </div>
 
       <div class="wx-section wx-live-box">
         <div class="wx-row">
-          <button id="btn-live-metar" class="bar-btn wx-live-btn">🌍 Reálné počasí a čas (METAR LKPR)</button>
-          <span id="wx-live-status" class="wx-sub">Ruční režim</span>
+          <button id="btn-live-metar" class="bar-btn wx-live-btn" title="Načíst aktuální METAR LKPR a pražský čas">${ICO_LIVE}<span>METAR LKPR</span></button>
+          <span id="wx-live-status" class="wx-sub">Ruční</span>
         </div>
         <div id="wx-metar-raw" class="wx-metar-raw hidden"></div>
       </div>
 
       <div class="wx-section">
         <div class="wx-row">
-          <label for="wx-level"><b>Počasí (0 – 9)</b></label>
+          <label for="wx-level"><b>Počasí (0–9)</b></label>
           <span id="wx-level-label" class="wx-val">${initPreset.name}</span>
         </div>
         <input id="wx-level" type="range" min="0" max="9" step="1" value="${initialWeather.level}" />
@@ -145,44 +159,40 @@ export function buildTopBar(
           <button class="bar-btn" data-wx="0">0 CAVOK</button>
           <button class="bar-btn" data-wx="3">3 Oblačno</button>
           <button class="bar-btn" data-wx="6">6 Přeháňky</button>
-          <button class="bar-btn" data-wx="9">9 Pekelná bouře</button>
+          <button class="bar-btn" data-wx="9">9 Bouře</button>
         </div>
       </div>
 
       <div class="wx-section">
         <div class="wx-row">
-          <label for="wx-wind-dir"><b>Směr větru (odkud fouká)</b></label>
+          <label for="wx-wind-dir"><b>Směr větru</b></label>
           <span id="wx-wind-dir-label" class="wx-val">${String(Math.round(initialWeather.windFromDeg)).padStart(3, '0')}°</span>
         </div>
         <input id="wx-wind-dir" type="range" min="0" max="355" step="5" value="${Math.round(initialWeather.windFromDeg)}" />
         <div class="wx-chips">
-          <button class="bar-btn" data-wdir="245">Protivítr 24 (245°)</button>
-          <button class="bar-btn" data-wdir="335">Boční 24 (335°)</button>
-          <button class="bar-btn" data-wdir="155">Boční zleva (155°)</button>
-          <button class="bar-btn" data-wdir="65">Zadní 24 (065°)</button>
+          <button class="bar-btn" data-wdir="245" title="Protivítr pro RWY 24">245°</button>
+          <button class="bar-btn" data-wdir="335" title="Boční zprava pro RWY 24">335°</button>
+          <button class="bar-btn" data-wdir="155" title="Boční zleva pro RWY 24">155°</button>
+          <button class="bar-btn" data-wdir="65" title="Zadní pro RWY 24">065°</button>
         </div>
       </div>
 
       <div class="wx-section">
         <div class="wx-row">
-          <label for="wx-time"><b>Čas dne</b></label>
+          <label for="wx-time"><b>Čas</b></label>
           <span id="wx-time-label" class="wx-val">${formatTime(initialWeather.timeHours)}</span>
         </div>
         <input id="wx-time" type="range" min="0" max="23.9" step="0.1" value="${initialWeather.timeHours.toFixed(1)}" />
         <div class="wx-chips">
-          <button class="bar-btn" data-time="6.25">Úsvit 06:15</button>
-          <button class="bar-btn" data-time="13.5">Poledne 13:30</button>
-          <button class="bar-btn" data-time="19.3">Západ 19:18</button>
-          <button class="bar-btn" data-time="22.5">Noc 22:30</button>
-        </div>
-        <div class="wx-row" style="margin-top:8px;">
-          <span>Rychlost běhu času</span>
-          <div class="wx-chips">
-            <button class="bar-btn" data-tscale="0">Stop</button>
-            <button class="bar-btn active" data-tscale="1">1×</button>
-            <button class="bar-btn" data-tscale="60">60×</button>
-            <button class="bar-btn" data-tscale="300">300×</button>
-          </div>
+          <button class="bar-btn" data-time="6.25" title="Úsvit">06:15</button>
+          <button class="bar-btn" data-time="13.5" title="Poledne">13:30</button>
+          <button class="bar-btn" data-time="19.3" title="Západ slunce">19:18</button>
+          <button class="bar-btn" data-time="22.5" title="Noc">22:30</button>
+          <span style="flex:1"></span>
+          <button class="bar-btn" data-tscale="0" title="Zastavit čas">0×</button>
+          <button class="bar-btn active" data-tscale="1" title="Reálný čas">1×</button>
+          <button class="bar-btn" data-tscale="60" title="60× zrychlení">60×</button>
+          <button class="bar-btn" data-tscale="300" title="300× zrychlení">300×</button>
         </div>
       </div>
     </div>
@@ -216,7 +226,7 @@ export function buildTopBar(
   const selIls = container.querySelector('#sel-ils') as HTMLSelectElement;
   const offOpt = document.createElement('option');
   offOpt.value = '';
-  offOpt.textContent = 'Vypnuto';
+  offOpt.textContent = 'ILS vyp.';
   selIls.appendChild(offOpt);
   for (const s of ilsStations) {
     const opt = document.createElement('option');
@@ -236,6 +246,7 @@ export function buildTopBar(
   });
 
   const btnWeather = container.querySelector('#btn-weather') as HTMLButtonElement;
+  const btnWeatherTxt = container.querySelector('#btn-weather-txt') as HTMLElement;
   const btnWeatherClose = weatherModal.querySelector('#btn-weather-close') as HTMLButtonElement;
   const btnLiveMetar = weatherModal.querySelector('#btn-live-metar') as HTMLButtonElement;
   const wxLiveStatus = weatherModal.querySelector('#wx-live-status') as HTMLElement;
@@ -250,13 +261,13 @@ export function buildTopBar(
 
   const refreshWxSummary = (level: number, metar: ParsedMetar | null = null) => {
     if (metar) {
-      wxLevelLabel.textContent = `METAR ${metar.icao} (~stupeň ${metar.estimatedLevel})`;
+      wxLevelLabel.textContent = `METAR ${metar.icao}`;
       const visKm = (metar.visibilityM / 1000).toFixed(metar.visibilityM < 10000 ? 1 : 0);
       const gustTxt = metar.windGustKt > 0 ? `G${metar.windSpeedKt + metar.windGustKt}` : '';
       const dirTxt = metar.windVariable ? 'VRB' : `${String(metar.windFromDeg).padStart(3, '0')}°`;
-      const tempTxt = metar.tempC !== null ? ` • ${metar.tempC}°C` : '';
-      wxSummary.textContent = `Vítr ${dirTxt}/${metar.windSpeedKt}${gustTxt} kt • Dohled ${visKm} km • ${metar.cloudCoverText} • QNH ${metar.qnhHpa} hPa${tempTxt}`;
-      wxLiveStatus.textContent = `Živá data (${metar.source})`;
+      const tempTxt = metar.tempC !== null ? ` · ${metar.tempC}°C` : '';
+      wxSummary.textContent = `${dirTxt}/${metar.windSpeedKt}${gustTxt} kt · ${visKm} km · ${metar.cloudCoverText} · QNH ${metar.qnhHpa}${tempTxt}`;
+      wxLiveStatus.textContent = `LIVE (${metar.source})`;
       wxMetarRaw.textContent = metar.raw;
       wxMetarRaw.classList.remove('hidden');
       btnLiveMetar.classList.add('active');
@@ -265,9 +276,9 @@ export function buildTopBar(
     const p = WEATHER_PRESETS[level] ?? WEATHER_PRESETS[0];
     wxLevelLabel.textContent = p.name;
     const visKm = (p.visibilityM / 1000).toFixed(p.visibilityM < 5000 ? 1 : 0);
-    const gustTxt = p.gustKt > 0 ? ` (poryvy ${p.baseWindKt + p.gustKt} kt)` : '';
-    wxSummary.textContent = `Vítr ${p.baseWindKt} kt${gustTxt} • Dohlednost ${visKm} km • Základna mraků ${Math.round(p.cloudBaseM * 3.28084)} ft`;
-    wxLiveStatus.textContent = 'Ruční režim';
+    const gustTxt = p.gustKt > 0 ? ` G${p.baseWindKt + p.gustKt}` : '';
+    wxSummary.textContent = `${p.baseWindKt}${gustTxt} kt · ${visKm} km · mraky ${Math.round(p.cloudBaseM * 3.28084)} ft`;
+    wxLiveStatus.textContent = 'Ruční';
     wxMetarRaw.classList.add('hidden');
     btnLiveMetar.classList.remove('active');
   };
@@ -287,7 +298,7 @@ export function buildTopBar(
 
   btnLiveMetar.addEventListener('click', async () => {
     btnLiveMetar.disabled = true;
-    wxLiveStatus.textContent = 'Načítám METAR LKPR…';
+    wxLiveStatus.textContent = 'Načítám…';
     try {
       const metar = await callbacks.onLoadLiveMetar();
       wxLevelInput.value = String(metar.estimatedLevel);
@@ -296,7 +307,7 @@ export function buildTopBar(
       tscaleBtns.forEach((x) => x.classList.toggle('active', x.dataset.tscale === '1'));
       refreshWxSummary(metar.estimatedLevel, metar);
     } catch (err) {
-      wxLiveStatus.textContent = `Chyba načtení METAR (${String(err).slice(0, 32)})`;
+      wxLiveStatus.textContent = `Chyba (${String(err).slice(0, 24)})`;
     } finally {
       btnLiveMetar.disabled = false;
       btnLiveMetar.blur();
@@ -375,6 +386,7 @@ export function buildTopBar(
   btnAudio.addEventListener('click', () => {
     const on = callbacks.onAudioToggle();
     btnAudio.classList.toggle('active', on);
+    btnAudio.innerHTML = on ? ICO_VOL_ON : ICO_VOL_OFF;
     btnAudio.blur();
   });
 
@@ -414,9 +426,12 @@ export function buildTopBar(
       btnNav.classList.toggle('active', open);
     },
     updateWeatherLabel(state: WeatherState) {
-      const prefix = state.liveMetar ? `METAR ${state.liveMetar.icao}` : `Počasí ${state.level}`;
-      btnWeather.textContent = `${prefix} • ${formatTime(state.timeHours)}`;
+      const prefix = state.liveMetar ? 'LIVE' : String(state.level);
+      btnWeatherTxt.textContent = `${prefix} · ${formatTime(state.timeHours)}`;
       btnWeather.classList.toggle('active', Boolean(state.liveMetar));
+      btnWeather.title = state.liveMetar
+        ? `Počasí LIVE (${state.liveMetar.icao}) · ${formatTime(state.timeHours)}`
+        : `Počasí ${state.level}/9 · ${formatTime(state.timeHours)}`;
       if (!weatherModal.classList.contains('hidden') && document.activeElement !== wxTimeInput) {
         wxTimeInput.value = state.timeHours.toFixed(1);
         wxTimeLabel.textContent = formatTime(state.timeHours);

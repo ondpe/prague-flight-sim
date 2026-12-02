@@ -33,6 +33,13 @@ interface IndexedPoly {
   pts: number[];
 }
 
+const ICO_CLOSE = `<svg class="ui-ico" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>`;
+const ICO_AIRSPACE = `<svg class="ui-ico" viewBox="0 0 24 24"><polygon points="12 2 21 7 21 17 12 22 3 17 3 7"/></svg>`;
+const ICO_ROAD = `<svg class="ui-ico" viewBox="0 0 24 24"><path d="M4 19 8 5M20 19 16 5M12 6v3M12 12v3M12 18v1"/></svg>`;
+const ICO_FOLLOW = `<svg class="ui-ico" viewBox="0 0 24 24"><path d="m3 11 19-9-9 19-2-8-8-2z"/></svg>`;
+const ICO_TARGET = `<svg class="ui-ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>`;
+const ICO_FIT = `<svg class="ui-ico" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/></svg>`;
+
 function indexPolygons(list: number[][], minSpanM: number): IndexedPoly[] {
   const out: IndexedPoly[] = [];
   for (let i = 0; i < list.length; i++) {
@@ -56,7 +63,7 @@ function indexPolygons(list: number[][], minSpanM: number): IndexedPoly[] {
  * High-performance two-layer cached Navigation Map (toggled with N).
  * - Static base layer (`baseCanvas`) caches major rivers, cities, motorways/trunks, airspaces,
  *   airports, runways, and airport taxiways — redrawn ONLY when panning/zooming/toggling.
- * - Live overlay redraws only the aircraft icon, trail, and route line (~0.15 ms/frame).
+ * - Live overlay redraws only the aircraft icon, trail, hover ring, and route line (~0.15 ms/frame).
  */
 export class NavMapPanel {
   private readonly drawer: HTMLElement;
@@ -66,6 +73,7 @@ export class NavMapPanel {
   private readonly baseCtx: CanvasRenderingContext2D;
   private readonly ctxMenu: HTMLElement;
   private readonly footerEl: HTMLElement;
+  private readonly btnFollow: HTMLButtonElement;
 
   private readonly meta: RegionMetadata;
   private readonly terrain: TerrainQuery;
@@ -74,7 +82,6 @@ export class NavMapPanel {
   private readonly groundData: AirportGroundData;
   private readonly callbacks: NavMapCallbacks;
 
-  // Pre-filtered lightweight infrastructure for ultra-fast map redraws
   private readonly majorWater: IndexedPoly[];
   private readonly majorUrban: IndexedPoly[];
   private readonly mainHighways: IndexedPoly[];
@@ -84,6 +91,7 @@ export class NavMapPanel {
   private showRoads = true;
   private followAircraft = false;
   private baseDirty = true;
+  private hasInitialCenter = false;
 
   private viewX = 0;
   private viewZ = 0;
@@ -92,6 +100,7 @@ export class NavMapPanel {
   private cssH = 400;
   private dpr = 1;
 
+  private mouseDownOnCanvas = false;
   private dragging = false;
   private dragStartX = 0;
   private dragStartY = 0;
@@ -104,7 +113,8 @@ export class NavMapPanel {
   private lastDynamicDrawMs = 0;
   private readonly trail: [number, number][] = [];
   private destination: FlightDestination | null = null;
-  private cursorInfo = 'Pravý klik: přesun / start / cíl (ILS)';
+  private hoveredHit: ThresholdCandidate | null = null;
+  private cursorInfo = '';
 
   private readonly mPerLat = 111320;
   private readonly mPerLon: number;
@@ -126,7 +136,7 @@ export class NavMapPanel {
     this.callbacks = callbacks;
     this.mPerLon = 111320 * Math.cos((meta.originLat * Math.PI) / 180);
 
-    // Pre-index only significant map infrastructure (skips 5k forests & 11k minor roads!)
+    // Pre-index only significant map infrastructure for ultra-fast panning/zooming
     this.majorWater = indexPolygons(landuse.water, 260);
     this.majorUrban = indexPolygons(landuse.urban, 650);
     this.mainHighways = [];
@@ -152,23 +162,23 @@ export class NavMapPanel {
     this.drawer.className = 'nav-drawer';
     this.drawer.innerHTML = `
       <div class="nav-header">
-        <div>
-          <strong>Navigační mapa [N]</strong>
-          <span class="nav-sub">200 × 200 km • ČR prostory & dráhy</span>
+        <div class="nav-title">
+          <strong>ČR</strong>
+          <span class="nav-sub" title="Klik na letiště/práh: start nebo cíl • Pravý klik: přesun kamkoliv">510×310 km • ${airports.length} letišť</span>
         </div>
-        <button id="nav-close-btn" class="bar-btn">Zavřít</button>
-      </div>
-      <div class="nav-toolbar">
-        <label class="nav-check"><input type="checkbox" id="nav-chk-asp" checked /> Prostory</label>
-        <label class="nav-check"><input type="checkbox" id="nav-chk-rds" checked /> Dálnice</label>
-        <label class="nav-check"><input type="checkbox" id="nav-chk-flw" /> Sledovat</label>
-        <button id="nav-btn-center" class="bar-btn">Na letadlo</button>
-        <button id="nav-btn-all" class="bar-btn">Celá oblast</button>
+        <div class="nav-actions">
+          <button id="nav-btn-asp" class="bar-btn icon-btn active" title="Vzdušné prostory ČR">${ICO_AIRSPACE}</button>
+          <button id="nav-btn-rds" class="bar-btn icon-btn active" title="Dálnice a hlavní silnice">${ICO_ROAD}</button>
+          <button id="nav-btn-flw" class="bar-btn icon-btn" title="Sledovat polohu letadla">${ICO_FOLLOW}</button>
+          <button id="nav-btn-center" class="bar-btn icon-btn" title="Vycentrovat na letadlo">${ICO_TARGET}</button>
+          <button id="nav-btn-all" class="bar-btn icon-btn" title="Zobrazit celou ČR">${ICO_FIT}</button>
+          <button id="nav-close-btn" class="bar-btn icon-btn" title="Zavřít mapu [N]">${ICO_CLOSE}</button>
+        </div>
       </div>
       <div class="nav-canvas-wrap">
         <canvas id="nav-canvas"></canvas>
       </div>
-      <div id="nav-footer" class="nav-footer"></div>
+      <div id="nav-footer" class="nav-footer" title="Klik na letiště nebo práh dráhy vybere start/cíl • Pravý klik kdekoli přesune letadlo"></div>
     `;
     document.body.appendChild(this.drawer);
 
@@ -182,6 +192,7 @@ export class NavMapPanel {
     this.baseCanvas = document.createElement('canvas');
     this.baseCtx = this.baseCanvas.getContext('2d')!;
     this.footerEl = this.drawer.querySelector('#nav-footer') as HTMLElement;
+    this.btnFollow = this.drawer.querySelector('#nav-btn-flw') as HTMLButtonElement;
 
     this.bindUi();
     this.resizeCanvas();
@@ -197,26 +208,47 @@ export class NavMapPanel {
     this.drawer.classList.toggle('open', open);
     if (!open) {
       this.hideContextMenu();
+      this.hoveredHit = null;
     } else {
       this.resizeCanvas();
       this.baseDirty = true;
       this.renderFrame(true);
+      this.updateFooter();
     }
   }
 
   setDestination(dest: FlightDestination | null): void {
     this.destination = dest;
-    if (this.open) this.renderFrame(true);
+    if (this.open) {
+      this.renderFrame(true);
+      this.updateFooter();
+    }
   }
 
   clearTrail(): void {
     this.trail.length = 0;
   }
 
+  centerOn(x: number, z: number, pxPerM?: number): void {
+    this.viewX = x;
+    this.viewZ = z;
+    this.hasInitialCenter = true;
+    if (pxPerM !== undefined) this.pxPerM = pxPerM;
+    this.baseDirty = true;
+    if (this.open) this.renderFrame(true);
+  }
+
   updateAircraft(x: number, z: number, headingDeg: number): void {
     this.aircraftX = x;
     this.aircraftZ = z;
     this.aircraftHeadingDeg = headingDeg;
+
+    if (!this.hasInitialCenter) {
+      this.viewX = x;
+      this.viewZ = z;
+      this.hasInitialCenter = true;
+      this.baseDirty = true;
+    }
 
     const last = this.trail[this.trail.length - 1];
     if (!last || Math.hypot(x - last[0], z - last[1]) > 280) {
@@ -227,7 +259,6 @@ export class NavMapPanel {
     if (!this.open) return;
 
     const now = performance.now();
-    // Throttle routine live map overlay to ~12 Hz (~0.15 ms per update -> zero FPS impact!)
     if (now - this.lastDynamicDrawMs < 80) return;
     this.lastDynamicDrawMs = now;
 
@@ -245,21 +276,34 @@ export class NavMapPanel {
   }
 
   private bindUi(): void {
-    (this.drawer.querySelector('#nav-close-btn') as HTMLButtonElement).addEventListener('click', () =>
-      this.setOpen(false),
-    );
-    (this.drawer.querySelector('#nav-chk-asp') as HTMLInputElement).addEventListener('change', (e) => {
-      this.showAirspaces = (e.target as HTMLInputElement).checked;
+    const btnClose = this.drawer.querySelector('#nav-close-btn') as HTMLButtonElement;
+    const btnAsp = this.drawer.querySelector('#nav-btn-asp') as HTMLButtonElement;
+    const btnRds = this.drawer.querySelector('#nav-btn-rds') as HTMLButtonElement;
+    const btnCenter = this.drawer.querySelector('#nav-btn-center') as HTMLButtonElement;
+    const btnAll = this.drawer.querySelector('#nav-btn-all') as HTMLButtonElement;
+
+    btnClose.addEventListener('click', () => {
+      btnClose.blur();
+      this.setOpen(false);
+    });
+    btnAsp.addEventListener('click', () => {
+      this.showAirspaces = !this.showAirspaces;
+      btnAsp.classList.toggle('active', this.showAirspaces);
+      btnAsp.blur();
       this.baseDirty = true;
       this.renderFrame(true);
     });
-    (this.drawer.querySelector('#nav-chk-rds') as HTMLInputElement).addEventListener('change', (e) => {
-      this.showRoads = (e.target as HTMLInputElement).checked;
+    btnRds.addEventListener('click', () => {
+      this.showRoads = !this.showRoads;
+      btnRds.classList.toggle('active', this.showRoads);
+      btnRds.blur();
       this.baseDirty = true;
       this.renderFrame(true);
     });
-    (this.drawer.querySelector('#nav-chk-flw') as HTMLInputElement).addEventListener('change', (e) => {
-      this.followAircraft = (e.target as HTMLInputElement).checked;
+    this.btnFollow.addEventListener('click', () => {
+      this.followAircraft = !this.followAircraft;
+      this.btnFollow.classList.toggle('active', this.followAircraft);
+      this.btnFollow.blur();
       if (this.followAircraft) {
         this.viewX = this.aircraftX;
         this.viewZ = this.aircraftZ;
@@ -267,20 +311,23 @@ export class NavMapPanel {
         this.renderFrame(true);
       }
     });
-    (this.drawer.querySelector('#nav-btn-center') as HTMLButtonElement).addEventListener('click', () => {
+    btnCenter.addEventListener('click', () => {
+      btnCenter.blur();
       this.viewX = this.aircraftX;
       this.viewZ = this.aircraftZ;
-      this.pxPerM = Math.max(this.pxPerM, 0.012);
+      this.pxPerM = Math.max(this.pxPerM, 0.01);
       this.baseDirty = true;
       this.renderFrame(true);
     });
-    (this.drawer.querySelector('#nav-btn-all') as HTMLButtonElement).addEventListener('click', () => {
+    btnAll.addEventListener('click', () => {
+      btnAll.blur();
       this.followAircraft = false;
-      (this.drawer.querySelector('#nav-chk-flw') as HTMLInputElement).checked = false;
+      this.btnFollow.classList.remove('active');
       this.viewX = 0;
       this.viewZ = 0;
-      const minDim = Math.min(this.cssW || 400, this.cssH || 400);
-      this.pxPerM = (minDim * 0.92) / (this.meta.halfSizeM * 2);
+      const fitX = ((this.cssW || 400) * 0.94) / (this.meta.halfSizeX * 2);
+      const fitZ = ((this.cssH || 400) * 0.94) / (this.meta.halfSizeZ * 2);
+      this.pxPerM = Math.max(0.00055, Math.min(fitX, fitZ));
       this.baseDirty = true;
       this.renderFrame(true);
     });
@@ -296,9 +343,8 @@ export class NavMapPanel {
     this.canvas.addEventListener('mousedown', (e) => {
       if (e.button !== 0) return;
       this.hideContextMenu();
-      this.dragging = true;
-      this.followAircraft = false;
-      (this.drawer.querySelector('#nav-chk-flw') as HTMLInputElement).checked = false;
+      this.mouseDownOnCanvas = true;
+      this.dragging = false;
       this.dragStartX = e.clientX;
       this.dragStartY = e.clientY;
       this.dragOriginViewX = this.viewX;
@@ -306,25 +352,65 @@ export class NavMapPanel {
     });
 
     window.addEventListener('mousemove', (e) => {
-      if (this.dragging) {
+      if (this.mouseDownOnCanvas) {
         const dx = e.clientX - this.dragStartX;
         const dy = e.clientY - this.dragStartY;
-        this.viewX = this.dragOriginViewX - dx / this.pxPerM;
-        this.viewZ = this.dragOriginViewZ - dy / this.pxPerM;
-        this.baseDirty = true;
-        this.renderFrame(true);
+        if (!this.dragging && Math.hypot(dx, dy) > 4) {
+          this.dragging = true;
+          this.hoveredHit = null;
+          this.followAircraft = false;
+          this.btnFollow.classList.remove('active');
+          this.canvas.style.cursor = 'grabbing';
+        }
+        if (this.dragging) {
+          this.viewX = this.dragOriginViewX - dx / this.pxPerM;
+          this.viewZ = this.dragOriginViewZ - dy / this.pxPerM;
+          this.baseDirty = true;
+          this.renderFrame(true);
+        }
       } else if (this.open && e.target === this.canvas) {
+        const hits = this.findNearbyThresholds(e.clientX, e.clientY, 18);
+        const nextHit = hits[0] ?? null;
+        const hitChanged =
+          nextHit?.airport.icao !== this.hoveredHit?.airport.icao ||
+          nextHit?.end.ident !== this.hoveredHit?.end.ident;
+        this.hoveredHit = nextHit;
+        this.canvas.style.cursor = nextHit ? 'pointer' : 'grab';
+
         const [wx, wz] = this.clientToWorld(e.clientX, e.clientY);
         const lat = this.meta.originLat + -wz / this.mPerLat;
         const lon = this.meta.originLon + wx / this.mPerLon;
         const elevFt = Math.round(this.terrain.sampleRawHeight(wx, wz) * M_TO_FT);
-        this.cursorInfo = `${lat.toFixed(3)}°N ${lon.toFixed(3)}°E • Terén ${elevFt} ft`;
+        this.cursorInfo = nextHit
+          ? `${nextHit.airport.icao} RWY ${nextHit.end.ident} • ${nextHit.airport.name}`
+          : `${lat.toFixed(3)}°N ${lon.toFixed(3)}°E • ${elevFt} ft`;
         this.updateFooter();
+        if (hitChanged) this.renderFrame(false);
       }
     });
 
-    window.addEventListener('mouseup', () => {
+    window.addEventListener('mouseup', (e) => {
+      if (!this.mouseDownOnCanvas) return;
+      const wasClick = !this.dragging && e.button === 0 && e.target === this.canvas;
+      this.mouseDownOnCanvas = false;
       this.dragging = false;
+
+      if (wasClick) {
+        const hits = this.findNearbyThresholds(e.clientX, e.clientY, 18);
+        if (hits.length > 0) {
+          const [wx, wz] = this.clientToWorld(e.clientX, e.clientY);
+          this.openContextMenu(e.clientX, e.clientY, wx, wz, false, hits);
+        }
+        // Empty space left-click intentionally does nothing
+      }
+      this.canvas.style.cursor = this.hoveredHit ? 'pointer' : 'grab';
+    });
+
+    this.canvas.addEventListener('mouseleave', () => {
+      if (this.hoveredHit) {
+        this.hoveredHit = null;
+        if (this.open) this.renderFrame(false);
+      }
     });
 
     this.canvas.addEventListener(
@@ -334,7 +420,7 @@ export class NavMapPanel {
         this.hideContextMenu();
         const [wxBefore, wzBefore] = this.clientToWorld(e.clientX, e.clientY);
         const factor = e.deltaY < 0 ? 1.24 : 1 / 1.24;
-        this.pxPerM = Math.max(0.0014, Math.min(0.22, this.pxPerM * factor));
+        this.pxPerM = Math.max(0.00055, Math.min(0.22, this.pxPerM * factor));
         const [wxAfter, wzAfter] = this.clientToWorld(e.clientX, e.clientY);
         this.viewX += wxBefore - wxAfter;
         this.viewZ += wzBefore - wzAfter;
@@ -347,7 +433,8 @@ export class NavMapPanel {
     this.canvas.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       const [wx, wz] = this.clientToWorld(e.clientX, e.clientY);
-      this.openContextMenu(e.clientX, e.clientY, wx, wz);
+      const hits = this.findNearbyThresholds(e.clientX, e.clientY, 32);
+      this.openContextMenu(e.clientX, e.clientY, wx, wz, true, hits);
     });
 
     window.addEventListener('mousedown', (e) => {
@@ -388,23 +475,24 @@ export class NavMapPanel {
     return [wx, wz];
   }
 
-  private findNearbyThresholds(clientX: number, clientY: number): ThresholdCandidate[] {
+  private findNearbyThresholds(clientX: number, clientY: number, radiusPx: number): ThresholdCandidate[] {
     const rect = this.canvas.getBoundingClientRect();
     const clickX = clientX - rect.left;
     const clickY = clientY - rect.top;
+    const apRadius = Math.max(12, radiusPx * 0.72);
 
     const hits: ThresholdCandidate[] = [];
     for (const ap of this.airports) {
       const [apSx, apSy] = this.worldToScreen(ap.x, ap.z);
+      if (Math.abs(apSx - clickX) > 120 || Math.abs(apSy - clickY) > 120) continue;
       const apDist = Math.hypot(apSx - clickX, apSy - clickY);
 
       for (const rwy of ap.runways) {
         for (const end of rwy.ends) {
           const [ex, ey] = this.worldToScreen(end.x, end.z);
           const dEnd = Math.hypot(ex - clickX, ey - clickY);
-          const effDist = Math.min(dEnd, apDist + 6);
-          if (effDist <= 34) {
-            hits.push({ airport: ap, runway: rwy, end, distPx: dEnd });
+          if (dEnd <= radiusPx || apDist <= apRadius) {
+            hits.push({ airport: ap, runway: rwy, end, distPx: Math.min(dEnd, apDist + 4) });
           }
         }
       }
@@ -413,10 +501,16 @@ export class NavMapPanel {
     return hits.slice(0, 4);
   }
 
-  private openContextMenu(clientX: number, clientY: number, wx: number, wz: number): void {
-    const clampedX = Math.max(-this.meta.halfSizeM + 1000, Math.min(this.meta.halfSizeM - 1000, wx));
-    const clampedZ = Math.max(-this.meta.halfSizeM + 1000, Math.min(this.meta.halfSizeM - 1000, wz));
-    const nearby = this.findNearbyThresholds(clientX, clientY);
+  private openContextMenu(
+    clientX: number,
+    clientY: number,
+    wx: number,
+    wz: number,
+    includeTeleportAir: boolean,
+    nearby: ThresholdCandidate[],
+  ): void {
+    const clampedX = Math.max(-this.meta.halfSizeX + 1000, Math.min(this.meta.halfSizeX - 1000, wx));
+    const clampedZ = Math.max(-this.meta.halfSizeZ + 1000, Math.min(this.meta.halfSizeZ - 1000, wz));
 
     this.ctxMenu.innerHTML = '';
 
@@ -438,39 +532,38 @@ export class NavMapPanel {
       this.ctxMenu.appendChild(btn);
     };
 
-    addHeader('Poloha letadla');
-    addItem('Přesunout letadlo sem (ve vzduchu)', 'Bezpečná výška & cestovní rychlost', () => {
-      this.callbacks.onTeleportAir(clampedX, clampedZ);
-    });
+    if (includeTeleportAir) {
+      addItem('✈ Přesunout sem (ve vzduchu)', null, () => {
+        this.callbacks.onTeleportAir(clampedX, clampedZ);
+      });
+    }
 
     if (nearby.length > 0) {
-      addHeader(`Prahy drah v okolí (${nearby[0].airport.icao})`);
+      addHeader(`${nearby[0].airport.icao} • ${nearby[0].airport.name}`);
       for (const hit of nearby) {
-        const tag = `${hit.airport.icao} RWY ${hit.end.ident}`;
+        const tag = `RWY ${hit.end.ident}`;
         const ilsTxt = hit.end.ils
-          ? `ILS ${hit.end.ils.ident} ${hit.end.ils.freqMhz.toFixed(2)} MHz`
-          : 'VFR (bez ILS)';
-        addItem(`🛫 Nový bod startu: ${tag}`, 'Umístí letadlo na zem na práh dráhy', () => {
+          ? `ILS ${hit.end.ils.ident} ${hit.end.ils.freqMhz.toFixed(2)}`
+          : 'VFR';
+        addItem(`🛫 Start: ${tag}`, 'Na prahu dráhy', () => {
           this.callbacks.onSetStartThreshold(hit.airport, hit.runway, hit.end);
         });
-        addItem(`🎯 Nastavit cíl letu: ${tag}`, `Naladí: ${ilsTxt}`, () => {
+        addItem(`🎯 Cíl: ${tag}`, ilsTxt, () => {
           this.callbacks.onSetDestinationThreshold(hit.airport, hit.runway, hit.end);
         });
       }
 
       const best = nearby[0];
-      addItem(
-        `🛬 Finále 5 NM: ${best.airport.icao} RWY ${best.end.ident}`,
-        'Přesun na 3° sestupovou rovinu + naladit cíl',
-        () => {
-          this.callbacks.onTeleportFinal(best.airport, best.runway, best.end);
-        },
-      );
+      addItem(`🛬 Finále 5 NM: RWY ${best.end.ident}`, '3° sestup + cíl', () => {
+        this.callbacks.onTeleportFinal(best.airport, best.runway, best.end);
+      });
     }
 
+    if (!this.ctxMenu.childElementCount) return;
+
     this.ctxMenu.classList.remove('hidden');
-    const mw = this.ctxMenu.offsetWidth || 260;
-    const mh = this.ctxMenu.offsetHeight || 220;
+    const mw = this.ctxMenu.offsetWidth || 240;
+    const mh = this.ctxMenu.offsetHeight || 180;
     const left = Math.min(window.innerWidth - mw - 10, clientX + 4);
     const top = Math.min(window.innerHeight - mh - 10, clientY + 4);
     this.ctxMenu.style.left = `${Math.max(8, left)}px`;
@@ -482,20 +575,20 @@ export class NavMapPanel {
   }
 
   private updateFooter(): void {
-    let destHtml = '<span class="nav-dest-none">Cíl: nenastaven (pravý klik na práh dráhy)</span>';
+    let destHtml = '<span class="nav-dest-none">Bez cíle</span>';
     if (this.destination) {
       const dx = this.destination.x - this.aircraftX;
       const dz = this.destination.z - this.aircraftZ;
       const distNm = Math.hypot(dx, dz) * M_TO_NM;
       const brg = ((Math.atan2(dx, -dz) * RAD_TO_DEG) + 360) % 360;
       const ilsBadge = this.destination.ilsFreqMhz
-        ? `ILS ${this.destination.ilsFreqMhz.toFixed(2)} MHz`
+        ? `ILS ${this.destination.ilsFreqMhz.toFixed(2)}`
         : 'VFR';
-      destHtml = `<span class="nav-dest-ok">Cíl: <b>${this.destination.icao} RWY ${this.destination.runwayIdent}</b> • ${distNm.toFixed(1)} NM / ${String(Math.round(brg)).padStart(3, '0')}° • ${ilsBadge}</span>`;
+      destHtml = `<span class="nav-dest-ok">▸ <b>${this.destination.icao} ${this.destination.runwayIdent}</b> • ${distNm.toFixed(1)} NM / ${String(Math.round(brg)).padStart(3, '0')}° • ${ilsBadge}</span>`;
     }
     this.footerEl.innerHTML = `
       <div>${destHtml}</div>
-      <div class="nav-cursor-info">${this.cursorInfo}</div>
+      ${this.cursorInfo ? `<div class="nav-cursor-info">${this.cursorInfo}</div>` : ''}
     `;
   }
 
@@ -515,16 +608,16 @@ export class NavMapPanel {
     const minWZ = this.viewZ - (h * 0.5) / this.pxPerM - pad;
     const maxWZ = this.viewZ + (h * 0.5) / this.pxPerM + pad;
 
-    // 200x200 km region box
-    const [bx0, bz0] = this.worldToScreen(-this.meta.halfSizeM, -this.meta.halfSizeM);
-    const [bx1, bz1] = this.worldToScreen(this.meta.halfSizeM, this.meta.halfSizeM);
+    // Full Czech Republic 510×310 km region boundary
+    const [bx0, bz0] = this.worldToScreen(-this.meta.halfSizeX, -this.meta.halfSizeZ);
+    const [bx1, bz1] = this.worldToScreen(this.meta.halfSizeX, this.meta.halfSizeZ);
     ctx.fillStyle = '#152026';
     ctx.fillRect(bx0, bz0, bx1 - bx0, bz1 - bz0);
     ctx.strokeStyle = 'rgba(148,163,184,0.32)';
     ctx.lineWidth = 1;
     ctx.strokeRect(bx0, bz0, bx1 - bx0, bz1 - bz0);
 
-    // 1. Major urban silhouettes & major rivers/lakes (fast bbox-culled)
+    // 1. Major urban silhouettes & major rivers/lakes
     const drawIndexed = (list: IndexedPoly[], fill: string) => {
       ctx.fillStyle = fill;
       ctx.beginPath();
@@ -546,10 +639,10 @@ export class NavMapPanel {
     drawIndexed(this.majorUrban, '#25262a');
     drawIndexed(this.majorWater, '#1b496e');
 
-    // 2. Main highways (motorways & trunks only — ultra fast)
+    // 2. Main highways (motorways & trunks)
     if (this.showRoads) {
       ctx.strokeStyle = 'rgba(245, 158, 11, 0.45)';
-      ctx.lineWidth = 1.25;
+      ctx.lineWidth = 1.2;
       ctx.beginPath();
       for (let i = 0; i < this.mainHighways.length; i++) {
         const r = this.mainHighways[i];
@@ -739,7 +832,7 @@ export class NavMapPanel {
       ctx.arc(ax, ay, hasIls ? 5.5 : 3.8, 0, Math.PI * 2);
       ctx.stroke();
 
-      if (hasIls || hasPaved || this.pxPerM >= 0.0055) {
+      if (hasIls || (hasPaved && this.pxPerM >= 0.0022) || this.pxPerM >= 0.0055) {
         ctx.fillStyle = hasIls ? '#f5d0fe' : '#e2e8f0';
         ctx.font = hasIls ? '700 10px monospace' : '600 9px monospace';
         ctx.textAlign = 'left';
@@ -750,8 +843,8 @@ export class NavMapPanel {
     // Scale bar baked into static base layer
     const targetBarPx = 80;
     const rawNm = (targetBarPx / this.pxPerM) * M_TO_NM;
-    const niceSteps = [0.2, 0.5, 1, 2, 5, 10, 20, 50];
-    const barNm = niceSteps.find((s) => s >= rawNm * 0.7) ?? 50;
+    const niceSteps = [0.2, 0.5, 1, 2, 5, 10, 20, 50, 100];
+    const barNm = niceSteps.find((s) => s >= rawNm * 0.7) ?? 100;
     const barPx = (barNm / M_TO_NM) * this.pxPerM;
     ctx.fillStyle = 'rgba(11,16,24,0.75)';
     ctx.fillRect(10, h - 26, Math.max(58, barPx + 16), 18);
@@ -769,7 +862,7 @@ export class NavMapPanel {
     this.baseDirty = false;
   }
 
-  /** Fast composite frame: blit cached baseCanvas + draw live trail, route line, and aircraft icon */
+  /** Fast composite frame: blit cached baseCanvas + draw hover ring, trail, route line, and aircraft */
   private renderFrame(forceBase: boolean): void {
     if (forceBase || this.baseDirty) {
       this.redrawBase();
@@ -783,7 +876,23 @@ export class NavMapPanel {
     // 1. Single fast blit of cached static aviation chart
     ctx.drawImage(this.baseCanvas, 0, 0, w, h);
 
-    // 2. Active destination direct-to route line
+    // 2. Hover highlight ring on active airport / runway threshold
+    if (this.hoveredHit) {
+      const targetX = this.pxPerM >= 0.008 ? this.hoveredHit.end.x : this.hoveredHit.airport.x;
+      const targetZ = this.pxPerM >= 0.008 ? this.hoveredHit.end.z : this.hoveredHit.airport.z;
+      const [hx, hy] = this.worldToScreen(targetX, targetZ);
+      ctx.save();
+      ctx.strokeStyle = '#38bdf8';
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.18)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(hx, hy, 9.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 3. Active destination direct-to route line
     if (this.destination) {
       const [px, py] = this.worldToScreen(this.aircraftX, this.aircraftZ);
       const [dx, dy] = this.worldToScreen(this.destination.x, this.destination.z);
@@ -804,7 +913,7 @@ export class NavMapPanel {
       ctx.stroke();
     }
 
-    // 3. Flight trail
+    // 4. Flight trail
     if (this.trail.length >= 2) {
       ctx.strokeStyle = 'rgba(109, 245, 160, 0.55)';
       ctx.lineWidth = 1.6;
@@ -818,7 +927,7 @@ export class NavMapPanel {
       ctx.stroke();
     }
 
-    // 4. Live aircraft symbol
+    // 5. Live aircraft symbol
     const [acX, acY] = this.worldToScreen(this.aircraftX, this.aircraftZ);
     ctx.save();
     ctx.translate(acX, acY);

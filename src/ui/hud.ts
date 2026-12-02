@@ -161,12 +161,11 @@ export class FlightHud {
 
     // Virtual Joystick indicator (bottom-left of HUD center)
     this.stickBox = el('g', { transform: 'translate(295 495)' });
-    this.stickBox.appendChild(el('rect', { x: -34, y: -34, width: 68, height: 68, rx: 6, fill: 'rgba(6,14,10,0.35)', stroke: 'rgba(93,255,158,0.45)', 'stroke-width': 1 }));
-    this.stickBox.appendChild(el('line', { x1: -34, y1: 0, x2: 34, y2: 0, stroke: 'rgba(93,255,158,0.28)', 'stroke-width': 1 }));
-    this.stickBox.appendChild(el('line', { x1: 0, y1: -34, x2: 0, y2: 34, stroke: 'rgba(93,255,158,0.28)', 'stroke-width': 1 }));
-    this.stickDot = el('circle', { cx: 0, cy: 0, r: 4.5, fill: '#5dff9e' });
+    this.stickBox.appendChild(el('rect', { x: -30, y: -30, width: 60, height: 60, rx: 6, fill: 'rgba(6,14,10,0.32)', stroke: 'rgba(93,255,158,0.4)', 'stroke-width': 1 }));
+    this.stickBox.appendChild(el('line', { x1: -30, y1: 0, x2: 30, y2: 0, stroke: 'rgba(93,255,158,0.25)', 'stroke-width': 1 }));
+    this.stickBox.appendChild(el('line', { x1: 0, y1: -30, x2: 0, y2: 30, stroke: 'rgba(93,255,158,0.25)', 'stroke-width': 1 }));
+    this.stickDot = el('circle', { cx: 0, cy: 0, r: 4.2, fill: '#5dff9e' });
     this.stickBox.appendChild(this.stickDot);
-    this.stickBox.appendChild(el('text', { x: 0, y: 46, fill: 'rgba(93,255,158,0.75)', 'font-size': 10, 'text-anchor': 'middle', 'font-family': 'monospace' }, 'KNIPL'));
     this.svg.appendChild(this.stickBox);
 
     // ILS Localizer + Glideslope HUD guidance
@@ -205,16 +204,15 @@ export class FlightHud {
     this.destLabel = el('text', { x: 870, y: 158, fill: '#e879f9', 'font-size': 12, 'font-family': 'monospace', 'font-weight': '600' }, '');
     this.svg.appendChild(this.destLabel);
 
-    // Wind direction & speed HUD indicator (left side, above IAS box)
-    const windBox = el('g', { transform: 'translate(294 272)' });
-    windBox.appendChild(el('rect', { x: -42, y: -22, width: 108, height: 40, rx: 4, fill: 'rgba(6,14,10,0.45)', stroke: 'rgba(93,255,158,0.55)', 'stroke-width': 1.2 }));
+    // Compact wind arrow + speed indicator (left side, above IAS box)
+    const windBox = el('g', { transform: 'translate(294 278)' });
+    windBox.appendChild(el('rect', { x: -40, y: -18, width: 102, height: 32, rx: 4, fill: 'rgba(6,14,10,0.42)', stroke: 'rgba(93,255,158,0.5)', 'stroke-width': 1.2 }));
     this.windArrow = el('g', { transform: 'translate(-22 -2) rotate(180)' });
-    this.windArrow.appendChild(el('line', { x1: 0, y1: 10, x2: 0, y2: -10, stroke: '#5dff9e', 'stroke-width': 2 }));
-    this.windArrow.appendChild(el('polygon', { points: '0,-12 -4.5,-4 4.5,-4', fill: '#5dff9e' }));
+    this.windArrow.appendChild(el('line', { x1: 0, y1: 9, x2: 0, y2: -9, stroke: '#5dff9e', 'stroke-width': 2 }));
+    this.windArrow.appendChild(el('polygon', { points: '0,-11 -4,-4 4,-4', fill: '#5dff9e' }));
     windBox.appendChild(this.windArrow);
-    this.windText = el('text', { x: -4, y: 2, fill: '#5dff9e', 'font-size': 11, 'font-family': 'monospace', 'font-weight': '700' }, 'CALM');
+    this.windText = el('text', { x: -5, y: 2, fill: '#5dff9e', 'font-size': 11, 'font-family': 'monospace', 'font-weight': '700' }, 'CALM');
     windBox.appendChild(this.windText);
-    windBox.appendChild(el('text', { x: -4, y: -10, fill: '#8fffbc', 'font-size': 9, 'font-family': 'monospace' }, 'VÍTR'));
     this.svg.appendChild(windBox);
   }
 
@@ -232,7 +230,6 @@ export class FlightHud {
     const cx = 600;
     const cy = 350;
 
-    // Pitch ladder & artificial horizon (rotate by -roll around center, translate vertically by pitch)
     const pitchPx = t.pitchDeg * this.pxPerDeg;
     this.pitchGroup.setAttribute(
       'transform',
@@ -241,25 +238,20 @@ export class FlightHud {
     const bankClamped = Math.max(-55, Math.min(55, t.rollDeg));
     this.bankPointer.setAttribute('transform', `rotate(${(-bankClamped).toFixed(1)} ${cx} ${cy})`);
 
-    // Flight Path Vector relative to nose
     const fpvX = cx + Math.max(-220, Math.min(220, (t.fpvYawRad * 180 / Math.PI) * this.pxPerDeg));
     const fpvY = cy - Math.max(-180, Math.min(180, (t.fpvPitchRad * 180 / Math.PI) * this.pxPerDeg));
     this.fpvGroup.setAttribute('transform', `translate(${fpvX.toFixed(1)} ${fpvY.toFixed(1)})`);
 
-    // Virtual joystick position (stickPitch > 0 = pulled back -> dot lower, matching pulling stick down!)
-    this.stickDot.setAttribute('cx', (stickRoll * 30).toFixed(1));
-    this.stickDot.setAttribute('cy', (stickPitch * 30).toFixed(1));
+    this.stickDot.setAttribute('cx', (stickRoll * 26).toFixed(1));
+    this.stickDot.setAttribute('cy', (stickPitch * 26).toFixed(1));
     this.stickDot.setAttribute('fill', pointerLocked ? '#5dff9e' : '#f59e0b');
 
-    // Digital readouts
     this.iasBoxText.textContent = `${Math.round(t.iasKt)}`;
     this.altBoxText.textContent = `${Math.round(t.altitudeFt)}`;
     this.aglBoxText.textContent = `AGL ${Math.round(t.aglFt)}`;
     this.hdgBoxText.textContent = `${String(Math.round(t.headingDeg) % 360).padStart(3, '0')}°`;
     this.destLabel.textContent = destSummary ?? '';
 
-    // Wind arrow points in direction wind blows RELATIVE to aircraft heading
-    // e.g. headwind (windFrom == heading) -> arrow points straight DOWN (180°)
     if (windSpeedKt < 1.5) {
       this.windText.textContent = 'CALM';
       this.windArrow.setAttribute('opacity', '0.3');
@@ -270,19 +262,18 @@ export class FlightHud {
       this.windText.textContent = `${String(Math.round(windFromDeg) % 360).padStart(3, '0')}°/${Math.round(windSpeedKt)}kt`;
     }
 
-    // ILS HUD guidance
     if (!ils) {
       this.ilsGroup.setAttribute('visibility', 'hidden');
     } else {
       this.ilsGroup.setAttribute('visibility', 'visible');
       const st = ils.station;
-      this.ilsLabel.textContent = `ILS ${st.icao} ${st.runwayIdent} (${st.ident} ${st.freqMhz.toFixed(2)})`;
+      this.ilsLabel.textContent = `ILS ${st.icao} ${st.runwayIdent} ${st.freqMhz.toFixed(2)}`;
       if (ils.locValid) {
-        this.ilsSub.textContent = `CRS ${String(Math.round(st.courseDeg)).padStart(3, '0')}° • DME ${ils.dmeNm.toFixed(1)} NM`;
+        this.ilsSub.textContent = `${String(Math.round(st.courseDeg)).padStart(3, '0')}° • ${ils.dmeNm.toFixed(1)} NM`;
         this.locDiamond.setAttribute('visibility', 'visible');
         this.locDiamond.setAttribute('transform', `translate(${(cx + ils.locNorm * 100).toFixed(1)} 562)`);
       } else {
-        this.ilsSub.textContent = `MIMO DOSAH • DME ${ils.dmeNm.toFixed(1)} NM`;
+        this.ilsSub.textContent = `NO LOC • ${ils.dmeNm.toFixed(1)} NM`;
         this.locDiamond.setAttribute('visibility', 'hidden');
       }
 

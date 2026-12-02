@@ -45,6 +45,7 @@ export class InstrumentPanel {
   private vsiNeedle!: SVGLineElement;
   private statusEl!: HTMLElement;
   private currentQnhHpa = 1013;
+  private lastStatusHtml = '';
 
   constructor(container: HTMLElement, spec: AircraftSpec) {
     this.container = container;
@@ -297,22 +298,33 @@ export class InstrumentPanel {
     const vsiDeg = (vsiClamped / 2000) * 165; // relative to pointing left (270°)
     this.vsiNeedle.setAttribute('transform', `rotate(${vsiDeg.toFixed(1)} 60 60)`);
 
-    // Compact systems readout strip
+    // Compact icon/symbol systems readout strip (diffed so native hover tooltips stay stable)
     const thrPct = Math.round(inputs.throttle * 100);
+    const rpmRounded = Math.round(t.rpm / 10) * 10;
+    const flapDeg = Math.round(t.flapDeg);
+    const trimPct = Math.round(inputs.trim * 100);
+    const gearState = t.gearPos > 0.9 ? 'DN' : t.gearPos < 0.1 ? 'UP' : '…';
+    const gearCls = t.gearPos > 0.9 ? 'ok' : t.gearPos < 0.1 ? 'muted' : 'warn';
     const gearBadge = this.spec.retractableGear
-      ? `<span class="badge ${t.gearPos > 0.9 ? 'ok' : t.gearPos < 0.1 ? 'muted' : 'warn'}">PODVOZEK ${t.gearPos > 0.9 ? 'VENKU' : t.gearPos < 0.1 ? 'ZATAŽEN' : 'POHYB'}</span>`
+      ? `<span class="badge ${gearCls}" title="Podvozek [G]">◎ ${gearState}</span>`
       : '';
     const brakeActive = inputs.brakeLeft > 0.1 || inputs.brakeRight > 0.1;
-    this.statusEl.innerHTML = `
-      <span class="badge ${inputs.engineOn ? 'ok' : 'danger'}">MOTOR ${inputs.engineOn ? 'ON' : 'OFF'} [0]</span>
-      <span class="badge">TAH ${thrPct}% [1-9]</span>
-      <span class="badge">${Math.round(t.rpm)} RPM</span>
-      <span class="badge ${t.flapDeg > 1 ? 'info' : ''}">KLAPKY ${Math.round(t.flapDeg)}° [F/R]</span>
-      <span class="badge">TRIM ${(inputs.trim * 100 >= 0 ? '+' : '') + Math.round(inputs.trim * 100)}% [W/S]</span>
+    const brakeSides = `${inputs.brakeLeft > 0.1 ? 'L' : ''}${inputs.brakeRight > 0.1 ? 'P' : ''}`;
+
+    const nextHtml = `
+      <span class="badge ${inputs.engineOn ? 'ok' : 'danger'}" title="Motor [0]">⚡ ${inputs.engineOn ? 'ON' : 'OFF'}</span>
+      <span class="badge" title="Tah motoru [1–9]">▲ ${thrPct}%</span>
+      <span class="badge" title="Otáčky motoru">${rpmRounded} RPM</span>
+      <span class="badge ${flapDeg > 1 ? 'info' : ''}" title="Klapky [F/R]">◿ ${flapDeg}°</span>
+      <span class="badge" title="Trim výškovky [W/S / kolečko]">↕ ${trimPct >= 0 ? '+' : ''}${trimPct}%</span>
       ${gearBadge}
-      ${inputs.parkingBrake ? '<span class="badge warn">PARK BRZDA [SPC]</span>' : ''}
-      ${brakeActive ? `<span class="badge warn">BRZDA ${inputs.brakeLeft > 0.1 ? 'L' : ''}${inputs.brakeRight > 0.1 ? 'P' : ''}</span>` : ''}
-      ${t.stallWarning ? '<span class="badge danger blink">STALL!</span>' : ''}
+      ${inputs.parkingBrake ? '<span class="badge warn" title="Parkovací brzda [Mezerník]">🅿</span>' : ''}
+      ${brakeActive ? `<span class="badge warn" title="Brzdy [, / .]">B ${brakeSides}</span>` : ''}
+      ${t.stallWarning ? '<span class="badge danger blink" title="Varování před pádem">⚠ STALL</span>' : ''}
     `;
+    if (nextHtml !== this.lastStatusHtml) {
+      this.lastStatusHtml = nextHtml;
+      this.statusEl.innerHTML = nextHtml;
+    }
   }
 }

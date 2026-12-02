@@ -2,9 +2,12 @@ export interface RegionMetadata {
   region: string;
   originLat: number;
   originLon: number;
-  halfSizeM: number;
-  gridSize: number;
-  stepM: number;
+  halfSizeX: number;
+  halfSizeZ: number;
+  gridX: number;
+  gridZ: number;
+  stepX: number;
+  stepZ: number;
   elevationScale: number;
   minElevM: number;
   maxElevM: number;
