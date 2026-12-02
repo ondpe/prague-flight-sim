@@ -29,6 +29,7 @@ export interface TopBarCallbacks {
   onWeatherChange: (patch: Partial<WeatherState>) => void;
   onLoadLiveMetar: () => Promise<ParsedMetar>;
   onBuildingModeChange: (mode: BuildingMode) => void;
+  onMobileToggle: () => boolean;
 }
 
 const ICO_PLANE = `<svg class="ui-ico" viewBox="0 0 24 24"><path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"/></svg>`;
@@ -38,6 +39,7 @@ const ICO_MAP = `<svg class="ui-ico" viewBox="0 0 24 24"><polygon points="3 6 9 
 const ICO_WX = `<svg class="ui-ico" viewBox="0 0 24 24"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>`;
 const ICO_HUD = `<svg class="ui-ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/></svg>`;
 const ICO_YAW = `<svg class="ui-ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>`;
+const ICO_MOBILE = `<svg class="ui-ico" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><line x1="18" y1="12" x2="18.01" y2="12"/></svg>`;
 const ICO_VOL_ON = `<svg class="ui-ico" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`;
 const ICO_VOL_OFF = `<svg class="ui-ico" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></svg>`;
 const ICO_RESET = `<svg class="ui-ico" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>`;
@@ -63,6 +65,8 @@ export function buildTopBar(
   setIlsValue: (id: string | null) => void;
   setPauseBanner: (paused: boolean) => void;
   setNavMapActive: (open: boolean) => void;
+  setMobileActive: (on: boolean) => void;
+  setAudioActive: (on: boolean) => void;
   updateWeatherLabel: (state: WeatherState, perf?: PerformanceStats) => void;
 } {
   container.innerHTML = `
@@ -84,6 +88,7 @@ export function buildTopBar(
     <div class="bar-group">
       <button id="btn-nav" class="bar-btn icon-btn" title="Navigační mapa [N]">${ICO_MAP}</button>
       <button id="btn-weather" class="bar-btn wx-btn" title="Počasí, dohled, výkon a čas dne">${ICO_WX}<span id="btn-weather-txt">${initialWeather.level} · ${formatTime(initialWeather.timeHours)}</span></button>
+      <button id="btn-mobile" class="bar-btn icon-btn" title="Mobilní / gyroskopický kokpit">${ICO_MOBILE}</button>
       <button id="btn-hud" class="bar-btn icon-btn active" title="HUD displej">${ICO_HUD}</button>
       <button id="btn-autoyaw" class="bar-btn icon-btn active" title="Auto-koordinace směrovky">${ICO_YAW}</button>
       <button id="btn-audio" class="bar-btn icon-btn" title="Zvuk motoru">${ICO_VOL_OFF}</button>
@@ -413,6 +418,13 @@ export function buildTopBar(
     });
   });
 
+  const btnMobile = container.querySelector('#btn-mobile') as HTMLButtonElement;
+  btnMobile.addEventListener('click', () => {
+    const on = callbacks.onMobileToggle();
+    btnMobile.classList.toggle('active', on);
+    btnMobile.blur();
+  });
+
   const btnHud = container.querySelector('#btn-hud') as HTMLButtonElement;
   let hudOn = true;
   btnHud.addEventListener('click', () => {
@@ -473,6 +485,17 @@ export function buildTopBar(
     },
     setNavMapActive(open: boolean) {
       btnNav.classList.toggle('active', open);
+    },
+    setMobileActive(on: boolean) {
+      btnMobile.classList.toggle('active', on);
+      if (on) {
+        autoYawOn = true;
+        btnAutoYaw.classList.add('active');
+      }
+    },
+    setAudioActive(on: boolean) {
+      btnAudio.classList.toggle('active', on);
+      btnAudio.innerHTML = on ? ICO_VOL_ON : ICO_VOL_OFF;
     },
     updateWeatherLabel(state: WeatherState, perf?: PerformanceStats) {
       const prefix = state.liveMetar ? 'LIVE' : String(state.level);

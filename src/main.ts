@@ -4,6 +4,7 @@ import bonanzaA36Json from './aircraft/bonanzaA36.json';
 import type { AircraftSpec } from './aircraft/types';
 import { EngineAudio } from './audio/engineSound';
 import { FlightControls } from './input/controls';
+import { detectTouchDevice, MobileFlightController } from './input/mobileControls';
 import { buildIlsStations, computeIlsReading } from './nav/ils';
 import { DEG_TO_RAD, FT_TO_M, KT_TO_MPS, M_TO_NM, RAD_TO_DEG } from './physics/atmosphere';
 import { FlightDynamicsModel } from './physics/fdm';
@@ -172,6 +173,15 @@ async function bootstrap(): Promise<void> {
   const instrumentsEl = document.getElementById('instruments')!;
   const pointerHintEl = document.getElementById('pointer-hint')!;
 
+  // Register PWA Service Worker for offline play & standalone installation
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    });
+  }
+
+  const isTouch = detectTouchDevice();
+
   // Small unobtrusive streaming status pill (fades out once lazy layers finish)
   const loadPill = document.createElement('div');
   loadPill.className = 'load-pill';
@@ -184,8 +194,8 @@ async function bootstrap(): Promise<void> {
   const ilsStations = buildIlsStations(airports);
   const presets = buildPresets(meta, airports, ilsStations);
 
-  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  const renderer = new THREE.WebGLRenderer({ antialias: !isTouch, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, isTouch ? 1.5 : 2));
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.05;
@@ -218,6 +228,7 @@ async function bootstrap(): Promise<void> {
   scene.add(skyDome);
 
   const weather = new WeatherSystem(scene, fog, sunLight, hemiLight, skyGeo, baseSkyRadius);
+  if (isTouch) weather.setMaxVisibilityKm(40);
 
   const worldGroup = buildBaseTerrainWorld(terrain);
   scene.add(worldGroup);
@@ -429,7 +440,23 @@ async function bootstrap(): Promise<void> {
       buildingsManager.setMode(mode);
       topBarHandle.updateWeatherLabel(weather.state, buildingsManager.getStats());
     },
+    onMobileToggle: () => mobileCtrl.toggle(),
   });
+
+  const mobileCtrl = new MobileFlightController(controls, {
+    onEnableAudio: () => {
+      if (!audio.enabled) {
+        const on = audio.toggle();
+        topBarHandle.setAudioActive(on);
+      }
+    },
+    onModeChange: (on) => {
+      topBarHandle.setMobileActive(on);
+    },
+  });
+  if (isTouch) {
+    mobileCtrl.setEnabled(true, true);
+  }
 
   applyPreset(currentPreset);
 
@@ -493,7 +520,7 @@ async function bootstrap(): Promise<void> {
     const wind = weather.sampleWind(fdm.position.x, fdm.position.y, fdm.position.z, aglM);
 
     if (!paused) {
-      controls.update(frameDt);
+      controls.update(frameDt, fdm.onGround);
       accumulator += frameDt;
       while (accumulator >= FIXED_DT) {
         fdm.step(FIXED_DT, controls.state, terrain, wind);
@@ -533,11 +560,12 @@ async function bootstrap(): Promise<void> {
     }
 
     instruments.update(telemetry, controls.state);
+    mobileCtrl.syncUi(telemetry.flapDeg, telemetry.gearPos);
     hud.update(
       telemetry,
       controls.stickRoll,
       controls.stickPitch,
-      controls.pointerLocked,
+      controls.pointerLocked || controls.gyroActive,
       ilsReading,
       destSummary,
       wind.fromDeg,

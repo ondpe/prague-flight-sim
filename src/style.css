@@ -538,6 +538,293 @@ body {
   opacity: 0;
 }
 
+/* ================= Mobile PWA Landscape Cockpit ================= */
+body.mobile-mode {
+  touch-action: none;
+  overscroll-behavior: none;
+}
+
+body.mobile-mode #top-bar {
+  padding: 4px max(8px, env(safe-area-inset-right)) 4px max(8px, env(safe-area-inset-left));
+  gap: 5px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+}
+
+body.mobile-mode .brand {
+  display: none;
+}
+
+body.mobile-mode .bar-field select {
+  max-width: 118px;
+  padding: 3px 5px;
+  font-size: 11px;
+}
+
+body.mobile-mode #instruments .dial-row,
+body.mobile-mode #pointer-hint {
+  display: none !important;
+}
+
+body.mobile-mode #instruments {
+  bottom: max(6px, env(safe-area-inset-bottom));
+}
+
+.mobile-cockpit {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 18;
+}
+
+.mob-side {
+  position: fixed;
+  top: 44px;
+  bottom: max(12px, env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.mob-left {
+  left: max(10px, env(safe-area-inset-left));
+  width: 62px;
+}
+
+.mob-right {
+  right: max(10px, env(safe-area-inset-right));
+  width: 72px;
+}
+
+.mob-btn {
+  pointer-events: auto;
+  touch-action: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  min-height: 36px;
+  background: rgba(11, 17, 26, 0.74);
+  border: 1.5px solid rgba(148, 163, 184, 0.36);
+  border-radius: 10px;
+  color: #e2e8f0;
+  font-size: 11px;
+  font-weight: 700;
+  font-family: monospace;
+  backdrop-filter: blur(5px);
+  cursor: pointer;
+}
+
+.mob-btn.active {
+  background: rgba(56, 189, 248, 0.3);
+  border-color: #38bdf8;
+  color: #e0f2fe;
+}
+
+.mob-btn.ok {
+  border-color: rgba(74, 222, 128, 0.72);
+  color: #86efac;
+}
+
+.mob-btn.warn {
+  background: rgba(245, 158, 11, 0.28);
+  border-color: #fbbf24;
+  color: #fde68a;
+}
+
+.mob-btn.danger {
+  background: rgba(185, 28, 28, 0.55);
+  border-color: #f87171;
+  color: #fecaca;
+}
+
+.mob-thr-track {
+  pointer-events: auto;
+  touch-action: none;
+  position: relative;
+  flex: 1;
+  min-height: 120px;
+  width: 48px;
+  border-radius: 14px;
+  background: rgba(11, 17, 26, 0.72);
+  border: 1.5px solid rgba(148, 163, 184, 0.36);
+  backdrop-filter: blur(5px);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mob-thr-fill {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 0%;
+  background: linear-gradient(to top, rgba(34, 197, 94, 0.38), rgba(74, 222, 128, 0.72));
+  pointer-events: none;
+}
+
+.mob-thr-knob {
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  height: 20px;
+  bottom: -10px;
+  border-radius: 7px;
+  background: #e2e8f0;
+  border: 2px solid #0f172a;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+
+.mob-thr-val {
+  position: relative;
+  z-index: 2;
+  font-family: monospace;
+  font-size: 11px;
+  font-weight: 800;
+  color: #ffffff;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+  pointer-events: none;
+}
+
+.mob-trim-row {
+  display: flex;
+  gap: 4px;
+  width: 100%;
+}
+
+.mob-mini {
+  min-height: 30px;
+  font-size: 12px;
+  padding: 0;
+}
+
+.mob-flap-box {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  background: rgba(11, 17, 26, 0.56);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 10px;
+  padding: 4px;
+}
+
+.mob-flap-val {
+  font-family: monospace;
+  font-size: 11px;
+  font-weight: 700;
+  color: #9fb2c7;
+}
+
+.mob-flap-val.active {
+  color: #7dd3fc;
+}
+
+.mob-brake {
+  flex-direction: column;
+  min-height: 58px;
+  gap: 3px;
+  border-color: rgba(248, 113, 113, 0.5);
+}
+
+.mob-brake.active {
+  background: rgba(239, 68, 68, 0.45);
+  border-color: #f87171;
+  color: #ffffff;
+}
+
+.mobile-start-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 75;
+  background: rgba(5, 10, 18, 0.78);
+  backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.mobile-start-card {
+  width: min(400px, 92vw);
+  background: #111824;
+  border: 1px solid rgba(93, 255, 158, 0.4);
+  border-radius: 14px;
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  text-align: center;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6);
+}
+
+.mobile-start-title {
+  font-size: 16px;
+  font-weight: 800;
+  color: #6df5a0;
+}
+
+.mobile-start-sub {
+  font-size: 12.5px;
+  color: #cbd5e1;
+  line-height: 1.45;
+}
+
+.mobile-start-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mob-go-btn {
+  padding: 10px 14px;
+  font-size: 14px;
+  font-weight: 700;
+  background: rgba(34, 197, 94, 0.28);
+  border-color: #4ade80;
+  color: #bbf7d0;
+}
+
+.rotate-overlay {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: #0b121c;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  text-align: center;
+}
+
+.rotate-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  color: #6df5a0;
+  font-size: 16px;
+}
+
+.rotate-card span {
+  font-size: 12.5px;
+  color: #94a3b8;
+}
+
+@media (orientation: portrait) {
+  body.mobile-mode .rotate-overlay {
+    display: flex;
+  }
+}
+
 @media (max-width: 720px) {
   .dial-svg {
     width: 74px;

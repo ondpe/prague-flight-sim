@@ -1,0 +1,497 @@
+import type { FlightControls } from './controls';
+
+const RAD_TO_DEG = 180 / Math.PI;
+
+export function detectTouchDevice(): boolean {
+  if (typeof window === 'undefined') return false;
+  const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+  const smallTouch = (navigator.maxTouchPoints ?? 0) > 0 && Math.min(window.innerWidth, window.innerHeight) <= 1024;
+  return coarse || smallTouch;
+}
+
+const ICO_POWER = `<svg class="ui-ico" viewBox="0 0 24 24"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></svg>`;
+const ICO_CALIB = `<svg class="ui-ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>`;
+const ICO_BRAKE = `<svg class="ui-ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/></svg>`;
+const ICO_ROTATE = `<svg viewBox="0 0 24 24" width="44" height="44" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M12 18h.01"/><path d="M21 12a9 9 0 0 1-9 9"/></svg>`;
+
+export interface MobileControllerCallbacks {
+  onEnableAudio?: () => void;
+  onModeChange?: (enabled: boolean) => void;
+}
+
+/**
+ * Landscape Mobile PWA Cockpit & Gyroscope Controller:
+ * - Reads `DeviceMotionEvent.accelerationIncludingGravity` mapped into landscape screen coordinates
+ *   (gimbal-lock free at all holding angles, auto-detects iOS vs Android gravity sign).
+ * - Left thumb zone: vertical throttle slider + engine toggle + elevator trim.
+ * - Right thumb zone: gyro calibrate, flaps +/-, retractable gear, parking brake, hold-to-brake.
+ * - Handles iOS sensor permission, Wake Lock API, fullscreen/orientation lock, and portrait warning.
+ */
+export class MobileFlightController {
+  private readonly controls: FlightControls;
+  private readonly callbacks: MobileControllerCallbacks;
+
+  private readonly rootEl: HTMLElement;
+  private readonly startOverlay: HTMLElement;
+  private readonly rotateOverlay: HTMLElement;
+
+  private readonly btnEngine: HTMLButtonElement;
+  private readonly throttleTrack: HTMLElement;
+  private readonly throttleFill: HTMLElement;
+  private readonly throttleKnob: HTMLElement;
+  private readonly throttleVal: HTMLElement;
+  private readonly btnCalib: HTMLButtonElement;
+  private readonly btnFlapUp: HTMLButtonElement;
+  private readonly btnFlapDn: HTMLButtonElement;
+  private readonly flapVal: HTMLElement;
+  private readonly btnGear: HTMLButtonElement;
+  private readonly btnPark: HTMLButtonElement;
+  private readonly btnBrake: HTMLButtonElement;
+  private readonly startStatusEl: HTMLElement;
+
+  enabled = false;
+  private gyroListening = false;
+  private gyroHasSignal = false;
+  private needsAutoCalibrate = true;
+
+  // Low-pass filtered screen-space gravity unit vector
+  private gx = 0;
+  private gy = -1;
+  private gz = 0;
+  private gravitySign = 1; // auto-calibrated so normal upright hold has gy < 0
+  private neutralPitchDeg = 38;
+  private neutralRollDeg = 0;
+  private rawPitchDeg = 38;
+  private rawRollDeg = 0;
+
+  private throttlePointerId: number | null = null;
+  private brakePointerId: number | null = null;
+  private wakeLock: { release: () => Promise<void> } | null = null;
+  private lastUiSync = '';
+
+  constructor(controls: FlightControls, callbacks: MobileControllerCallbacks = {}) {
+    this.controls = controls;
+    this.callbacks = callbacks;
+
+    document.getElementById('mobile-cockpit')?.remove();
+    document.getElementById('mobile-start-overlay')?.remove();
+    document.getElementById('rotate-overlay')?.remove();
+
+    this.rootEl = document.createElement('div');
+    this.rootEl.id = 'mobile-cockpit';
+    this.rootEl.className = 'mobile-cockpit hidden';
+    this.rootEl.innerHTML = `
+      <div class="mob-side mob-left">
+        <button id="mob-engine" class="mob-btn mob-eng ok" title="Motor">${ICO_POWER}</button>
+        <div id="mob-thr-track" class="mob-thr-track" title="Tah motoru">
+          <div id="mob-thr-fill" class="mob-thr-fill"></div>
+          <div id="mob-thr-knob" class="mob-thr-knob"></div>
+          <span id="mob-thr-val" class="mob-thr-val">0%</span>
+        </div>
+        <div class="mob-trim-row">
+          <button id="mob-trim-up" class="mob-btn mob-mini" title="Trim nahoru">▲</button>
+          <button id="mob-trim-dn" class="mob-btn mob-mini" title="Trim dolů">▼</button>
+        </div>
+      </div>
+
+      <div class="mob-side mob-right">
+        <button id="mob-calib" class="mob-btn mob-calib" title="Kalibrovat neutrál gyroskopu">${ICO_CALIB}</button>
+        <div class="mob-flap-box">
+          <button id="mob-flap-dn" class="mob-btn mob-mini" title="Klapky −">−</button>
+          <span id="mob-flap-val" class="mob-flap-val">0°</span>
+          <button id="mob-flap-up" class="mob-btn mob-mini" title="Klapky +">+</button>
+        </div>
+        <button id="mob-gear" class="mob-btn mob-gear hidden" title="Podvozek">◎ DN</button>
+        <button id="mob-park" class="mob-btn mob-park" title="Parkovací brzda">🅿</button>
+        <button id="mob-brake" class="mob-btn mob-brake" title="Podržet pro brzdění">${ICO_BRAKE}<span>BRZDA</span></button>
+      </div>
+    `;
+    document.body.appendChild(this.rootEl);
+
+    this.startOverlay = document.createElement('div');
+    this.startOverlay.id = 'mobile-start-overlay';
+    this.startOverlay.className = 'mobile-start-overlay hidden';
+    this.startOverlay.innerHTML = `
+      <div class="mobile-start-card">
+        <div class="mobile-start-title">Mobilní kokpit (Gyroskop)</div>
+        <div class="mobile-start-sub">
+          Nakláněj telefon v <b>landscape</b> režimu pro řízení.<br/>
+          Vlevo plyn, vpravo klapky a brzdy • Auto-Yaw zapnut.
+        </div>
+        <div class="mobile-start-actions">
+          <button id="mob-start-go" class="bar-btn mob-go-btn">✈ Letět (aktivovat gyroskop)</button>
+          <button id="mob-start-skip" class="bar-btn">Pokračovat bez gyroskopu</button>
+        </div>
+        <div id="mob-start-status" class="wx-sub"></div>
+      </div>
+    `;
+    document.body.appendChild(this.startOverlay);
+
+    this.rotateOverlay = document.createElement('div');
+    this.rotateOverlay.id = 'rotate-overlay';
+    this.rotateOverlay.className = 'rotate-overlay';
+    this.rotateOverlay.innerHTML = `
+      <div class="rotate-card">
+        ${ICO_ROTATE}
+        <strong>Otoč telefon na šířku</strong>
+        <span>Simulátor je navržen pro ovládání v landscape režimu</span>
+      </div>
+    `;
+    document.body.appendChild(this.rotateOverlay);
+
+    this.btnEngine = this.rootEl.querySelector('#mob-engine') as HTMLButtonElement;
+    this.throttleTrack = this.rootEl.querySelector('#mob-thr-track') as HTMLElement;
+    this.throttleFill = this.rootEl.querySelector('#mob-thr-fill') as HTMLElement;
+    this.throttleKnob = this.rootEl.querySelector('#mob-thr-knob') as HTMLElement;
+    this.throttleVal = this.rootEl.querySelector('#mob-thr-val') as HTMLElement;
+    this.btnCalib = this.rootEl.querySelector('#mob-calib') as HTMLButtonElement;
+    this.btnFlapUp = this.rootEl.querySelector('#mob-flap-up') as HTMLButtonElement;
+    this.btnFlapDn = this.rootEl.querySelector('#mob-flap-dn') as HTMLButtonElement;
+    this.flapVal = this.rootEl.querySelector('#mob-flap-val') as HTMLElement;
+    this.btnGear = this.rootEl.querySelector('#mob-gear') as HTMLButtonElement;
+    this.btnPark = this.rootEl.querySelector('#mob-park') as HTMLButtonElement;
+    this.btnBrake = this.rootEl.querySelector('#mob-brake') as HTMLButtonElement;
+    this.startStatusEl = this.startOverlay.querySelector('#mob-start-status') as HTMLElement;
+
+    this.bindTouchControls();
+    this.bindLifecycle();
+  }
+
+  setEnabled(on: boolean, showPromptIfNeeded = true): void {
+    this.enabled = on;
+    this.controls.mobileActive = on;
+    document.body.classList.toggle('mobile-mode', on);
+    this.rootEl.classList.toggle('hidden', !on);
+
+    if (on) {
+      this.controls.state.autoYaw = true;
+      if (showPromptIfNeeded && !this.gyroListening) {
+        this.startOverlay.classList.remove('hidden');
+      }
+      this.syncUi(0, 1);
+    } else {
+      this.startOverlay.classList.add('hidden');
+      this.controls.gyroActive = false;
+      this.controls.touchBrake = false;
+      this.controls.touchTrimDir = 0;
+      this.releaseWakeLock();
+    }
+    this.callbacks.onModeChange?.(on);
+  }
+
+  toggle(): boolean {
+    this.setEnabled(!this.enabled, true);
+    return this.enabled;
+  }
+
+  calibrate(): void {
+    if (!this.gyroHasSignal) {
+      this.needsAutoCalibrate = true;
+      return;
+    }
+    this.neutralPitchDeg = this.rawPitchDeg;
+    this.neutralRollDeg = this.rawRollDeg;
+    this.btnCalib.classList.add('active');
+    setTimeout(() => this.btnCalib.classList.remove('active'), 350);
+  }
+
+  private async activateGyroAndSession(): Promise<void> {
+    this.startStatusEl.textContent = 'Aktivuji senzory…';
+
+    // Request iOS 13+ DeviceMotion permission inside direct user gesture
+    const dmAny = DeviceMotionEvent as unknown as { requestPermission?: () => Promise<string> };
+    if (typeof dmAny !== 'undefined' && typeof dmAny.requestPermission === 'function') {
+      try {
+        const res = await dmAny.requestPermission();
+        if (res !== 'granted') {
+          this.startStatusEl.textContent = 'Přístup k senzorům zamítnut (povol v Nastavení Safari).';
+          return;
+        }
+      } catch (err) {
+        this.startStatusEl.textContent = `Nelze povolit senzory (${String(err).slice(0, 32)})`;
+        return;
+      }
+    }
+
+    this.startGyroListener();
+    this.needsAutoCalibrate = true;
+    this.controls.gyroActive = true;
+    this.controls.state.autoYaw = true;
+    this.startOverlay.classList.add('hidden');
+
+    // Unlock audio, Wake Lock & landscape orientation lock (best-effort)
+    this.callbacks.onEnableAudio?.();
+    void this.requestWakeLock();
+    try {
+      const orient = screen.orientation as unknown as { lock?: (mode: string) => Promise<void> };
+      await orient?.lock?.('landscape');
+    } catch {
+      // iOS Safari & desktop browsers reject orientation.lock — handled by CSS portrait overlay
+    }
+  }
+
+  private startGyroListener(): void {
+    if (this.gyroListening) return;
+    this.gyroListening = true;
+    window.addEventListener('devicemotion', this.onDeviceMotion, { passive: true });
+  }
+
+  private readonly onDeviceMotion = (e: DeviceMotionEvent): void => {
+    if (!this.enabled || !this.controls.gyroActive) return;
+    const acc = e.accelerationIncludingGravity;
+    if (!acc || acc.x === null || acc.y === null || acc.z === null) return;
+
+    const ax = acc.x;
+    const ay = acc.y;
+    const az = acc.z;
+    const mag = Math.hypot(ax, ay, az);
+    if (mag < 2) return;
+
+    // Determine landscape screen orientation angle (90 = top-left, 270/-90 = top-right)
+    const rawAngle =
+      typeof screen.orientation?.angle === 'number'
+        ? screen.orientation.angle
+        : ((window as unknown as { orientation?: number }).orientation ?? 90);
+    const angle = ((rawAngle % 360) + 360) % 360;
+
+    // Map device accelerometer axes to landscape screen coordinates (sx=right, sy=up, sz=out of screen)
+    let sx: number;
+    let sy: number;
+    let sz: number;
+    if (angle === 270) {
+      // Top edge of phone is on the RIGHT
+      sx = ay;
+      sy = ax;
+      sz = az;
+    } else if (angle === 0) {
+      // Portrait fallback
+      sx = ax;
+      sy = ay;
+      sz = az;
+    } else if (angle === 180) {
+      sx = -ax;
+      sy = -ay;
+      sz = az;
+    } else {
+      // Standard landscape (angle === 90, top edge of phone on the LEFT)
+      sx = -ay;
+      sy = -ax;
+      sz = az;
+    }
+
+    // Auto-detect iOS vs Android gravity vector sign on first calibration:
+    // When holding phone normally upright in landscape, gravity pulls DOWN toward bottom of screen (sy < 0).
+    if (this.needsAutoCalibrate && Math.abs(sy) > 1.5) {
+      this.gravitySign = sy > 0 ? -1 : 1;
+    }
+
+    const inv = this.gravitySign / mag;
+    const nx = sx * inv;
+    const ny = sy * inv;
+    const nz = sz * inv;
+
+    // Smooth low-pass filter to remove hand tremor while preserving crisp control feel
+    const alpha = this.gyroHasSignal ? 0.24 : 1.0;
+    this.gx += (nx - this.gx) * alpha;
+    this.gy += (ny - this.gy) * alpha;
+    this.gz += (nz - this.gz) * alpha;
+    this.gyroHasSignal = true;
+
+    // Gimbal-lock-free roll & pitch from screen-space gravity vector:
+    // Tilting right side down -> gx > 0 -> positive roll (bank right)
+    // Tilting top of screen back toward user -> gz increases -> positive pitch (pull stick back / nose up)
+    this.rawRollDeg = Math.atan2(this.gx, Math.max(0.15, -this.gy)) * RAD_TO_DEG;
+    this.rawPitchDeg = Math.atan2(this.gz, Math.hypot(this.gx, this.gy)) * RAD_TO_DEG;
+
+    if (this.needsAutoCalibrate) {
+      this.neutralPitchDeg = this.rawPitchDeg;
+      this.neutralRollDeg = this.rawRollDeg;
+      this.needsAutoCalibrate = false;
+    }
+
+    const dRoll = this.rawRollDeg - this.neutralRollDeg;
+    const dPitch = this.rawPitchDeg - this.neutralPitchDeg;
+
+    const maxRollDeg = 28;
+    const maxPitchDeg = 22;
+    this.controls.gyroRoll = Math.max(-1, Math.min(1, dRoll / maxRollDeg));
+    this.controls.gyroPitch = Math.max(-1, Math.min(1, dPitch / maxPitchDeg));
+  };
+
+  private bindTouchControls(): void {
+    // Start overlay buttons
+    (this.startOverlay.querySelector('#mob-start-go') as HTMLButtonElement).addEventListener('click', () => {
+      void this.activateGyroAndSession();
+    });
+    (this.startOverlay.querySelector('#mob-start-skip') as HTMLButtonElement).addEventListener('click', () => {
+      this.startOverlay.classList.add('hidden');
+      this.controls.gyroActive = false;
+      this.callbacks.onEnableAudio?.();
+      void this.requestWakeLock();
+    });
+
+    // Engine toggle
+    this.btnEngine.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      this.controls.state.engineOn = !this.controls.state.engineOn;
+    });
+
+    // Vertical Throttle Slider (multitouch-safe via pointer capture)
+    const updateThrottleFromClientY = (clientY: number) => {
+      const rect = this.throttleTrack.getBoundingClientRect();
+      const pad = 10;
+      const t = 1 - (clientY - (rect.top + pad)) / Math.max(1, rect.height - pad * 2);
+      this.controls.state.throttle = Math.max(0, Math.min(1, t));
+    };
+
+    this.throttleTrack.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      this.throttlePointerId = e.pointerId;
+      this.throttleTrack.setPointerCapture(e.pointerId);
+      updateThrottleFromClientY(e.clientY);
+    });
+    this.throttleTrack.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== this.throttlePointerId) return;
+      e.preventDefault();
+      updateThrottleFromClientY(e.clientY);
+    });
+    const endThrottle = (e: PointerEvent) => {
+      if (e.pointerId === this.throttlePointerId) {
+        this.throttlePointerId = null;
+      }
+    };
+    this.throttleTrack.addEventListener('pointerup', endThrottle);
+    this.throttleTrack.addEventListener('pointercancel', endThrottle);
+
+    // Elevator trim hold buttons
+    const bindTrimHold = (el: HTMLButtonElement, dir: number) => {
+      el.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        el.setPointerCapture(e.pointerId);
+        this.controls.touchTrimDir = dir;
+        el.classList.add('active');
+      });
+      const stop = () => {
+        if (this.controls.touchTrimDir === dir) this.controls.touchTrimDir = 0;
+        el.classList.remove('active');
+      };
+      el.addEventListener('pointerup', stop);
+      el.addEventListener('pointercancel', stop);
+    };
+    bindTrimHold(this.rootEl.querySelector('#mob-trim-up') as HTMLButtonElement, 1);
+    bindTrimHold(this.rootEl.querySelector('#mob-trim-dn') as HTMLButtonElement, -1);
+
+    // Calibrate gyro neutral
+    this.btnCalib.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      if (!this.gyroListening) {
+        void this.activateGyroAndSession();
+      } else {
+        this.controls.gyroActive = true;
+        this.calibrate();
+      }
+    });
+
+    // Flaps + / -
+    this.btnFlapUp.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      this.controls.state.flapNotch = Math.min(this.controls.maxFlapNotch, this.controls.state.flapNotch + 1);
+    });
+    this.btnFlapDn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      this.controls.state.flapNotch = Math.max(0, this.controls.state.flapNotch - 1);
+    });
+
+    // Retractable gear toggle
+    this.btnGear.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      if (this.controls.retractableGear) {
+        this.controls.state.gearDown = !this.controls.state.gearDown;
+      }
+    });
+
+    // Parking brake toggle
+    this.btnPark.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      this.controls.state.parkingBrake = !this.controls.state.parkingBrake;
+    });
+
+    // Hold-to-brake pad (multitouch-safe)
+    this.btnBrake.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      this.brakePointerId = e.pointerId;
+      this.btnBrake.setPointerCapture(e.pointerId);
+      this.controls.touchBrake = true;
+      this.btnBrake.classList.add('active');
+    });
+    const endBrake = (e: PointerEvent) => {
+      if (e.pointerId !== this.brakePointerId) return;
+      this.brakePointerId = null;
+      this.controls.touchBrake = false;
+      this.btnBrake.classList.remove('active');
+    };
+    this.btnBrake.addEventListener('pointerup', endBrake);
+    this.btnBrake.addEventListener('pointercancel', endBrake);
+  }
+
+  private bindLifecycle(): void {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && this.enabled) {
+        void this.requestWakeLock();
+      }
+    });
+  }
+
+  private async requestWakeLock(): Promise<void> {
+    try {
+      const nav = navigator as unknown as {
+        wakeLock?: { request: (type: string) => Promise<{ release: () => Promise<void> }> };
+      };
+      if (nav.wakeLock) {
+        this.wakeLock = await nav.wakeLock.request('screen');
+      }
+    } catch {
+      // Ignore if Wake Lock is unsupported or denied
+    }
+  }
+
+  private releaseWakeLock(): void {
+    if (this.wakeLock) {
+      void this.wakeLock.release().catch(() => {});
+      this.wakeLock = null;
+    }
+  }
+
+  /** Sync visual state of mobile side controls (diffed so DOM stays cheap at 60 FPS) */
+  syncUi(flapDeg: number, gearPos: number): void {
+    if (!this.enabled) return;
+    const thrPct = Math.round(this.controls.state.throttle * 100);
+    const eng = this.controls.state.engineOn ? 1 : 0;
+    const park = this.controls.state.parkingBrake ? 1 : 0;
+    const flapR = Math.round(flapDeg);
+    const gearVis = this.controls.retractableGear ? 1 : 0;
+    const gearTxt = gearPos > 0.9 ? 'DN' : gearPos < 0.1 ? 'UP' : '…';
+
+    const key = `${thrPct}_${eng}_${park}_${flapR}_${gearVis}_${gearTxt}`;
+    if (key === this.lastUiSync) return;
+    this.lastUiSync = key;
+
+    this.throttleFill.style.height = `${thrPct}%`;
+    this.throttleKnob.style.bottom = `calc(${thrPct}% - 10px)`;
+    this.throttleVal.textContent = `${thrPct}%`;
+
+    this.btnEngine.classList.toggle('ok', eng === 1);
+    this.btnEngine.classList.toggle('danger', eng === 0);
+
+    this.flapVal.textContent = `${flapR}°`;
+    this.flapVal.classList.toggle('active', flapR > 0);
+
+    this.btnPark.classList.toggle('warn', park === 1);
+
+    this.btnGear.classList.toggle('hidden', gearVis === 0);
+    if (gearVis === 1) {
+      this.btnGear.textContent = `◎ ${gearTxt}`;
+      this.btnGear.classList.toggle('ok', gearTxt === 'DN');
+    }
+  }
+}

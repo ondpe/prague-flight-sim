@@ -23,12 +23,20 @@ export class FlightControls {
     autoYaw: true,
   };
 
-  /** Virtual stick state [-1..1] driven by mouse pointer lock or arrows */
+  /** Virtual stick state [-1..1] driven by mouse pointer lock, arrows, or mobile gyroscope */
   stickPitch = 0;
   stickRoll = 0;
   pointerLocked = false;
   maxFlapNotch = 4;
   retractableGear = false;
+
+  /** Mobile PWA / gyroscope inputs (driven by MobileFlightController) */
+  mobileActive = false;
+  gyroActive = false;
+  gyroPitch = 0;
+  gyroRoll = 0;
+  touchBrake = false;
+  touchTrimDir = 0;
 
   private readonly keys = new Set<string>();
   private readonly targetEl: HTMLElement;
@@ -180,14 +188,16 @@ export class FlightControls {
     });
   }
 
-  /** Called every render/sim tick to apply continuous keyboard inputs & deadzone */
-  update(dt: number): void {
+  /** Called every render/sim tick to apply continuous keyboard, mouse, or mobile gyroscope inputs */
+  update(dt: number, onGround = false): void {
     // Fallback arrow keys: Down = pull back (+pitch), Up = push (-pitch), Left/Right = roll
     const pitchKey = (this.keys.has('ArrowDown') ? 1 : 0) - (this.keys.has('ArrowUp') ? 1 : 0);
     const rollKey = (this.keys.has('ArrowRight') ? 1 : 0) - (this.keys.has('ArrowLeft') ? 1 : 0);
 
     if (pitchKey !== 0) {
       this.stickPitch = Math.max(-1, Math.min(1, this.stickPitch + pitchKey * dt * 1.9));
+    } else if (this.gyroActive) {
+      this.stickPitch = this.gyroPitch;
     } else if (!this.pointerLocked) {
       // Gently self-center when flying with arrow keys
       this.stickPitch *= Math.max(0, 1 - dt * 4.5);
@@ -196,6 +206,8 @@ export class FlightControls {
 
     if (rollKey !== 0) {
       this.stickRoll = Math.max(-1, Math.min(1, this.stickRoll + rollKey * dt * 2.1));
+    } else if (this.gyroActive) {
+      this.stickRoll = this.gyroRoll;
     } else if (!this.pointerLocked) {
       this.stickRoll *= Math.max(0, 1 - dt * 4.5);
       if (Math.abs(this.stickRoll) < 0.005) this.stickRoll = 0;
@@ -203,29 +215,33 @@ export class FlightControls {
 
     // Apply subtle center deadzone + smooth cubic-blended curve for precise landing flares
     const shapeAxis = (v: number): number => {
-      const dead = 0.03;
+      const dead = this.gyroActive ? 0.075 : 0.03;
       const abs = Math.abs(v);
       if (abs <= dead) return 0;
       const norm = (abs - dead) / (1 - dead);
-      return Math.sign(v) * (0.65 * norm + 0.35 * norm * norm);
+      return Math.sign(v) * (0.62 * norm + 0.38 * norm * norm);
     };
 
     this.state.pitch = shapeAxis(this.stickPitch);
     this.state.roll = shapeAxis(this.stickRoll);
 
-    // Rudder: A (left = -1), D (right = +1)
-    const targetYaw = (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0);
+    // Rudder: A/D on desktop; on mobile ground roll tilt steers nosewheel + rudder naturally!
+    let targetYaw = (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0);
+    if (targetYaw === 0 && this.gyroActive && onGround) {
+      targetYaw = this.state.roll;
+    }
     this.state.yaw += (targetYaw - this.state.yaw) * Math.min(1, dt * 10);
 
-    // Elevator trim: S (nose up +), W (nose down -)
-    const trimDir = (this.keys.has('KeyS') ? 1 : 0) - (this.keys.has('KeyW') ? 1 : 0);
+    // Elevator trim: S/W or mobile trim buttons
+    const trimDir =
+      this.touchTrimDir !== 0 ? this.touchTrimDir : (this.keys.has('KeyS') ? 1 : 0) - (this.keys.has('KeyW') ? 1 : 0);
     if (trimDir !== 0) {
       this.state.trim = Math.max(-1, Math.min(1, this.state.trim + trimDir * dt * 0.45));
     }
 
-    // Differential brakes: Comma = left brake, Period = right brake
-    const bl = this.keys.has('Comma') ? 1 : 0;
-    const br = this.keys.has('Period') ? 1 : 0;
+    // Brakes: Comma/Period on desktop OR mobile hold-to-brake pad
+    const bl = this.touchBrake || this.keys.has('Comma') ? 1 : 0;
+    const br = this.touchBrake || this.keys.has('Period') ? 1 : 0;
     this.state.brakeLeft += (bl - this.state.brakeLeft) * Math.min(1, dt * 14);
     this.state.brakeRight += (br - this.state.brakeRight) * Math.min(1, dt * 14);
   }

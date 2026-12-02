@@ -465,7 +465,116 @@ export class NavMapPanel {
       this.openContextMenu(e.clientX, e.clientY, wx, wz, true, hits);
     });
 
+    // Touch gestures for mobile PWA: 1-finger pan, tap airport/threshold, long-press teleport, 2-finger pinch zoom
+    let touchMode: 'none' | 'pan' | 'pinch' = 'none';
+    let touchStartX = 0;
+    let touchStartY = 0;
+    let touchMoved = false;
+    let longPressTimer: number | null = null;
+    let longPressFired = false;
+    let pinchStartDist = 0;
+    let pinchStartPxPerM = 0;
+
+    const clearLongPress = () => {
+      if (longPressTimer !== null) {
+        window.clearTimeout(longPressTimer);
+        longPressTimer = null;
+      }
+    };
+
+    this.canvas.addEventListener(
+      'touchstart',
+      (e) => {
+        if (e.touches.length === 1) {
+          e.preventDefault();
+          this.hideContextMenu();
+          const t = e.touches[0];
+          touchMode = 'pan';
+          touchStartX = t.clientX;
+          touchStartY = t.clientY;
+          touchMoved = false;
+          longPressFired = false;
+          this.dragOriginViewX = this.viewX;
+          this.dragOriginViewZ = this.viewZ;
+          clearLongPress();
+          longPressTimer = window.setTimeout(() => {
+            if (!touchMoved && touchMode === 'pan') {
+              longPressFired = true;
+              const [wx, wz] = this.clientToWorld(touchStartX, touchStartY);
+              const hits = this.findNearbyThresholds(touchStartX, touchStartY, 34);
+              this.openContextMenu(touchStartX, touchStartY, wx, wz, true, hits);
+            }
+          }, 480);
+        } else if (e.touches.length === 2) {
+          e.preventDefault();
+          clearLongPress();
+          touchMode = 'pinch';
+          touchMoved = true;
+          const [t0, t1] = [e.touches[0], e.touches[1]];
+          pinchStartDist = Math.max(10, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
+          pinchStartPxPerM = this.pxPerM;
+        }
+      },
+      { passive: false },
+    );
+
+    this.canvas.addEventListener(
+      'touchmove',
+      (e) => {
+        if (touchMode === 'pan' && e.touches.length === 1) {
+          e.preventDefault();
+          const t = e.touches[0];
+          const dx = t.clientX - touchStartX;
+          const dy = t.clientY - touchStartY;
+          if (!touchMoved && Math.hypot(dx, dy) > 8) {
+            touchMoved = true;
+            clearLongPress();
+            this.followAircraft = false;
+            this.btnFollow.classList.remove('active');
+          }
+          if (touchMoved) {
+            this.viewX = this.dragOriginViewX - dx / this.pxPerM;
+            this.viewZ = this.dragOriginViewZ - dy / this.pxPerM;
+            this.baseDirty = true;
+            this.renderFrame(true);
+          }
+        } else if (touchMode === 'pinch' && e.touches.length === 2) {
+          e.preventDefault();
+          const [t0, t1] = [e.touches[0], e.touches[1]];
+          const midX = (t0.clientX + t1.clientX) * 0.5;
+          const midY = (t0.clientY + t1.clientY) * 0.5;
+          const curDist = Math.max(10, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
+          const [wxBefore, wzBefore] = this.clientToWorld(midX, midY);
+          this.pxPerM = Math.max(0.00055, Math.min(0.22, pinchStartPxPerM * (curDist / pinchStartDist)));
+          const [wxAfter, wzAfter] = this.clientToWorld(midX, midY);
+          this.viewX += wxBefore - wxAfter;
+          this.viewZ += wzBefore - wzAfter;
+          this.baseDirty = true;
+          this.renderFrame(true);
+        }
+      },
+      { passive: false },
+    );
+
+    this.canvas.addEventListener('touchend', (e) => {
+      clearLongPress();
+      if (touchMode === 'pan' && !touchMoved && !longPressFired && e.changedTouches.length > 0) {
+        const t = e.changedTouches[0];
+        const hits = this.findNearbyThresholds(t.clientX, t.clientY, 26);
+        if (hits.length > 0) {
+          const [wx, wz] = this.clientToWorld(t.clientX, t.clientY);
+          this.openContextMenu(t.clientX, t.clientY, wx, wz, false, hits);
+        }
+      }
+      if (e.touches.length === 0) touchMode = 'none';
+    });
+
     window.addEventListener('mousedown', (e) => {
+      if (!this.ctxMenu.classList.contains('hidden') && !this.ctxMenu.contains(e.target as Node)) {
+        this.hideContextMenu();
+      }
+    });
+    window.addEventListener('touchstart', (e) => {
       if (!this.ctxMenu.classList.contains('hidden') && !this.ctxMenu.contains(e.target as Node)) {
         this.hideContextMenu();
       }
