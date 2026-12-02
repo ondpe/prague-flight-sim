@@ -75,17 +75,19 @@ export interface AircraftSpec {
   /** Max brake deceleration force per main wheel (N) */
   maxBrakeForceN: number;
   engine: {
-    /** Rated shaft power at sea level (Watts) */
+    /** Propulsion type: 'piston' (fixed-pitch prop) or 'jet' (high-bypass turbofan) */
+    type?: 'piston' | 'jet';
+    /** Rated shaft power at sea level (Watts, used for piston) */
     maxPowerW: number;
-    /** Idle RPM */
+    /** Idle RPM (or idle N1 % for jets, e.g. 22) */
     idleRpm: number;
-    /** Maximum static/cruise RPM */
+    /** Maximum static/cruise RPM (or max N1 % for jets, e.g. 100) */
     maxRpm: number;
     /** Propeller efficiency at cruise (0.72 - 0.84) */
     propEfficiency: number;
     /** Static thrust ceiling at 0 airspeed (N) */
     maxStaticThrustN: number;
-    /** Subtle P-factor / torque roll coefficient */
+    /** Subtle P-factor / torque roll coefficient (0 for twin jets) */
     torqueFactor: number;
   };
   surfaces: {

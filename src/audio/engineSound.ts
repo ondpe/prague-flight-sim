@@ -89,22 +89,35 @@ export class EngineAudio {
     this.stallGain = stallGain;
   }
 
-  update(rpm: number, engineOn: boolean, iasKt: number, stallWarning: boolean, maxRpm = 2750): void {
+  update(rpm: number, engineOn: boolean, iasKt: number, stallWarning: boolean, maxRpm = 2750, isJet = false): void {
     if (!this.enabled || !this.ctx || !this.oscMain || !this.oscSub || !this.engineGain || !this.windGain || !this.stallGain) {
       return;
     }
     const t = this.ctx.currentTime;
-    // Account for Rotax 912 reduction gearbox (5500 RPM engine -> ~2260 RPM prop)
-    const propRpm = maxRpm > 3500 ? rpm * 0.45 : rpm;
-    const freq = Math.max(18, propRpm / 26);
-    this.oscMain.frequency.setTargetAtTime(freq, t, 0.05);
-    this.oscSub.frequency.setTargetAtTime(freq * 0.5, t, 0.05);
+    if (isJet) {
+      // Smooth high-bypass turbofan turbine hum + broadband jet exhaust roar via wind/noise channel
+      const n1Frac = Math.max(0, Math.min(1, rpm / Math.max(1, maxRpm)));
+      const fanFreq = 115 + n1Frac * 240;
+      this.oscMain.frequency.setTargetAtTime(fanFreq, t, 0.08);
+      this.oscSub.frequency.setTargetAtTime(fanFreq * 0.5, t, 0.08);
+      const jetHumVol = engineOn ? 0.012 + n1Frac * 0.032 : 0;
+      this.engineGain.gain.setTargetAtTime(jetHumVol, t, 0.08);
 
-    const engVol = engineOn ? 0.03 + Math.min(0.085, (rpm / maxRpm) * 0.085) : rpm > 100 ? 0.015 : 0;
-    this.engineGain.gain.setTargetAtTime(engVol, t, 0.06);
+      const jetRoar = (engineOn ? 0.018 + Math.pow(n1Frac, 1.8) * 0.095 : 0) + Math.min(0.055, Math.max(0, (iasKt - 60) / 260) * 0.055);
+      this.windGain.gain.setTargetAtTime(jetRoar, t, 0.08);
+    } else {
+      // Account for Rotax 912 reduction gearbox (5500 RPM engine -> ~2260 RPM prop)
+      const propRpm = maxRpm > 3500 ? rpm * 0.45 : rpm;
+      const freq = Math.max(18, propRpm / 26);
+      this.oscMain.frequency.setTargetAtTime(freq, t, 0.05);
+      this.oscSub.frequency.setTargetAtTime(freq * 0.5, t, 0.05);
 
-    const windVol = Math.min(0.06, Math.max(0, (iasKt - 25) / 140) * 0.06);
-    this.windGain.gain.setTargetAtTime(windVol, t, 0.08);
+      const engVol = engineOn ? 0.03 + Math.min(0.085, (rpm / maxRpm) * 0.085) : rpm > 100 ? 0.015 : 0;
+      this.engineGain.gain.setTargetAtTime(engVol, t, 0.06);
+
+      const windVol = Math.min(0.06, Math.max(0, (iasKt - 25) / 140) * 0.06);
+      this.windGain.gain.setTargetAtTime(windVol, t, 0.08);
+    }
 
     this.stallGain.gain.setTargetAtTime(stallWarning ? 0.025 : 0, t, 0.03);
   }

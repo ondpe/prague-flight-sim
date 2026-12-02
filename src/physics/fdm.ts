@@ -258,30 +258,53 @@ export class FlightDynamicsModel {
     _vForce.y += dragY;
     _vForce.z += dragZ;
 
-    // 3. Engine & fixed-pitch propeller
+    // 3. Engine: fixed-pitch piston propeller OR high-bypass turbofan jet
     const fwdAirSpeed = Math.max(0, -vAirBody.z);
+    const isJet = spec.engine.type === 'jet';
     const targetRpm = inputs.engineOn
-      ? spec.engine.idleRpm +
-        inputs.throttle * (spec.engine.maxRpm - spec.engine.idleRpm) * (0.88 + 0.12 * Math.min(1, fwdAirSpeed / 50))
+      ? isJet
+        ? spec.engine.idleRpm + inputs.throttle * (spec.engine.maxRpm - spec.engine.idleRpm)
+        : spec.engine.idleRpm +
+          inputs.throttle * (spec.engine.maxRpm - spec.engine.idleRpm) * (0.88 + 0.12 * Math.min(1, fwdAirSpeed / 50))
       : fwdAirSpeed > 18
-        ? Math.min(spec.engine.idleRpm * 0.8, fwdAirSpeed * 12)
+        ? Math.min(spec.engine.idleRpm * 0.75, isJet ? fwdAirSpeed * 0.12 : fwdAirSpeed * 12)
         : 0;
-    this.rpm += (targetRpm - this.rpm) * Math.min(1, dt * 3.8);
+    // Turbofans have slower N1 spool-up (~2.5s) than small piston engines
+    const spoolRate = isJet ? 1.45 : 3.8;
+    this.rpm += (targetRpm - this.rpm) * Math.min(1, dt * spoolRate);
 
     let thrustN = 0;
     if (inputs.engineOn) {
-      const densityPowerFactor = Math.max(0.15, (atm.densityRatio - 0.12) / 0.88);
-      const rpmFrac = Math.max(0, (this.rpm - spec.engine.idleRpm * 0.7) / (spec.engine.maxRpm - spec.engine.idleRpm * 0.7));
-      const shaftPower = spec.engine.maxPowerW * Math.pow(rpmFrac, 1.45) * densityPowerFactor;
-      const effectiveV = Math.max(14, fwdAirSpeed);
-      thrustN = Math.min(spec.engine.maxStaticThrustN * densityPowerFactor, (shaftPower * spec.engine.propEfficiency) / effectiveV);
-      if (inputs.throttle < 0.02) {
-        thrustN = Math.min(thrustN, spec.massKg * 0.25);
+      if (isJet) {
+        const n1Span = Math.max(1, spec.engine.maxRpm - spec.engine.idleRpm);
+        const n1Frac = Math.max(0, (this.rpm - spec.engine.idleRpm) / n1Span);
+        const jetDensityFactor = Math.pow(Math.max(0.18, atm.densityRatio), 0.72);
+        const speedLapse = 1 - 0.14 * Math.min(1, fwdAirSpeed / 240);
+        // Idle residual jet thrust (~4.5% static) + nonlinear N1^2.2 turbofan thrust curve
+        const fracThrust = 0.045 + 0.955 * Math.pow(n1Frac, 2.2);
+        thrustN = spec.engine.maxStaticThrustN * fracThrust * jetDensityFactor * speedLapse;
+      } else {
+        const densityPowerFactor = Math.max(0.15, (atm.densityRatio - 0.12) / 0.88);
+        const rpmFrac = Math.max(
+          0,
+          (this.rpm - spec.engine.idleRpm * 0.7) / (spec.engine.maxRpm - spec.engine.idleRpm * 0.7),
+        );
+        const shaftPower = spec.engine.maxPowerW * Math.pow(rpmFrac, 1.45) * densityPowerFactor;
+        const effectiveV = Math.max(14, fwdAirSpeed);
+        thrustN = Math.min(
+          spec.engine.maxStaticThrustN * densityPowerFactor,
+          (shaftPower * spec.engine.propEfficiency) / effectiveV,
+        );
+        if (inputs.throttle < 0.02) {
+          thrustN = Math.min(thrustN, spec.massKg * 0.25);
+        }
       }
       _vForce.z -= thrustN;
-      const torqueRoll = thrustN * spec.engine.torqueFactor;
-      _vTorque.z += torqueRoll;
-      _vTorque.y += thrustN * spec.engine.torqueFactor * 0.35;
+      if (spec.engine.torqueFactor !== 0) {
+        const torqueRoll = thrustN * spec.engine.torqueFactor;
+        _vTorque.z += torqueRoll;
+        _vTorque.y += thrustN * spec.engine.torqueFactor * 0.35;
+      }
     }
 
     // 4. Landing gear ground contact (ground-relative velocity + speed-attenuated nosewheel steering)
@@ -308,7 +331,7 @@ export class FlightDynamicsModel {
           let steerRad = 0;
           if (wheel.name === 'nose' && wheel.maxSteerDeg) {
             const groundSpd = Math.hypot(vWheelBody.x, vWheelBody.z);
-            const speedFade = Math.max(0.11, 1 / (1 + (groundSpd / 10.5) ** 2));
+            const speedFade = Math.max(0.11, 1 / (1 + (groundSpd / 12.5) ** 2));
             const absY = Math.abs(inputs.yaw);
             const gentleYaw = Math.sign(inputs.yaw) * (0.42 * absY + 0.58 * absY * absY);
             steerRad = gentleYaw * wheel.maxSteerDeg * speedFade * DEG_TO_RAD;
@@ -359,10 +382,11 @@ export class FlightDynamicsModel {
     }
     this.onGround = wheelsInContact > 0;
 
-    // Subtle rotational damping to prevent numerical buzz at very low speeds
-    _vTorque.x -= this.angularVelocity.x * 120;
-    _vTorque.y -= this.angularVelocity.y * 140;
-    _vTorque.z -= this.angularVelocity.z * 90;
+    // Inertia-scaled rotational damping (works consistently from 450 kg UL to 64 t Airbus A320)
+    const [ix, iy, iz] = spec.inertia;
+    _vTorque.x -= this.angularVelocity.x * (ix * 0.105);
+    _vTorque.y -= this.angularVelocity.y * (iy * 0.08);
+    _vTorque.z -= this.angularVelocity.z * (iz * 0.10);
 
     // Record specific (non-gravitational) body acceleration for slip ball & G-meter
     this.lastNonGravBodyAcc.copy(_vForce).divideScalar(spec.massKg);
@@ -380,7 +404,8 @@ export class FlightDynamicsModel {
 
     // Safety floor so aircraft never falls through terrain + crash detection triggers
     const cgGround = terrain.sample(this.position.x, this.position.z);
-    const minCgY = cgGround.heightM + 0.65;
+    const gearHeightM = Math.abs(spec.gear[1]?.pos[1] ?? 1.2);
+    const minCgY = cgGround.heightM + Math.max(0.65, gearHeightM * 0.52);
     let bellyHit = false;
     if (this.position.y < minCgY) {
       bellyHit = true;
@@ -392,7 +417,6 @@ export class FlightDynamicsModel {
     }
 
     // Gyroscopic + principal inertia update: I * w_dot = tau - w x (I * w)
-    const [ix, iy, iz] = spec.inertia;
     const wx = this.angularVelocity.x;
     const wy = this.angularVelocity.y;
     const wz = this.angularVelocity.z;
@@ -460,7 +484,7 @@ export class FlightDynamicsModel {
       }
       // C) Wingstrike, nose-in impact, or rollover near/on ground
       else if (
-        (this.onGround || aglNow < 1.8) &&
+        (this.onGround || aglNow < Math.max(1.8, gearHeightM * 1.35)) &&
         (Math.abs(rollDeg) > 42 || pitchDeg < -24 || _up.y < 0.35)
       ) {
         triggerCrash(

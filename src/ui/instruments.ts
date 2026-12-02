@@ -108,17 +108,18 @@ export class InstrumentPanel {
     const [rx2, ry2] = polar(60, 60, 51, toDeg(s.vne));
     g.appendChild(el('line', { x1: rx1, y1: ry1, x2: rx2, y2: ry2, stroke: '#ff3b3b', 'stroke-width': 3 }));
 
-    const step = s.maxDial >= 200 ? 20 : 20;
-    for (let kt = 20; kt <= s.maxDial; kt += 10) {
+    const majorStep = s.maxDial >= 320 ? 40 : 20;
+    const minorStep = s.maxDial >= 320 ? 20 : 10;
+    for (let kt = minorStep; kt <= s.maxDial; kt += minorStep) {
       const deg = toDeg(kt);
-      const major = kt % step === 0;
+      const major = kt % majorStep === 0;
       const [x1, y1] = polar(60, 60, major ? 40 : 44, deg);
       const [x2, y2] = polar(60, 60, 50, deg);
       g.appendChild(el('line', { x1, y1, x2, y2, stroke: '#e2ebf5', 'stroke-width': major ? 1.5 : 0.8 }));
       if (major) {
         const [tx, ty] = polar(60, 60, 32, deg);
         g.appendChild(
-          el('text', { x: tx, y: ty + 3, fill: '#d8e3ee', 'font-size': 8.5, 'text-anchor': 'middle' }, String(kt)),
+          el('text', { x: tx, y: ty + 3, fill: '#d8e3ee', 'font-size': 8.2, 'text-anchor': 'middle' }, String(kt)),
         );
       }
     }
@@ -311,10 +312,14 @@ export class InstrumentPanel {
     const brakeActive = inputs.brakeLeft > 0.1 || inputs.brakeRight > 0.1;
     const brakeSides = `${inputs.brakeLeft > 0.1 ? 'L' : ''}${inputs.brakeRight > 0.1 ? 'P' : ''}`;
 
+    const isJet = this.spec.engine.type === 'jet';
+    const powerLabel = isJet ? `N1 ${Math.round(t.rpm)}%` : `${rpmRounded} RPM`;
+    const powerTitle = isJet ? 'Otáčky dmychadla N1' : 'Otáčky motoru';
+
     const nextHtml = `
       <span class="badge ${inputs.engineOn ? 'ok' : 'danger'}" title="Motor [0]">⚡ ${inputs.engineOn ? 'ON' : 'OFF'}</span>
       <span class="badge" title="Tah motoru [1–9]">▲ ${thrPct}%</span>
-      <span class="badge" title="Otáčky motoru">${rpmRounded} RPM</span>
+      <span class="badge" title="${powerTitle}">${powerLabel}</span>
       <span class="badge ${flapDeg > 1 ? 'info' : ''}" title="Klapky [F/R]">◿ ${flapDeg}°</span>
       <span class="badge" title="Trim výškovky [W/S / kolečko]">↕ ${trimPct >= 0 ? '+' : ''}${trimPct}%</span>
       ${gearBadge}

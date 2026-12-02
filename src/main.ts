@@ -5,6 +5,9 @@ import eurostarJson from './aircraft/eurostar.json';
 import tlSiriusJson from './aircraft/tlSirius.json';
 import sharkUlJson from './aircraft/sharkUl.json';
 import bonanzaA36Json from './aircraft/bonanzaA36.json';
+import citationCJ4Json from './aircraft/citationCJ4.json';
+import airbusA220Json from './aircraft/airbusA220.json';
+import airbusA320Json from './aircraft/airbusA320.json';
 import type { AircraftSpec } from './aircraft/types';
 import { EngineAudio } from './audio/engineSound';
 import { FlightControls } from './input/controls';
@@ -46,6 +49,9 @@ const AIRCRAFT_LIST: AircraftSpec[] = [
   tlSiriusJson as AircraftSpec,
   sharkUlJson as AircraftSpec,
   bonanzaA36Json as AircraftSpec,
+  citationCJ4Json as AircraftSpec,
+  airbusA220Json as AircraftSpec,
+  airbusA320Json as AircraftSpec,
 ];
 
 /** Phase 1 (~650 KB total): only what's required for instant takeoff (terrain + airports + taxiways) */
@@ -663,6 +669,7 @@ async function bootstrap(): Promise<void> {
       telemetry.iasKt,
       telemetry.stallWarning,
       currentSpec.engine.maxRpm,
+      currentSpec.engine.type === 'jet',
     );
 
     renderer.render(scene, camera);
