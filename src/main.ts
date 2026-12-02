@@ -14,15 +14,21 @@ import { buildTopBar, type StartPreset } from './ui/menu';
 import { NavMapPanel } from './ui/navMap';
 import { buildAirportsWorld } from './world/airportMesh';
 import { fetchLiveMetar, getPragueTimeHours } from './world/metar';
-import { buildPragueWorld } from './world/terrainMesh';
+import {
+  AdaptiveBuildingsManager,
+  appendCoverWorldAsync,
+  appendInfraWorldAsync,
+  buildBaseTerrainWorld,
+} from './world/terrainMesh';
 import { WeatherSystem } from './world/weather';
 import type {
   AirportData,
   AirportGroundData,
   AirspaceData,
+  CoverData,
   FlightDestination,
   IlsStation,
-  LanduseData,
+  InfraData,
   RegionMetadata,
   RunwayData,
   RunwayEndData,
@@ -33,42 +39,26 @@ const AIRCRAFT_LIST: AircraftSpec[] = [
   bonanzaA36Json as AircraftSpec,
 ];
 
-async function loadPragueData(): Promise<{
+/** Phase 1 (~650 KB total): only what's required for instant takeoff (terrain + airports + taxiways) */
+async function loadCoreData(): Promise<{
   meta: RegionMetadata;
   elevBuffer: ArrayBuffer;
-  buildingsBuffer: ArrayBuffer;
   airports: AirportData[];
-  landuse: LanduseData;
-  airspaces: AirspaceData[];
   airportGround: AirportGroundData;
 }> {
-  const [metaRes, elevRes, bldgRes, airportsRes, landuseRes, airspacesRes, taxiRes] = await Promise.all([
+  const [metaRes, elevRes, airportsRes, taxiRes] = await Promise.all([
     fetch('./data/prague/metadata.json'),
     fetch('./data/prague/elevation.bin'),
-    fetch('./data/prague/buildings.bin'),
     fetch('./data/prague/airports.json'),
-    fetch('./data/prague/landuse.json'),
-    fetch('./data/prague/airspaces.json'),
     fetch('./data/prague/taxiways.json'),
   ]);
-  const [meta, elevBuffer, buildingsBuffer, airportsJson, landuse, airspacesJson, airportGround] = await Promise.all([
+  const [meta, elevBuffer, airportsJson, airportGround] = await Promise.all([
     metaRes.json() as Promise<RegionMetadata>,
     elevRes.arrayBuffer(),
-    bldgRes.arrayBuffer(),
     airportsRes.json() as Promise<{ airports: AirportData[] }>,
-    landuseRes.json() as Promise<LanduseData>,
-    airspacesRes.json() as Promise<{ airspaces: AirspaceData[] }>,
     taxiRes.json() as Promise<AirportGroundData>,
   ]);
-  return {
-    meta,
-    elevBuffer,
-    buildingsBuffer,
-    airports: airportsJson.airports,
-    landuse,
-    airspaces: airspacesJson.airspaces,
-    airportGround,
-  };
+  return { meta, elevBuffer, airports: airportsJson.airports, airportGround };
 }
 
 function buildPresets(meta: RegionMetadata, airports: AirportData[], ilsStations: IlsStation[]): StartPreset[] {
@@ -182,12 +172,18 @@ async function bootstrap(): Promise<void> {
   const instrumentsEl = document.getElementById('instruments')!;
   const pointerHintEl = document.getElementById('pointer-hint')!;
 
-  const { meta, elevBuffer, buildingsBuffer, airports, landuse, airspaces, airportGround } = await loadPragueData();
+  // Small unobtrusive streaming status pill (fades out once lazy layers finish)
+  const loadPill = document.createElement('div');
+  loadPill.className = 'load-pill';
+  loadPill.textContent = 'Načítám terén…';
+  document.body.appendChild(loadPill);
+
+  // PHASE 1: Instant terrain + 126 airports + taxiways
+  const { meta, elevBuffer, airports, airportGround } = await loadCoreData();
   const terrain = new TerrainQuery(meta, elevBuffer, airports, airportGround);
   const ilsStations = buildIlsStations(airports);
   const presets = buildPresets(meta, airports, ilsStations);
 
-  // Three.js renderer & atmospheric scene (zero textures!)
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setSize(window.innerWidth, window.innerHeight);
@@ -209,9 +205,9 @@ async function bootstrap(): Promise<void> {
   sunLight.position.set(28000, 36000, 22000);
   scene.add(sunLight);
 
-  // Sky dome sized for full 510×310 km Czech Republic region
-  const skyRadius = 180000;
-  const skyGeo = new THREE.SphereGeometry(skyRadius, 24, 14);
+  // Unit-scaled sky dome adjusted dynamically to stay inside camera.far
+  const baseSkyRadius = 100000;
+  const skyGeo = new THREE.SphereGeometry(baseSkyRadius, 24, 14);
   const skyPos = skyGeo.attributes.position;
   const skyColors = new Float32Array(skyPos.count * 3);
   skyGeo.setAttribute('color', new THREE.BufferAttribute(skyColors, 3));
@@ -221,14 +217,30 @@ async function bootstrap(): Promise<void> {
   );
   scene.add(skyDome);
 
-  const weather = new WeatherSystem(scene, fog, sunLight, hemiLight, skyGeo, skyRadius);
+  const weather = new WeatherSystem(scene, fog, sunLight, hemiLight, skyGeo, baseSkyRadius);
 
-  // Build 510×310 km Czech Republic 3D polygon world + 20k OSM buildings + 126 airports, taxiways, aprons, PAPI & windsocks
-  scene.add(buildPragueWorld(terrain, landuse, buildingsBuffer));
+  const worldGroup = buildBaseTerrainWorld(terrain);
+  scene.add(worldGroup);
+
   const airportsWorld = buildAirportsWorld(airports, airportGround);
   scene.add(airportsWorld.group);
 
-  const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 1.2, 210000);
+  const buildingsManager = new AdaptiveBuildingsManager();
+  scene.add(buildingsManager.group);
+
+  let currentCameraFar = weather.getRecommendedFarM();
+  const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 1.2, currentCameraFar);
+  const syncCameraFar = () => {
+    const targetFar = weather.getRecommendedFarM();
+    if (Math.abs(targetFar - currentCameraFar) > 800) {
+      currentCameraFar = targetFar;
+      camera.far = currentCameraFar;
+      camera.updateProjectionMatrix();
+    }
+    const desiredSkyR = currentCameraFar * 0.9;
+    skyDome.scale.setScalar(desiredSkyR / baseSkyRadius);
+  };
+  syncCameraFar();
 
   let currentSpec = AIRCRAFT_LIST[0];
   let currentPreset = presets[0];
@@ -241,12 +253,7 @@ async function bootstrap(): Promise<void> {
   const instruments = new InstrumentPanel(instrumentsEl, currentSpec);
   const hud = new FlightHud(hudSvg);
 
-  let topBarHandle!: {
-    setIlsValue: (id: string | null) => void;
-    setPauseBanner: (p: boolean) => void;
-    setNavMapActive: (open: boolean) => void;
-    updateWeatherLabel: (state: typeof weather.state) => void;
-  };
+  let topBarHandle!: ReturnType<typeof buildTopBar>;
   let navMap!: NavMapPanel;
 
   const setDestinationFromThreshold = (airport: AirportData, runway: RunwayData, end: RunwayEndData) => {
@@ -336,7 +343,7 @@ async function bootstrap(): Promise<void> {
   });
   controls.setAircraftCapabilities(currentSpec.flapDetentsDeg.length, currentSpec.retractableGear);
 
-  navMap = new NavMapPanel(meta, terrain, airports, landuse, airspaces, airportGround, {
+  navMap = new NavMapPanel(meta, terrain, airports, airportGround, {
     onTeleportAir: (x, z) => {
       const groundH = terrain.sampleRawHeight(x, z);
       const targetY = Math.max(fdm.position.y, groundH + 650);
@@ -401,23 +408,67 @@ async function bootstrap(): Promise<void> {
     onReset: () => applyPreset(currentPreset),
     onWeatherChange: (patch) => {
       if (patch.level !== undefined) weather.setLevel(patch.level);
+      if (patch.maxVisibilityKm !== undefined) weather.setMaxVisibilityKm(patch.maxVisibilityKm);
       if (patch.windFromDeg !== undefined) weather.setWindFromDeg(patch.windFromDeg);
       if (patch.timeHours !== undefined) weather.setTimeHours(patch.timeHours);
       if (patch.timeScale !== undefined) weather.state.timeScale = patch.timeScale;
+      syncCameraFar();
       instruments.setQnh(weather.state.qnhHpa);
-      topBarHandle.updateWeatherLabel(weather.state);
+      topBarHandle.updateWeatherLabel(weather.state, buildingsManager.getStats());
     },
     onLoadLiveMetar: async () => {
       const metar = await fetchLiveMetar('LKPR');
       const pragueNow = getPragueTimeHours();
       weather.applyLiveMetar(metar, pragueNow);
+      syncCameraFar();
       instruments.setQnh(metar.qnhHpa);
-      topBarHandle.updateWeatherLabel(weather.state);
+      topBarHandle.updateWeatherLabel(weather.state, buildingsManager.getStats());
       return metar;
+    },
+    onBuildingModeChange: (mode) => {
+      buildingsManager.setMode(mode);
+      topBarHandle.updateWeatherLabel(weather.state, buildingsManager.getStats());
     },
   });
 
   applyPreset(currentPreset);
+
+  // PHASES 2–4: Progressive non-blocking background streaming (priority: VFR infra -> landcover -> adaptive 3D buildings)
+  void (async () => {
+    try {
+      // Phase 2: High-priority VFR orientation (water, rivers, highways, roads, railways + airspaces)
+      loadPill.textContent = 'Načítám silnice, železnice & vodu…';
+      const [infraRes, airspacesRes] = await Promise.all([
+        fetch('./data/prague/infra.json'),
+        fetch('./data/prague/airspaces.json'),
+      ]);
+      const [infra, airspacesJson] = await Promise.all([
+        infraRes.json() as Promise<InfraData>,
+        airspacesRes.json() as Promise<{ airspaces: AirspaceData[] }>,
+      ]);
+      navMap.setInfraData(infra);
+      navMap.setAirspaces(airspacesJson.airspaces);
+      await appendInfraWorldAsync(worldGroup, terrain, infra, fdm.position.x, fdm.position.z);
+
+      // Phase 3: Forests & urban silhouettes
+      loadPill.textContent = 'Načítám lesy & intravilány…';
+      const coverRes = await fetch('./data/prague/cover.json');
+      const cover = (await coverRes.json()) as CoverData;
+      navMap.setCoverData(cover);
+      await appendCoverWorldAsync(worldGroup, terrain, cover, fdm.position.x, fdm.position.z);
+
+      // Phase 4: Lazy FPS-adaptive 3D buildings
+      loadPill.textContent = 'Připravuji 3D budovy…';
+      const bldgRes = await fetch('./data/prague/buildings.bin');
+      const bldgBuf = await bldgRes.arrayBuffer();
+      buildingsManager.loadBuffer(bldgBuf);
+    } catch (err) {
+      console.warn('Background world streaming warning:', err);
+    } finally {
+      loadPill.classList.add('done');
+      setTimeout(() => loadPill.remove(), 400);
+    }
+  })();
 
   window.addEventListener('resize', () => {
     camera.aspect = window.innerWidth / window.innerHeight;
@@ -433,7 +484,8 @@ async function bootstrap(): Promise<void> {
 
   function frame(now: number): void {
     requestAnimationFrame(frame);
-    const frameDt = Math.min(0.05, (now - lastTime) / 1000);
+    const rawDt = Math.max(0.001, (now - lastTime) / 1000);
+    const frameDt = Math.min(0.05, rawDt);
     lastTime = now;
 
     const groundAtAc = terrain.sampleRawHeight(fdm.position.x, fdm.position.z);
@@ -456,7 +508,8 @@ async function bootstrap(): Promise<void> {
 
     weather.update(paused ? 0 : frameDt, eyePos, fdm.velocity);
     airportsWorld.updatePapi(fdm.position);
-    airportsWorld.updateWindsocks(wind.fromDeg, wind.speedKt, now * 0.001);
+    airportsWorld.updateWindsocks(fdm.position, wind.fromDeg, wind.speedKt, now * 0.001);
+    buildingsManager.update(rawDt, eyePos, weather.getEffectiveVisibilityM());
 
     const telemetry = fdm.getTelemetry(terrain, controls.state, wind);
     const ilsReading = activeIls
@@ -475,7 +528,8 @@ async function bootstrap(): Promise<void> {
     uiClockAccum += frameDt;
     if (uiClockAccum >= 0.5) {
       uiClockAccum = 0;
-      topBarHandle.updateWeatherLabel(weather.state);
+      syncCameraFar();
+      topBarHandle.updateWeatherLabel(weather.state, buildingsManager.getStats());
     }
 
     instruments.update(telemetry, controls.state);

@@ -5,16 +5,15 @@ import { appendSmoothRibbon } from './ribbon';
 import type { AirportData, AirportGroundData } from './types';
 
 interface PapiUnit {
-  /** World position of the PAPI bar */
   x: number;
   y: number;
   z: number;
-  /** Landing direction unit vector (from threshold toward far end) */
   dirX: number;
   dirZ: number;
-  /** 4 light meshes ordered left (outer, 3.5°) to right (inner, 2.5°) */
+  group: THREE.Group;
   lights: THREE.Mesh[];
   materials: THREE.MeshBasicMaterial[];
+  wasVisible: boolean;
 }
 
 const PAPI_THRESHOLDS_DEG = [3.5, 3.17, 2.83, 2.5];
@@ -23,9 +22,9 @@ const COLOR_RED = new THREE.Color('#ff2424');
 const COLOR_OFF = new THREE.Color('#2a2a2a');
 
 interface WindsockUnit {
-  /** Rotates around Y to point downwind */
+  x: number;
+  z: number;
   yawPivot: THREE.Group;
-  /** Pitches down in calm air, lifts horizontal in strong wind */
   droopPivot: THREE.Group;
   phase: number;
 }
@@ -33,9 +32,88 @@ interface WindsockUnit {
 export interface AirportWorldHandle {
   group: THREE.Group;
   updatePapi(aircraftPos: THREE.Vector3): void;
-  updateWindsocks(windFromDeg: number, windSpeedKt: number, timeSec: number): void;
+  updateWindsocks(aircraftPos: THREE.Vector3, windFromDeg: number, windSpeedKt: number, timeSec: number): void;
 }
 
+/**
+ * Append a flat upward-facing rectangle in runway-local space directly into a merged world-space position buffer.
+ * Eliminates thousands of individual PlaneGeometry + Mesh draw calls across 126 Czech airports!
+ */
+function appendRunwayRect(
+  out: number[],
+  cx: number,
+  y: number,
+  cz: number,
+  cosY: number,
+  sinY: number,
+  lx: number,
+  lz: number,
+  w: number,
+  l: number,
+): void {
+  const hw = w * 0.5;
+  const hl = l * 0.5;
+  // Local corners before Y-rotation by (-headingRad)
+  const x0 = lx - hw, z0 = lz - hl;
+  const x1 = lx + hw, z1 = lz - hl;
+  const x2 = lx + hw, z2 = lz + hl;
+  const x3 = lx - hw, z3 = lz + hl;
+
+  // Three.js rotation around Y by theta: x' = x*cos + z*sin, z' = -x*sin + z*cos
+  const wx0 = cx + x0 * cosY + z0 * sinY;
+  const wz0 = cz - x0 * sinY + z0 * cosY;
+  const wx1 = cx + x1 * cosY + z1 * sinY;
+  const wz1 = cz - x1 * sinY + z1 * cosY;
+  const wx2 = cx + x2 * cosY + z2 * sinY;
+  const wz2 = cz - x2 * sinY + z2 * cosY;
+  const wx3 = cx + x3 * cosY + z3 * sinY;
+  const wz3 = cz - x3 * sinY + z3 * cosY;
+
+  // Upward-facing (+Y normal) two triangles
+  out.push(
+    wx0, y, wz0, wx3, y, wz3, wx1, y, wz1,
+    wx1, y, wz1, wx3, y, wz3, wx2, y, wz2,
+  );
+}
+
+function makeMergedMesh(
+  positions: number[],
+  mat: THREE.Material,
+  renderOrder: number,
+): THREE.Mesh | null {
+  if (positions.length === 0) return null;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  g.computeVertexNormals();
+  g.computeBoundingSphere();
+  const m = new THREE.Mesh(g, mat);
+  m.renderOrder = renderOrder;
+  return m;
+}
+
+function makeInstancedSpheres(
+  coords: number[],
+  geom: THREE.BufferGeometry,
+  mat: THREE.Material,
+): THREE.InstancedMesh | null {
+  const count = Math.floor(coords.length / 3);
+  if (count === 0) return null;
+  const mesh = new THREE.InstancedMesh(geom, mat, count);
+  const dummy = new THREE.Object3D();
+  for (let i = 0; i < count; i++) {
+    dummy.position.set(coords[i * 3], coords[i * 3 + 1], coords[i * 3 + 2]);
+    dummy.updateMatrix();
+    mesh.setMatrixAt(i, dummy.matrix);
+  }
+  mesh.instanceMatrix.needsUpdate = true;
+  mesh.computeBoundingSphere();
+  return mesh;
+}
+
+/**
+ * High-performance merged airport geometry builder (~18 total draw calls for all 126 Czech airports!).
+ * Previously created ~9,000 individual PlaneGeometry/Sphere meshes.
+ */
 export function buildAirportsWorld(
   airports: AirportData[],
   groundData?: AirportGroundData,
@@ -66,23 +144,18 @@ export function buildAirportsWorld(
         }
       }
     }
-    if (apronPos.length > 0) {
-      const g = new THREE.BufferGeometry();
-      g.setAttribute('position', new THREE.Float32BufferAttribute(apronPos, 3));
-      g.computeVertexNormals();
-      const m = new THREE.Mesh(
-        g,
-        new THREE.MeshLambertMaterial({
-          color: '#808791',
-          flatShading: true,
-          polygonOffset: true,
-          polygonOffsetFactor: -6,
-          polygonOffsetUnits: -6,
-        }),
-      );
-      m.renderOrder = 3;
-      group.add(m);
-    }
+    const apronMesh = makeMergedMesh(
+      apronPos,
+      new THREE.MeshLambertMaterial({
+        color: '#808791',
+        flatShading: true,
+        polygonOffset: true,
+        polygonOffsetFactor: -6,
+        polygonOffsetUnits: -6,
+      }),
+      3,
+    );
+    if (apronMesh) group.add(apronMesh);
 
     const taxiPos: number[] = [];
     const taxiLinePos: number[] = [];
@@ -93,66 +166,67 @@ export function buildAirportsWorld(
       appendSmoothRibbon(tw.pts, tw.w * 0.5, () => ySurf, taxiPos, 2, 2.5);
       appendSmoothRibbon(tw.pts, 0.35, () => yLine, taxiLinePos, 2, 2.5);
     }
-    if (taxiPos.length > 0) {
-      const g = new THREE.BufferGeometry();
-      g.setAttribute('position', new THREE.Float32BufferAttribute(taxiPos, 3));
-      g.computeVertexNormals();
-      const m = new THREE.Mesh(
-        g,
-        new THREE.MeshLambertMaterial({
-          color: '#575e68',
-          flatShading: true,
-          side: THREE.DoubleSide,
-          polygonOffset: true,
-          polygonOffsetFactor: -7,
-          polygonOffsetUnits: -7,
-        }),
-      );
-      m.renderOrder = 4;
-      group.add(m);
-    }
-    if (taxiLinePos.length > 0) {
-      const g = new THREE.BufferGeometry();
-      g.setAttribute('position', new THREE.Float32BufferAttribute(taxiLinePos, 3));
-      g.computeVertexNormals();
-      const m = new THREE.Mesh(
-        g,
-        new THREE.MeshBasicMaterial({
-          color: '#eab308',
-          side: THREE.DoubleSide,
-          polygonOffset: true,
-          polygonOffsetFactor: -7.5,
-          polygonOffsetUnits: -7.5,
-        }),
-      );
-      m.renderOrder = 4;
-      group.add(m);
-    }
+    const taxiMesh = makeMergedMesh(
+      taxiPos,
+      new THREE.MeshLambertMaterial({
+        color: '#575e68',
+        flatShading: true,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -7,
+        polygonOffsetUnits: -7,
+      }),
+      4,
+    );
+    if (taxiMesh) group.add(taxiMesh);
+
+    const taxiLineMesh = makeMergedMesh(
+      taxiLinePos,
+      new THREE.MeshBasicMaterial({
+        color: '#eab308',
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -7.5,
+        polygonOffsetUnits: -7.5,
+      }),
+      4,
+    );
+    if (taxiLineMesh) group.add(taxiLineMesh);
   }
 
-  const poleMat = new THREE.MeshLambertMaterial({ color: '#e2e8f0', flatShading: true });
+  // 1. Merged geometry buckets for all 126 airports' runways, TDZ wear zones, markings & lights
+  const bPaved: number[] = [];
+  const bPavedTdzOut: number[] = [];
+  const bPavedTdzCore: number[] = [];
+  const bGrass: number[] = [];
+  const bGrassEdge: number[] = [];
+  const bGrassMow: number[] = [];
+  const bGrassTdzOut: number[] = [];
+  const bGrassTdzCore: number[] = [];
+  const bMarking: number[] = [];
+
+  const greenLights: number[] = [];
+  const redLights: number[] = [];
+  const edgeLights: number[] = [];
+  const poleCoords: number[] = [];
+
+  const papiSphereGeom = new THREE.SphereGeometry(1.8, 7, 7);
   const sockRedMat = new THREE.MeshLambertMaterial({ color: '#ef4444', flatShading: true, side: THREE.DoubleSide });
   const sockWhiteMat = new THREE.MeshLambertMaterial({ color: '#f8fafc', flatShading: true, side: THREE.DoubleSide });
-  const poleGeom = new THREE.CylinderGeometry(0.16, 0.24, 9.5, 6);
-  // 5 tapered red/white rings extending along local -Z (so yawPivot.rotation.y = -downwindDeg points downwind!)
   const sockSegGeoms = [
-    new THREE.CylinderGeometry(0.75, 0.85, 1.0, 8, 1, true),
-    new THREE.CylinderGeometry(0.64, 0.75, 1.0, 8, 1, true),
-    new THREE.CylinderGeometry(0.53, 0.64, 1.0, 8, 1, true),
-    new THREE.CylinderGeometry(0.42, 0.53, 1.0, 8, 1, true),
-    new THREE.CylinderGeometry(0.30, 0.42, 1.0, 8, 1, true),
+    new THREE.CylinderGeometry(0.75, 0.85, 1.0, 7, 1, true),
+    new THREE.CylinderGeometry(0.64, 0.75, 1.0, 7, 1, true),
+    new THREE.CylinderGeometry(0.53, 0.64, 1.0, 7, 1, true),
+    new THREE.CylinderGeometry(0.42, 0.53, 1.0, 7, 1, true),
+    new THREE.CylinderGeometry(0.30, 0.42, 1.0, 7, 1, true),
   ];
   for (const sg of sockSegGeoms) sg.rotateX(Math.PI / 2);
 
   const createWindsock = (wx: number, wy: number, wz: number, phase: number) => {
-    const base = new THREE.Group();
-    base.position.set(wx, wy, wz);
-    const pole = new THREE.Mesh(poleGeom, poleMat);
-    pole.position.y = 4.75;
-    base.add(pole);
-
+    poleCoords.push(wx, wy + 4.75, wz);
     const yawPivot = new THREE.Group();
-    yawPivot.position.y = 9.3;
+    yawPivot.position.set(wx, wy + 9.3, wz);
+    yawPivot.visible = false; // Distance-culled in updateWindsocks (< 10 km)
     const droopPivot = new THREE.Group();
     for (let s = 0; s < 5; s++) {
       const seg = new THREE.Mesh(sockSegGeoms[s], s % 2 === 0 ? sockRedMat : sockWhiteMat);
@@ -160,101 +234,8 @@ export function buildAirportsWorld(
       droopPivot.add(seg);
     }
     yawPivot.add(droopPivot);
-    base.add(yawPivot);
-    group.add(base);
-    windsocks.push({ yawPivot, droopPivot, phase });
-  };
-
-  // Paved runways: medium concrete/asphalt grey (not black) + darker grey/black touchdown rubber marks
-  const pavedMat = new THREE.MeshLambertMaterial({
-    color: '#676e77',
-    flatShading: true,
-    polygonOffset: true,
-    polygonOffsetFactor: -8,
-    polygonOffsetUnits: -8,
-  });
-  const pavedTdzOuterMat = new THREE.MeshLambertMaterial({
-    color: '#484e56',
-    flatShading: true,
-    polygonOffset: true,
-    polygonOffsetFactor: -9,
-    polygonOffsetUnits: -9,
-  });
-  const pavedTdzCoreMat = new THREE.MeshLambertMaterial({
-    color: '#292d33',
-    flatShading: true,
-    polygonOffset: true,
-    polygonOffsetFactor: -10,
-    polygonOffsetUnits: -10,
-  });
-
-  // Grass runways: brighter mowed green than surrounding countryside + darker green borders,
-  // subtle mowed bands for speed perception, and brownish worn-grass touchdown zones
-  const grassMat = new THREE.MeshLambertMaterial({
-    color: '#8bb85c',
-    flatShading: true,
-    polygonOffset: true,
-    polygonOffsetFactor: -8,
-    polygonOffsetUnits: -8,
-  });
-  const grassMowBandMat = new THREE.MeshLambertMaterial({
-    color: '#96c466',
-    flatShading: true,
-    polygonOffset: true,
-    polygonOffsetFactor: -9,
-    polygonOffsetUnits: -9,
-  });
-  const grassEdgeBandMat = new THREE.MeshLambertMaterial({
-    color: '#638c40',
-    flatShading: true,
-    polygonOffset: true,
-    polygonOffsetFactor: -9,
-    polygonOffsetUnits: -9,
-  });
-  const grassTdzOuterMat = new THREE.MeshLambertMaterial({
-    color: '#9a8c57',
-    flatShading: true,
-    polygonOffset: true,
-    polygonOffsetFactor: -10,
-    polygonOffsetUnits: -10,
-  });
-  const grassTdzCoreMat = new THREE.MeshLambertMaterial({
-    color: '#856e43',
-    flatShading: true,
-    polygonOffset: true,
-    polygonOffsetFactor: -11,
-    polygonOffsetUnits: -11,
-  });
-
-  const markingMat = new THREE.MeshBasicMaterial({
-    color: '#f2f4f7',
-    polygonOffset: true,
-    polygonOffsetFactor: -12,
-    polygonOffsetUnits: -12,
-  });
-  const greenLightMat = new THREE.MeshBasicMaterial({ color: '#39ff7a' });
-  const redLightMat = new THREE.MeshBasicMaterial({ color: '#ff3b3b' });
-  const edgeLightMat = new THREE.MeshBasicMaterial({ color: '#ffe599' });
-
-  const lightSphereGeom = new THREE.SphereGeometry(1.1, 6, 6);
-  const papiSphereGeom = new THREE.SphereGeometry(1.8, 8, 8);
-
-  const addFlatRect = (
-    parent: THREE.Group,
-    w: number,
-    l: number,
-    x: number,
-    y: number,
-    z: number,
-    mat: THREE.Material,
-    renderOrder: number,
-  ) => {
-    const g = new THREE.PlaneGeometry(w, l);
-    g.rotateX(-Math.PI / 2);
-    const m = new THREE.Mesh(g, mat);
-    m.position.set(x, y, z);
-    m.renderOrder = renderOrder;
-    parent.add(m);
+    group.add(yawPivot);
+    windsocks.push({ x: wx, z: wz, yawPivot, droopPivot, phase });
   };
 
   for (const ap of airports) {
@@ -262,146 +243,142 @@ export function buildAirportsWorld(
       const [e0, e1] = rwy.ends;
       const cx = (e0.x + e1.x) * 0.5;
       const cz = (e0.z + e1.z) * 0.5;
-      // Cleanly above terrain/landuse/aeroway aprons so nothing ever pokes through runways
       const y = rwy.elevationM + 1.15;
 
-      const rwyGroup = new THREE.Group();
-      rwyGroup.position.set(cx, y, cz);
-      // Runway local -Z points from e0 toward e1 (heading e0.headingDeg)
-      rwyGroup.rotation.y = -e0.headingDeg * DEG_TO_RAD;
-
+      const rotY = -e0.headingDeg * DEG_TO_RAD;
+      const cosY = Math.cos(rotY);
+      const sinY = Math.sin(rotY);
       const halfL = rwy.lengthM * 0.5;
       const halfW = rwy.widthM * 0.5;
 
-      // Main runway strip
-      addFlatRect(
-        rwyGroup,
-        rwy.widthM,
-        rwy.lengthM,
-        0,
-        0,
-        0,
-        rwy.surface === 'paved' ? pavedMat : grassMat,
-        5,
-      );
+      const toWorld = (lx: number, ly: number, lz: number, target: number[]) => {
+        target.push(cx + lx * cosY + lz * sinY, y + ly, cz - lx * sinY + lz * cosY);
+      };
 
       if (rwy.surface === 'paved') {
-        // Touchdown rubber skid zones at both ends (darker grey outer + dark charcoal wheel tracks)
+        appendRunwayRect(bPaved, cx, y, cz, cosY, sinY, 0, 0, rwy.widthM, rwy.lengthM);
+
+        // Touchdown rubber skid zones at both ends
         const tdzLen = Math.min(360, rwy.lengthM * 0.24);
         const tdzStartFromThr = Math.min(130, rwy.lengthM * 0.12);
         const tdzCenterFromCenter = halfL - tdzStartFromThr - tdzLen * 0.5;
         if (tdzLen > 60 && tdzCenterFromCenter > 20) {
+          const trackOffset = Math.min(6.5, rwy.widthM * 0.14);
+          const trackW = Math.min(6.0, rwy.widthM * 0.15);
           for (const endSign of [-1, 1]) {
             const zc = endSign * tdzCenterFromCenter;
-            addFlatRect(rwyGroup, rwy.widthM * 0.52, tdzLen, 0, 0.02, zc, pavedTdzOuterMat, 6);
-            // Twin darker tire-wear strips left & right of centerline
-            const trackOffset = Math.min(6.5, rwy.widthM * 0.14);
-            const trackW = Math.min(6.0, rwy.widthM * 0.15);
-            addFlatRect(rwyGroup, trackW, tdzLen * 0.72, -trackOffset, 0.03, zc, pavedTdzCoreMat, 6);
-            addFlatRect(rwyGroup, trackW, tdzLen * 0.72, trackOffset, 0.03, zc, pavedTdzCoreMat, 6);
+            appendRunwayRect(bPavedTdzOut, cx, y + 0.02, cz, cosY, sinY, 0, zc, rwy.widthM * 0.52, tdzLen);
+            appendRunwayRect(bPavedTdzCore, cx, y + 0.03, cz, cosY, sinY, -trackOffset, zc, trackW, tdzLen * 0.72);
+            appendRunwayRect(bPavedTdzCore, cx, y + 0.03, cz, cosY, sinY, trackOffset, zc, trackW, tdzLen * 0.72);
           }
         }
 
         // Edge lines
         for (const side of [-1, 1]) {
-          addFlatRect(rwyGroup, 0.9, rwy.lengthM - 12, side * (halfW - 1.4), 0.05, 0, markingMat, 7);
+          appendRunwayRect(bMarking, cx, y + 0.05, cz, cosY, sinY, side * (halfW - 1.4), 0, 0.9, rwy.lengthM - 12);
         }
 
         // Centerline dashes
         for (let z = -halfL + 90; z <= halfL - 90; z += 50) {
-          addFlatRect(rwyGroup, 0.9, 30, 0, 0.05, z, markingMat, 7);
+          appendRunwayRect(bMarking, cx, y + 0.05, cz, cosY, sinY, 0, z, 0.9, 30);
         }
 
-        // Threshold piano-key bars & aiming point blocks at both ends
+        // Threshold piano-key bars, aiming blocks & threshold lights
         for (const endSign of [-1, 1]) {
           const barCount = Math.min(12, Math.max(6, Math.floor(rwy.widthM / 4)));
           const span = rwy.widthM - 6;
           for (let i = 0; i < barCount; i++) {
             const bx = -span * 0.5 + (i + 0.5) * (span / barCount);
             if (Math.abs(bx) < 2.2) continue;
-            addFlatRect(rwyGroup, 1.6, 28, bx, 0.06, endSign * (halfL - 22), markingMat, 7);
+            appendRunwayRect(bMarking, cx, y + 0.06, cz, cosY, sinY, bx, endSign * (halfL - 22), 1.6, 28);
           }
 
           if (rwy.lengthM >= 1200) {
             for (const side of [-1, 1]) {
-              addFlatRect(rwyGroup, 6.5, 45, side * (halfW * 0.45), 0.06, endSign * (halfL - 300), markingMat, 7);
+              appendRunwayRect(
+                bMarking,
+                cx,
+                y + 0.06,
+                cz,
+                cosY,
+                sinY,
+                side * (halfW * 0.45),
+                endSign * (halfL - 300),
+                6.5,
+                45,
+              );
             }
           }
 
-          // Threshold green/red lights
+          const lightBucket = endSign === 1 ? greenLights : redLights;
           for (let i = -3; i <= 3; i++) {
             const lx = (i / 3) * (halfW - 1);
-            const lm = new THREE.Mesh(lightSphereGeom, endSign === 1 ? greenLightMat : redLightMat);
-            lm.position.set(lx, 0.6, endSign * (halfL + 1.5));
-            rwyGroup.add(lm);
+            toWorld(lx, 0.6, endSign * (halfL + 1.5), lightBucket);
           }
         }
 
         // Runway edge lights along length
         for (let z = -halfL + 60; z <= halfL - 60; z += 120) {
           for (const side of [-1, 1]) {
-            const el = new THREE.Mesh(lightSphereGeom, edgeLightMat);
-            el.position.set(side * (halfW + 2.5), 0.55, z);
-            rwyGroup.add(el);
+            toWorld(side * (halfW + 2.5), 0.55, z, edgeLights);
           }
         }
       } else {
-        // Grass runway: contrasting darker green side edge strips
+        // Grass runway
+        appendRunwayRect(bGrass, cx, y, cz, cosY, sinY, 0, 0, rwy.widthM, rwy.lengthM);
+
         const edgeBandW = Math.min(4.2, Math.max(2.2, rwy.widthM * 0.1));
         for (const side of [-1, 1]) {
-          addFlatRect(
-            rwyGroup,
+          appendRunwayRect(
+            bGrassEdge,
+            cx,
+            y + 0.02,
+            cz,
+            cosY,
+            sinY,
+            side * (halfW - edgeBandW * 0.5),
+            0,
             edgeBandW,
             rwy.lengthM,
-            side * (halfW - edgeBandW * 0.5),
-            0.02,
-            0,
-            grassEdgeBandMat,
-            6,
           );
         }
 
-        // Subtle mowed cross-bands every 48 m for clear optical-flow speed perception
         const innerW = Math.max(6, rwy.widthM - edgeBandW * 2);
         for (let z = -halfL + 24; z <= halfL - 24; z += 48) {
-          addFlatRect(rwyGroup, innerW, 22, 0, 0.02, z, grassMowBandMat, 6);
+          appendRunwayRect(bGrassMow, cx, y + 0.02, cz, cosY, sinY, 0, z, innerW, 22);
         }
 
-        // Brownish worn-grass touchdown zones near both ends (shows frequent landing areas)
         const tdzLen = Math.min(200, rwy.lengthM * 0.24);
         const tdzStart = Math.min(70, rwy.lengthM * 0.1);
         const tdzCenter = halfL - tdzStart - tdzLen * 0.5;
         if (tdzLen > 45 && tdzCenter > 15) {
+          const trackOff = Math.min(4.2, innerW * 0.16);
+          const trackW = Math.min(3.2, innerW * 0.14);
           for (const endSign of [-1, 1]) {
             const zc = endSign * tdzCenter;
-            addFlatRect(rwyGroup, innerW * 0.58, tdzLen, 0, 0.035, zc, grassTdzOuterMat, 6);
-            // Twin browner wheel-track strips inside worn touchdown zone
-            const trackOff = Math.min(4.2, innerW * 0.16);
-            const trackW = Math.min(3.2, innerW * 0.14);
-            addFlatRect(rwyGroup, trackW, tdzLen * 0.72, -trackOff, 0.045, zc, grassTdzCoreMat, 6);
-            addFlatRect(rwyGroup, trackW, tdzLen * 0.72, trackOff, 0.045, zc, grassTdzCoreMat, 6);
+            appendRunwayRect(bGrassTdzOut, cx, y + 0.035, cz, cosY, sinY, 0, zc, innerW * 0.58, tdzLen);
+            appendRunwayRect(bGrassTdzCore, cx, y + 0.045, cz, cosY, sinY, -trackOff, zc, trackW, tdzLen * 0.72);
+            appendRunwayRect(bGrassTdzCore, cx, y + 0.045, cz, cosY, sinY, trackOff, zc, trackW, tdzLen * 0.72);
           }
         }
 
-        // White side boundary markers every 60 m (classic Czech grass airfield edge markers -> crisp speed reference)
+        // White side boundary markers every 60 m
         for (let z = -halfL + 50; z <= halfL - 50; z += 60) {
           for (const side of [-1, 1]) {
-            addFlatRect(rwyGroup, 3.2, 1.1, side * (halfW - 1.6), 0.06, z, markingMat, 7);
+            appendRunwayRect(bMarking, cx, y + 0.06, cz, cosY, sinY, side * (halfW - 1.6), z, 3.2, 1.1);
           }
         }
 
-        // Threshold white corner L-markers at both ends
+        // Threshold white corner L-markers
         for (const endSign of [-1, 1]) {
           for (const side of [-1, 1]) {
-            addFlatRect(rwyGroup, 2.2, 12, side * (halfW - 1.4), 0.06, endSign * (halfL - 7), markingMat, 7);
-            addFlatRect(rwyGroup, 8.5, 2.0, side * (halfW - 4.6), 0.06, endSign * (halfL - 1.6), markingMat, 7);
+            appendRunwayRect(bMarking, cx, y + 0.06, cz, cosY, sinY, side * (halfW - 1.4), endSign * (halfL - 7), 2.2, 12);
+            appendRunwayRect(bMarking, cx, y + 0.06, cz, cosY, sinY, side * (halfW - 4.6), endSign * (halfL - 1.6), 8.5, 2.0);
           }
         }
       }
 
-      group.add(rwyGroup);
-
-      // Build dynamic 4-light PAPI units in world coordinates for each PAPI-equipped runway end
+      // Dynamic 4-light PAPI units (distance-culled in updatePapi)
       for (const end of rwy.ends) {
         if (!end.papi) continue;
         const rad = end.headingDeg * DEG_TO_RAD;
@@ -415,6 +392,8 @@ export function buildAirportsWorld(
         const papiCenterZ = end.z + dirZ * tdzDist - rightZ * (halfW + 20);
         const papiY = rwy.elevationM + 2.4;
 
+        const papiGroup = new THREE.Group();
+        papiGroup.visible = false;
         const lights: THREE.Mesh[] = [];
         const materials: THREE.MeshBasicMaterial[] = [];
 
@@ -427,10 +406,11 @@ export function buildAirportsWorld(
             papiY,
             papiCenterZ - rightZ * offsetLeft,
           );
-          group.add(mesh);
+          papiGroup.add(mesh);
           lights.push(mesh);
           materials.push(mat);
         }
+        group.add(papiGroup);
 
         papiUnits.push({
           x: papiCenterX,
@@ -438,13 +418,15 @@ export function buildAirportsWorld(
           z: papiCenterZ,
           dirX,
           dirZ,
+          group: papiGroup,
           lights,
           materials,
+          wasVisible: false,
         });
       }
     }
 
-    // Place 3D windsock(s) beside the airport's primary runway (clearly visible at takeoff & landing)
+    // 3D windsock(s) beside primary runway
     if (ap.runways.length > 0) {
       const rwy = ap.runways[0];
       const [e0, e1] = rwy.ends;
@@ -455,7 +437,6 @@ export function buildAirportsWorld(
       const rightZ = dirX;
       const sideOffset = rwy.widthM * 0.5 + 34;
 
-      // Put one windsock ~160 m inside each threshold on the right side (so visible right from takeoff!)
       const ws1X = e0.x + dirX * Math.min(180, rwy.lengthM * 0.25) + rightX * sideOffset;
       const ws1Z = e0.z + dirZ * Math.min(180, rwy.lengthM * 0.25) + rightZ * sideOffset;
       createWindsock(ws1X, rwy.elevationM + 1.0, ws1Z, ap.x * 0.001);
@@ -468,13 +449,79 @@ export function buildAirportsWorld(
     }
   }
 
+  // Emit 9 merged runway surface/marking meshes (9 draw calls for all 126 airports!)
+  const makePolyMat = (color: string, factor: number, basic = false) =>
+    basic
+      ? new THREE.MeshBasicMaterial({
+          color,
+          polygonOffset: true,
+          polygonOffsetFactor: factor,
+          polygonOffsetUnits: factor,
+        })
+      : new THREE.MeshLambertMaterial({
+          color,
+          flatShading: true,
+          polygonOffset: true,
+          polygonOffsetFactor: factor,
+          polygonOffsetUnits: factor,
+        });
+
+  const mergedLayers: [number[], THREE.Material, number][] = [
+    [bPaved, makePolyMat('#676e77', -8), 5],
+    [bPavedTdzOut, makePolyMat('#484e56', -9), 6],
+    [bPavedTdzCore, makePolyMat('#292d33', -10), 6],
+    [bGrass, makePolyMat('#8bb85c', -8), 5],
+    [bGrassEdge, makePolyMat('#638c40', -9), 6],
+    [bGrassMow, makePolyMat('#96c466', -9), 6],
+    [bGrassTdzOut, makePolyMat('#9a8c57', -10), 6],
+    [bGrassTdzCore, makePolyMat('#856e43', -11), 6],
+    [bMarking, makePolyMat('#f2f4f7', -12, true), 7],
+  ];
+  for (const [pos, mat, order] of mergedLayers) {
+    const m = makeMergedMesh(pos, mat, order);
+    if (m) group.add(m);
+  }
+
+  // Emit 3 instanced meshes for all runway lights + 1 instanced mesh for all windsock poles
+  const lightSphereGeom = new THREE.SphereGeometry(1.1, 6, 5);
+  const gLightMesh = makeInstancedSpheres(greenLights, lightSphereGeom, new THREE.MeshBasicMaterial({ color: '#39ff7a' }));
+  const rLightMesh = makeInstancedSpheres(redLights, lightSphereGeom, new THREE.MeshBasicMaterial({ color: '#ff3b3b' }));
+  const eLightMesh = makeInstancedSpheres(edgeLights, lightSphereGeom, new THREE.MeshBasicMaterial({ color: '#ffe599' }));
+  if (gLightMesh) group.add(gLightMesh);
+  if (rLightMesh) group.add(rLightMesh);
+  if (eLightMesh) group.add(eLightMesh);
+
+  const poleGeom = new THREE.CylinderGeometry(0.16, 0.24, 9.5, 6);
+  const poleMesh = makeInstancedSpheres(
+    poleCoords,
+    poleGeom,
+    new THREE.MeshLambertMaterial({ color: '#e2e8f0', flatShading: true }),
+  );
+  if (poleMesh) group.add(poleMesh);
+
   function updatePapi(aircraftPos: THREE.Vector3): void {
     for (let i = 0; i < papiUnits.length; i++) {
       const p = papiUnits[i];
       const rx = aircraftPos.x - p.x;
       const rz = aircraftPos.z - p.z;
+      const distSq = rx * rx + rz * rz;
+
+      // Distance-cull PAPI outside 14 km (zero GPU/CPU work for distant Czech airports)
+      if (distSq > 14000 * 14000) {
+        if (p.wasVisible) {
+          p.group.visible = false;
+          p.wasVisible = false;
+        }
+        continue;
+      }
+
+      if (!p.wasVisible) {
+        p.group.visible = true;
+        p.wasVisible = true;
+      }
+
       const distAhead = -(rx * p.dirX + rz * p.dirZ);
-      const horizDist = Math.hypot(rx, rz);
+      const horizDist = Math.sqrt(distSq);
 
       if (distAhead < 20 || horizDist > 12000) {
         for (let k = 0; k < 4; k++) {
@@ -494,16 +541,28 @@ export function buildAirportsWorld(
     }
   }
 
-  function updateWindsocks(windFromDeg: number, windSpeedKt: number, timeSec: number): void {
-    // Windsock points DOWNWIND (180° opposite of windFromDeg)
+  function updateWindsocks(
+    aircraftPos: THREE.Vector3,
+    windFromDeg: number,
+    windSpeedKt: number,
+    timeSec: number,
+  ): void {
     const downwindRad = ((windFromDeg + 180) % 360) * DEG_TO_RAD;
-    // Standard FAA/ICAO windsock extends fully horizontal at ~15 kt, droops ~70° at 0 kt
     const fill = Math.min(1, Math.max(0, windSpeedKt / 15));
-    const baseDroop = -(1 - fill) * 1.22; // negative X rotation pitches -Z downward
+    const baseDroop = -(1 - fill) * 1.22;
+    const flutterAmp = Math.min(0.16, (windSpeedKt / 35) * 0.14);
+    const maxDistSq = 9500 * 9500;
 
     for (let i = 0; i < windsocks.length; i++) {
       const ws = windsocks[i];
-      const flutterAmp = Math.min(0.16, (windSpeedKt / 35) * 0.14);
+      const dx = aircraftPos.x - ws.x;
+      const dz = aircraftPos.z - ws.z;
+      if (dx * dx + dz * dz > maxDistSq) {
+        if (ws.yawPivot.visible) ws.yawPivot.visible = false;
+        continue;
+      }
+      if (!ws.yawPivot.visible) ws.yawPivot.visible = true;
+
       const yawFlutter = Math.sin(timeSec * 4.5 + ws.phase) * flutterAmp;
       const droopFlutter = Math.sin(timeSec * 6.2 + ws.phase * 1.7) * flutterAmp * 0.65;
       ws.yawPivot.rotation.y = -downwindRad + yawFlutter;

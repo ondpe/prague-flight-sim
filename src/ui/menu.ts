@@ -1,6 +1,7 @@
 import type { AircraftSpec } from '../aircraft/types';
-import type { IlsStation } from '../world/types';
+import type { BuildingMode, IlsStation } from '../world/types';
 import type { ParsedMetar } from '../world/metar';
+import type { PerformanceStats } from '../world/terrainMesh';
 import { WEATHER_PRESETS, type WeatherState } from '../world/weather';
 
 export interface StartPreset {
@@ -27,6 +28,7 @@ export interface TopBarCallbacks {
   onReset: () => void;
   onWeatherChange: (patch: Partial<WeatherState>) => void;
   onLoadLiveMetar: () => Promise<ParsedMetar>;
+  onBuildingModeChange: (mode: BuildingMode) => void;
 }
 
 const ICO_PLANE = `<svg class="ui-ico" viewBox="0 0 24 24"><path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"/></svg>`;
@@ -61,7 +63,7 @@ export function buildTopBar(
   setIlsValue: (id: string | null) => void;
   setPauseBanner: (paused: boolean) => void;
   setNavMapActive: (open: boolean) => void;
-  updateWeatherLabel: (state: WeatherState) => void;
+  updateWeatherLabel: (state: WeatherState, perf?: PerformanceStats) => void;
 } {
   container.innerHTML = `
     <div class="bar-group">
@@ -81,7 +83,7 @@ export function buildTopBar(
     </div>
     <div class="bar-group">
       <button id="btn-nav" class="bar-btn icon-btn" title="Navigační mapa [N]">${ICO_MAP}</button>
-      <button id="btn-weather" class="bar-btn wx-btn" title="Počasí, vítr a čas dne">${ICO_WX}<span id="btn-weather-txt">${initialWeather.level} · ${formatTime(initialWeather.timeHours)}</span></button>
+      <button id="btn-weather" class="bar-btn wx-btn" title="Počasí, dohled, výkon a čas dne">${ICO_WX}<span id="btn-weather-txt">${initialWeather.level} · ${formatTime(initialWeather.timeHours)}</span></button>
       <button id="btn-hud" class="bar-btn icon-btn active" title="HUD displej">${ICO_HUD}</button>
       <button id="btn-autoyaw" class="bar-btn icon-btn active" title="Auto-koordinace směrovky">${ICO_YAW}</button>
       <button id="btn-audio" class="bar-btn icon-btn" title="Zvuk motoru">${ICO_VOL_OFF}</button>
@@ -136,7 +138,7 @@ export function buildTopBar(
   weatherModal.innerHTML = `
     <div class="help-card weather-card">
       <div class="help-header">
-        <strong>Počasí a čas</strong>
+        <strong>Počasí, čas & výkon</strong>
         <button id="btn-weather-close" class="bar-btn icon-btn" title="Zavřít [Esc]">${ICO_CLOSE}</button>
       </div>
 
@@ -161,6 +163,29 @@ export function buildTopBar(
           <button class="bar-btn" data-wx="6">6 Přeháňky</button>
           <button class="bar-btn" data-wx="9">9 Bouře</button>
         </div>
+      </div>
+
+      <div class="wx-section">
+        <div class="wx-row">
+          <label for="wx-vis"><b>Max. viditelnost (CAVOK)</b></label>
+          <span id="wx-vis-label" class="wx-val">${initialWeather.maxVisibilityKm} km</span>
+        </div>
+        <input id="wx-vis" type="range" min="15" max="140" step="5" value="${initialWeather.maxVisibilityKm}" />
+        <div class="wx-chips">
+          <button class="bar-btn" data-vis="25" title="Vyšší FPS, kratší dohled">25 km</button>
+          <button class="bar-btn" data-vis="55" title="Vyvážený dohled">55 km</button>
+          <button class="bar-btn" data-vis="90" title="Široký VFR výhled">90 km</button>
+          <button class="bar-btn" data-vis="140" title="Křišťálová viditelnost na hory">140 km</button>
+        </div>
+        <div class="wx-row" style="margin-top:4px;">
+          <span title="Adaptivně řídí 3D budovy podle aktuálního FPS"><b>3D budovy</b></span>
+          <div class="wx-chips">
+            <button class="bar-btn active" data-bldg="auto" title="Automaticky dle FPS">Auto</button>
+            <button class="bar-btn" data-bldg="off" title="Vypnout 3D budovy (max FPS)">Vyp</button>
+            <button class="bar-btn" data-bldg="high" title="Vždy 100 % budov v okolí">Vše</button>
+          </div>
+        </div>
+        <div id="wx-perf-status" class="wx-sub"></div>
       </div>
 
       <div class="wx-section">
@@ -258,6 +283,9 @@ export function buildTopBar(
   const wxWindDirLabel = weatherModal.querySelector('#wx-wind-dir-label') as HTMLElement;
   const wxTimeInput = weatherModal.querySelector('#wx-time') as HTMLInputElement;
   const wxTimeLabel = weatherModal.querySelector('#wx-time-label') as HTMLElement;
+  const wxVisInput = weatherModal.querySelector('#wx-vis') as HTMLInputElement;
+  const wxVisLabel = weatherModal.querySelector('#wx-vis-label') as HTMLElement;
+  const wxPerfStatus = weatherModal.querySelector('#wx-perf-status') as HTMLElement;
 
   const refreshWxSummary = (level: number, metar: ParsedMetar | null = null) => {
     if (metar) {
@@ -275,7 +303,8 @@ export function buildTopBar(
     }
     const p = WEATHER_PRESETS[level] ?? WEATHER_PRESETS[0];
     wxLevelLabel.textContent = p.name;
-    const visKm = (p.visibilityM / 1000).toFixed(p.visibilityM < 5000 ? 1 : 0);
+    const visM = level === 0 ? Number(wxVisInput.value) * 1000 : Math.min(p.visibilityM, Number(wxVisInput.value) * 1000);
+    const visKm = (visM / 1000).toFixed(visM < 5000 ? 1 : 0);
     const gustTxt = p.gustKt > 0 ? ` G${p.baseWindKt + p.gustKt}` : '';
     wxSummary.textContent = `${p.baseWindKt}${gustTxt} kt · ${visKm} km · mraky ${Math.round(p.cloudBaseM * 3.28084)} ft`;
     wxLiveStatus.textContent = 'Ruční';
@@ -295,6 +324,7 @@ export function buildTopBar(
   });
 
   const tscaleBtns = weatherModal.querySelectorAll<HTMLButtonElement>('[data-tscale]');
+  const bldgBtns = weatherModal.querySelectorAll<HTMLButtonElement>('[data-bldg]');
 
   btnLiveMetar.addEventListener('click', async () => {
     btnLiveMetar.disabled = true;
@@ -325,6 +355,25 @@ export function buildTopBar(
       wxLevelInput.value = String(lvl);
       refreshWxSummary(lvl, null);
       callbacks.onWeatherChange({ level: lvl });
+    });
+  });
+
+  const applyVisKm = (km: number) => {
+    wxVisInput.value = String(km);
+    wxVisLabel.textContent = `${km} km`;
+    callbacks.onWeatherChange({ maxVisibilityKm: km });
+    refreshWxSummary(Number(wxLevelInput.value), null);
+  };
+  wxVisInput.addEventListener('input', () => applyVisKm(Number(wxVisInput.value)));
+  weatherModal.querySelectorAll<HTMLButtonElement>('[data-vis]').forEach((b) => {
+    b.addEventListener('click', () => applyVisKm(Number(b.dataset.vis)));
+  });
+
+  bldgBtns.forEach((b) => {
+    b.addEventListener('click', () => {
+      const mode = b.dataset.bldg as BuildingMode;
+      bldgBtns.forEach((x) => x.classList.toggle('active', x === b));
+      callbacks.onBuildingModeChange(mode);
     });
   });
 
@@ -425,16 +474,21 @@ export function buildTopBar(
     setNavMapActive(open: boolean) {
       btnNav.classList.toggle('active', open);
     },
-    updateWeatherLabel(state: WeatherState) {
+    updateWeatherLabel(state: WeatherState, perf?: PerformanceStats) {
       const prefix = state.liveMetar ? 'LIVE' : String(state.level);
       btnWeatherTxt.textContent = `${prefix} · ${formatTime(state.timeHours)}`;
       btnWeather.classList.toggle('active', Boolean(state.liveMetar));
       btnWeather.title = state.liveMetar
         ? `Počasí LIVE (${state.liveMetar.icao}) · ${formatTime(state.timeHours)}`
-        : `Počasí ${state.level}/9 · ${formatTime(state.timeHours)}`;
-      if (!weatherModal.classList.contains('hidden') && document.activeElement !== wxTimeInput) {
-        wxTimeInput.value = state.timeHours.toFixed(1);
-        wxTimeLabel.textContent = formatTime(state.timeHours);
+        : `Počasí ${state.level}/9 · dohled ${state.maxVisibilityKm} km · ${formatTime(state.timeHours)}`;
+      if (!weatherModal.classList.contains('hidden')) {
+        if (document.activeElement !== wxTimeInput) {
+          wxTimeInput.value = state.timeHours.toFixed(1);
+          wxTimeLabel.textContent = formatTime(state.timeHours);
+        }
+        if (perf) {
+          wxPerfStatus.textContent = `${perf.fps} FPS · ${perf.activeBuildings.toLocaleString('cs-CZ')} / ${perf.totalBuildings.toLocaleString('cs-CZ')} budov (dosah ${perf.buildingRadiusKm} km)`;
+        }
       }
     },
   };

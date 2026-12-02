@@ -17,9 +17,9 @@ export interface WeatherPreset {
 }
 
 export const WEATHER_PRESETS: WeatherPreset[] = [
-  { level: 0, name: '0 — CAVOK', baseWindKt: 2, gustKt: 0, turbulence: 0.0, visibilityM: 42000, cloudDensity: 0.0, cloudBaseM: 2200, cloudDarkness: 0.0, rainIntensity: 0, lightningRate: 0 },
-  { level: 1, name: '1 — Jasno, vánek', baseWindKt: 5, gustKt: 1, turbulence: 0.04, visibilityM: 34000, cloudDensity: 0.14, cloudBaseM: 2000, cloudDarkness: 0.05, rainIntensity: 0, lightningRate: 0 },
-  { level: 2, name: '2 — Polojasno', baseWindKt: 8, gustKt: 3, turbulence: 0.10, visibilityM: 26000, cloudDensity: 0.30, cloudBaseM: 1750, cloudDarkness: 0.12, rainIntensity: 0, lightningRate: 0 },
+  { level: 0, name: '0 — CAVOK', baseWindKt: 2, gustKt: 0, turbulence: 0.0, visibilityM: 55000, cloudDensity: 0.0, cloudBaseM: 2200, cloudDarkness: 0.0, rainIntensity: 0, lightningRate: 0 },
+  { level: 1, name: '1 — Jasno, vánek', baseWindKt: 5, gustKt: 1, turbulence: 0.04, visibilityM: 38000, cloudDensity: 0.14, cloudBaseM: 2000, cloudDarkness: 0.05, rainIntensity: 0, lightningRate: 0 },
+  { level: 2, name: '2 — Polojasno', baseWindKt: 8, gustKt: 3, turbulence: 0.10, visibilityM: 28000, cloudDensity: 0.30, cloudBaseM: 1750, cloudDarkness: 0.12, rainIntensity: 0, lightningRate: 0 },
   { level: 3, name: '3 — Oblačno', baseWindKt: 12, gustKt: 4, turbulence: 0.18, visibilityM: 19000, cloudDensity: 0.50, cloudBaseM: 1450, cloudDarkness: 0.24, rainIntensity: 0, lightningRate: 0 },
   { level: 4, name: '4 — Větrno', baseWindKt: 16, gustKt: 6, turbulence: 0.28, visibilityM: 14000, cloudDensity: 0.65, cloudBaseM: 1200, cloudDarkness: 0.36, rainIntensity: 0, lightningRate: 0 },
   { level: 5, name: '5 — Zataženo, silný vítr', baseWindKt: 20, gustKt: 8, turbulence: 0.40, visibilityM: 9500, cloudDensity: 0.80, cloudBaseM: 980, cloudDarkness: 0.52, rainIntensity: 0.1, lightningRate: 0 },
@@ -37,6 +37,8 @@ export interface WeatherState {
   timeHours: number;
   /** Time progression speed: 0 = paused, 1 = realtime, 60 = 1 min/sec */
   timeScale: number;
+  /** User-configurable maximum visibility ceiling in km (especially for CAVOK / clear skies, 15..140 km) */
+  maxVisibilityKm: number;
   /** Barometric QNH pressure (hPa) */
   qnhHpa: number;
   /** Active live METAR report if synced */
@@ -44,13 +46,10 @@ export interface WeatherState {
 }
 
 export interface WindSample {
-  /** World ENU wind vector (m/s): direction the air mass is MOVING */
   x: number;
   y: number;
   z: number;
-  /** Instantaneous horizontal speed (kt) */
   speedKt: number;
-  /** Meteorological FROM direction (deg) */
   fromDeg: number;
 }
 
@@ -62,8 +61,24 @@ interface CloudSeed {
   sy: number;
   sz: number;
   yaw: number;
-  rank: number; // 0..1 threshold for cloudDensity visibility
+  rank: number;
 }
+
+// Pre-allocated static sky palette constants (zero per-frame GC allocations)
+const C_DAY_ZENITH = new THREE.Color('#2a6eb5');
+const C_DAY_HORIZON = new THREE.Color('#cde3f5');
+const C_DUSK_ZENITH = new THREE.Color('#2b3563');
+const C_DUSK_HORIZON = new THREE.Color('#e68f5c');
+const C_NIGHT_ZENITH = new THREE.Color('#070d1a');
+const C_NIGHT_HORIZON = new THREE.Color('#131f33');
+const C_STORM_SKY = new THREE.Color('#323c47');
+const C_STORM_NIGHT = new THREE.Color('#0b1018');
+const C_LIGHTNING_H = new THREE.Color('#dceaff');
+const C_LIGHTNING_Z = new THREE.Color('#9ec4f5');
+const C_SUN_DAY = new THREE.Color('#fff6e3');
+const C_SUN_TWILIGHT = new THREE.Color('#ff9d57');
+const C_GROUND_NIGHT = new THREE.Color('#141c24');
+const C_GROUND_DAY = new THREE.Color('#5a6b48');
 
 export class WeatherSystem {
   readonly state: WeatherState = {
@@ -71,6 +86,7 @@ export class WeatherSystem {
     windFromDeg: 250,
     timeHours: 14.5,
     timeScale: 1,
+    maxVisibilityKm: 55,
     qnhHpa: 1013,
     liveMetar: null,
   };
@@ -79,8 +95,15 @@ export class WeatherSystem {
   private simTime = 0;
   private lightningFlash = 0;
   private nextLightningIn = 3;
+  private readonly declRad: number;
 
-  // Three.js atmosphere references
+  // Caching flags so sky vertex colors & clouds don't re-upload 60x/sec unnecessarily
+  private skyDirty = true;
+  private lastSkyHour = -999;
+  private lastSkyDark = -1;
+  private lastSkyFlash = -1;
+  private cloudUpdateAccum = 1;
+
   private readonly scene: THREE.Scene;
   private readonly fog: THREE.FogExp2;
   private readonly sunLight: THREE.DirectionalLight;
@@ -88,13 +111,11 @@ export class WeatherSystem {
   private readonly skyGeo: THREE.SphereGeometry;
   private readonly skyRadius: number;
 
-  // Low-poly clouds (single InstancedMesh draw call)
   private readonly cloudMesh: THREE.InstancedMesh;
   private readonly cloudMat: THREE.MeshLambertMaterial;
   private readonly cloudSeeds: CloudSeed[] = [];
   private readonly cloudDummy = new THREE.Object3D();
 
-  // 3D rain streaks around camera (LineSegments)
   private readonly rainLines: THREE.LineSegments;
   private readonly rainMat: THREE.LineBasicMaterial;
   private readonly rainPos: Float32Array;
@@ -121,8 +142,14 @@ export class WeatherSystem {
     this.skyGeo = skyGeo;
     this.skyRadius = skyRadius;
 
-    // 1. Build 280 low-poly cloud puffs spread across 90 km radius around camera
-    const cloudCount = 280;
+    // Compute solar declination once at startup (avoids allocating Date every frame)
+    const now = new Date();
+    const startOfYear = new Date(now.getFullYear(), 0, 0);
+    const dayOfYear = Math.floor((now.getTime() - startOfYear.getTime()) / 86400000);
+    this.declRad = 23.44 * DEG_TO_RAD * Math.sin(((2 * Math.PI) / 365) * (dayOfYear - 81));
+
+    // 1. Low-poly cloud puffs (single InstancedMesh draw call)
+    const cloudCount = 240;
     const puffGeo = new THREE.IcosahedronGeometry(1, 1);
     this.cloudMat = new THREE.MeshLambertMaterial({
       color: '#ffffff',
@@ -154,8 +181,8 @@ export class WeatherSystem {
     }
     this.scene.add(this.cloudMesh);
 
-    // 2. Build 3D rain streaks around the cockpit camera
-    const dropCount = 420;
+    // 2. 3D rain streaks around cockpit camera
+    const dropCount = 380;
     this.rainPos = new Float32Array(dropCount * 6);
     for (let i = 0; i < dropCount; i++) {
       this.rainDrops.push({
@@ -177,7 +204,7 @@ export class WeatherSystem {
     this.rainLines.frustumCulled = false;
     this.scene.add(this.rainLines);
 
-    this.applyAtmosphereVisuals(new THREE.Vector3(0, 400, 0), new THREE.Vector3());
+    this.applyAtmosphereVisuals(new THREE.Vector3(0, 400, 0), new THREE.Vector3(), 0.016);
   }
 
   get preset(): WeatherPreset {
@@ -185,11 +212,37 @@ export class WeatherSystem {
     return WEATHER_PRESETS[Math.max(0, Math.min(9, Math.round(this.state.level)))];
   }
 
+  /** Effective meteorological visibility in meters, honoring user's CAVOK / max visibility cap */
+  getEffectiveVisibilityM(): number {
+    const p = this.preset;
+    const capM = this.state.maxVisibilityKm * 1000;
+    if (!this.metarOverride && this.state.level === 0) {
+      return capM;
+    }
+    if (this.metarOverride && (this.state.liveMetar?.raw.includes('CAVOK') || (this.state.liveMetar?.visibilityM ?? 0) >= 9999)) {
+      return capM;
+    }
+    return Math.min(p.visibilityM, capM);
+  }
+
+  /** Recommended camera.far (m) matched to visibility so GPU frustum culling skips invisible chunks */
+  getRecommendedFarM(): number {
+    const effVis = this.getEffectiveVisibilityM();
+    return Math.min(220000, Math.max(24000, effVis * 2.15));
+  }
+
   setLevel(level: number): void {
     this.metarOverride = null;
     this.state.liveMetar = null;
     this.state.qnhHpa = 1013;
     this.state.level = Math.max(0, Math.min(9, Math.round(level)));
+    this.skyDirty = true;
+    this.cloudUpdateAccum = 1;
+  }
+
+  setMaxVisibilityKm(km: number): void {
+    this.state.maxVisibilityKm = Math.max(15, Math.min(140, Math.round(km)));
+    this.skyDirty = true;
   }
 
   applyLiveMetar(metar: ParsedMetar, pragueTimeHours: number): void {
@@ -200,23 +253,24 @@ export class WeatherSystem {
     this.state.qnhHpa = metar.qnhHpa;
     this.state.timeHours = ((pragueTimeHours % 24) + 24) % 24;
     this.state.timeScale = 1;
+    this.skyDirty = true;
+    this.cloudUpdateAccum = 1;
   }
 
   setWindFromDeg(deg: number): void {
     this.state.windFromDeg = ((deg % 360) + 360) % 360;
+    this.cloudUpdateAccum = 1;
   }
 
   setTimeHours(hours: number): void {
     this.state.timeHours = ((hours % 24) + 24) % 24;
+    this.skyDirty = true;
   }
 
-  /** Instantaneous wind vector in world ENU (m/s) at aircraft position (including shear, gusts & turbulence) */
   sampleWind(x: number, y: number, z: number, aglM: number): WindSample {
     const p = this.preset;
-    // Boundary layer wind shear: slightly calmer near ground, full strength above 80 m AGL
     const shear = 0.68 + 0.32 * Math.min(1, Math.max(0, aglM) / 80);
 
-    // Smooth rolling gusts (multi-frequency wave so aircraft doesn't jitter artificially)
     const gustWave =
       0.5 +
       0.32 * Math.sin(this.simTime * 0.42 + x * 0.0003) +
@@ -224,17 +278,14 @@ export class WeatherSystem {
     const speedKt = (p.baseWindKt + p.gustKt * gustWave) * shear;
     const speedMps = speedKt * KT_TO_MPS;
 
-    // Slight wind direction meander during storms
     const dirJitter = p.turbulence * 12 * Math.sin(this.simTime * 0.27);
     const fromDeg = ((this.state.windFromDeg + dirJitter) % 360 + 360) % 360;
     const fromRad = fromDeg * DEG_TO_RAD;
 
-    // Wind FROM north (0°) moves SOUTH (+Z); FROM east (90°) moves WEST (-X)
     let wx = -Math.sin(fromRad) * speedMps;
     let wz = Math.cos(fromRad) * speedMps;
     let wy = 0;
 
-    // 3D convective turbulence (stronger when airborne & in higher weather levels)
     if (p.turbulence > 0.01) {
       const turbScale = p.turbulence * (0.3 + 0.7 * Math.min(1, aglM / 35));
       const t = this.simTime;
@@ -246,7 +297,6 @@ export class WeatherSystem {
     return { x: wx, y: wy, z: wz, speedKt, fromDeg };
   }
 
-  /** Advance time of day, lightning, clouds, and 3D rain around camera */
   update(dt: number, cameraPos: THREE.Vector3, aircraftVel: THREE.Vector3): void {
     this.simTime += dt;
     if (this.state.timeScale > 0) {
@@ -254,7 +304,6 @@ export class WeatherSystem {
     }
 
     const p = this.preset;
-    // Lightning decay & stochastic storm triggers
     this.lightningFlash = Math.max(0, this.lightningFlash - dt * 5.2);
     if (p.lightningRate > 0) {
       this.nextLightningIn -= dt;
@@ -270,129 +319,129 @@ export class WeatherSystem {
     this.applyAtmosphereVisuals(cameraPos, aircraftVel, dt);
   }
 
-  private applyAtmosphereVisuals(cameraPos: THREE.Vector3, aircraftVel: THREE.Vector3, dt = 0.016): void {
+  private applyAtmosphereVisuals(cameraPos: THREE.Vector3, aircraftVel: THREE.Vector3, dt: number): void {
     const p = this.preset;
     const h = this.state.timeHours;
-
-    // True seasonal solar elevation for Prague (50.1°N) based on current day of year
-    const now = new Date();
-    const startOfYear = new Date(now.getFullYear(), 0, 0);
-    const dayOfYear = Math.floor((now.getTime() - startOfYear.getTime()) / 86400000);
-    const latRad = 50.1 * DEG_TO_RAD;
-    const declRad = 23.44 * DEG_TO_RAD * Math.sin(((2 * Math.PI) / 365) * (dayOfYear - 81));
-    const hourAngle = ((h - 12.2) / 12) * Math.PI;
-    const sinElev = Math.sin(latRad) * Math.sin(declRad) + Math.cos(latRad) * Math.cos(declRad) * Math.cos(hourAngle);
-    const sunElev = Math.asin(Math.max(-1, Math.min(1, sinElev)));
-    const sunAz = ((h - 6) / 12) * Math.PI;
-
-    const sunDirX = Math.cos(sunElev) * Math.cos(sunAz);
-    const sunDirY = Math.sin(sunElev);
-    const sunDirZ = Math.cos(sunElev) * Math.sin(sunAz);
-
-    // Day / Golden-hour / Night factors
-    const dayFactor = Math.max(0, Math.min(1, (sunElev + 0.06) / 0.36));
-    const twilightFactor = Math.max(0, 1 - Math.abs(sunElev - 0.04) / 0.22);
     const stormDark = p.cloudDarkness;
 
-    // Base sky & horizon palette blended by time of day & storm darkness
-    const dayZenith = new THREE.Color('#2a6eb5');
-    const dayHorizon = new THREE.Color('#cde3f5');
-    const duskZenith = new THREE.Color('#2b3563');
-    const duskHorizon = new THREE.Color('#e68f5c');
-    const nightZenith = new THREE.Color('#070d1a');
-    const nightHorizon = new THREE.Color('#131f33');
-    const stormSky = new THREE.Color('#323c47');
-    const stormNight = new THREE.Color('#0b1018');
+    // Only recompute sky vertex colors & lighting when sun angle, weather, or lightning actually changed
+    const needSkyUpdate =
+      this.skyDirty ||
+      Math.abs(h - this.lastSkyHour) > 0.004 ||
+      Math.abs(stormDark - this.lastSkyDark) > 0.001 ||
+      Math.abs(this.lightningFlash - this.lastSkyFlash) > 0.005;
 
-    this.cZenith.copy(nightZenith).lerp(dayZenith, dayFactor);
-    this.cHorizon.copy(nightHorizon).lerp(dayHorizon, dayFactor);
-    if (twilightFactor > 0) {
-      this.cZenith.lerp(duskZenith, twilightFactor * 0.55);
-      this.cHorizon.lerp(duskHorizon, twilightFactor * 0.72);
-    }
+    let dayFactor = 1;
+    let twilightFactor = 0;
 
-    // Overcast / storm darkening desaturates sky & horizon
-    this.cTmp.copy(stormNight).lerp(stormSky, 0.25 + 0.75 * dayFactor);
-    this.cZenith.lerp(this.cTmp, stormDark * 0.88);
-    this.cHorizon.lerp(this.cTmp, stormDark * 0.85);
+    if (needSkyUpdate) {
+      this.skyDirty = false;
+      this.lastSkyHour = h;
+      this.lastSkyDark = stormDark;
+      this.lastSkyFlash = this.lightningFlash;
 
-    // Lightning flash briefly illuminates sky & scene!
-    if (this.lightningFlash > 0.01) {
-      this.cHorizon.lerp(new THREE.Color('#dceaff'), Math.min(0.85, this.lightningFlash * 0.7));
-      this.cZenith.lerp(new THREE.Color('#9ec4f5'), Math.min(0.8, this.lightningFlash * 0.55));
-    }
+      const latRad = 49.82 * DEG_TO_RAD;
+      const hourAngle = ((h - 12.2) / 12) * Math.PI;
+      const sinElev =
+        Math.sin(latRad) * Math.sin(this.declRad) +
+        Math.cos(latRad) * Math.cos(this.declRad) * Math.cos(hourAngle);
+      const sunElev = Math.asin(Math.max(-1, Math.min(1, sinElev)));
+      const sunAz = ((h - 6) / 12) * Math.PI;
 
-    // Update sky dome vertex colors
-    const pos = this.skyGeo.attributes.position;
-    const colAttr = this.skyGeo.attributes.color as THREE.BufferAttribute;
-    const arr = colAttr.array as Float32Array;
-    for (let i = 0; i < pos.count; i++) {
-      const t = Math.max(0, Math.min(1, pos.getY(i) / this.skyRadius));
-      this.cTmp.copy(this.cHorizon).lerp(this.cZenith, Math.pow(t, 0.55));
-      arr[i * 3] = this.cTmp.r;
-      arr[i * 3 + 1] = this.cTmp.g;
-      arr[i * 3 + 2] = this.cTmp.b;
-    }
-    colAttr.needsUpdate = true;
+      const sunDirX = Math.cos(sunElev) * Math.cos(sunAz);
+      const sunDirY = Math.sin(sunElev);
+      const sunDirZ = Math.cos(sunElev) * Math.sin(sunAz);
 
-    this.scene.background = this.cHorizon;
-    // Exponential fog density matched to meteorological visibility (density ~ 2.6 / visibilityM)
-    this.fog.color.copy(this.cHorizon);
-    this.fog.density = Math.max(0.000018, 2.5 / p.visibilityM);
+      dayFactor = Math.max(0, Math.min(1, (sunElev + 0.06) / 0.36));
+      twilightFactor = Math.max(0, 1 - Math.abs(sunElev - 0.04) / 0.22);
 
-    // Directional Sun / Moon light
-    if (sunDirY > -0.05) {
-      this.sunLight.position.set(sunDirX * 40000, Math.max(2500, sunDirY * 40000), sunDirZ * 40000);
-      this.cSun.set('#fff6e3').lerp(new THREE.Color('#ff9d57'), twilightFactor * 0.75);
-      this.sunLight.color.copy(this.cSun);
-      this.sunLight.intensity = (0.25 + 1.15 * dayFactor) * (1 - stormDark * 0.65) + this.lightningFlash * 2.2;
-    } else {
-      // Soft moonlight at night
-      this.sunLight.position.set(-15000, 26000, -18000);
-      this.sunLight.color.set('#7fa2d6');
-      this.sunLight.intensity = 0.22 * (1 - stormDark * 0.5) + this.lightningFlash * 2.6;
-    }
+      this.cZenith.copy(C_NIGHT_ZENITH).lerp(C_DAY_ZENITH, dayFactor);
+      this.cHorizon.copy(C_NIGHT_HORIZON).lerp(C_DAY_HORIZON, dayFactor);
+      if (twilightFactor > 0) {
+        this.cZenith.lerp(C_DUSK_ZENITH, twilightFactor * 0.55);
+        this.cHorizon.lerp(C_DUSK_HORIZON, twilightFactor * 0.72);
+      }
 
-    // Hemisphere ambient lighting
-    this.hemiLight.color.copy(this.cZenith).lerp(this.cHorizon, 0.5);
-    this.cGroundHemi.set('#141c24').lerp(new THREE.Color('#5a6b48'), dayFactor * (1 - stormDark * 0.5));
-    this.hemiLight.groundColor.copy(this.cGroundHemi);
-    this.hemiLight.intensity = 0.22 + 0.65 * dayFactor * (1 - stormDark * 0.35) + this.lightningFlash * 1.1;
+      this.cTmp.copy(C_STORM_NIGHT).lerp(C_STORM_SKY, 0.25 + 0.75 * dayFactor);
+      this.cZenith.lerp(this.cTmp, stormDark * 0.88);
+      this.cHorizon.lerp(this.cTmp, stormDark * 0.85);
 
-    // Clouds (drift slowly with wind, wrap around camera)
-    const showClouds = p.cloudDensity > 0.01;
-    this.cloudMesh.visible = showClouds;
-    if (showClouds) {
+      if (this.lightningFlash > 0.01) {
+        this.cHorizon.lerp(C_LIGHTNING_H, Math.min(0.85, this.lightningFlash * 0.7));
+        this.cZenith.lerp(C_LIGHTNING_Z, Math.min(0.8, this.lightningFlash * 0.55));
+      }
+
+      const pos = this.skyGeo.attributes.position;
+      const colAttr = this.skyGeo.attributes.color as THREE.BufferAttribute;
+      const arr = colAttr.array as Float32Array;
+      for (let i = 0; i < pos.count; i++) {
+        const t = Math.max(0, Math.min(1, pos.getY(i) / this.skyRadius));
+        this.cTmp.copy(this.cHorizon).lerp(this.cZenith, Math.pow(t, 0.55));
+        arr[i * 3] = this.cTmp.r;
+        arr[i * 3 + 1] = this.cTmp.g;
+        arr[i * 3 + 2] = this.cTmp.b;
+      }
+      colAttr.needsUpdate = true;
+
+      this.scene.background = this.cHorizon;
+      this.fog.color.copy(this.cHorizon);
+      const effVisM = this.getEffectiveVisibilityM();
+      this.fog.density = Math.max(0.000009, 2.35 / effVisM);
+
+      if (sunDirY > -0.05) {
+        this.sunLight.position.set(sunDirX * 40000, Math.max(2500, sunDirY * 40000), sunDirZ * 40000);
+        this.cSun.copy(C_SUN_DAY).lerp(C_SUN_TWILIGHT, twilightFactor * 0.75);
+        this.sunLight.color.copy(this.cSun);
+        this.sunLight.intensity = (0.25 + 1.15 * dayFactor) * (1 - stormDark * 0.65) + this.lightningFlash * 2.2;
+      } else {
+        this.sunLight.position.set(-15000, 26000, -18000);
+        this.sunLight.color.set('#7fa2d6');
+        this.sunLight.intensity = 0.22 * (1 - stormDark * 0.5) + this.lightningFlash * 2.6;
+      }
+
+      this.hemiLight.color.copy(this.cZenith).lerp(this.cHorizon, 0.5);
+      this.cGroundHemi.copy(C_GROUND_NIGHT).lerp(C_GROUND_DAY, dayFactor * (1 - stormDark * 0.5));
+      this.hemiLight.groundColor.copy(this.cGroundHemi);
+      this.hemiLight.intensity = 0.22 + 0.65 * dayFactor * (1 - stormDark * 0.35) + this.lightningFlash * 1.1;
+
       const cloudBright = 0.96 - stormDark * 0.55;
       const nightDim = 0.22 + 0.78 * dayFactor;
       const cVal = Math.min(1, cloudBright * nightDim + this.lightningFlash * 0.5);
       this.cloudMat.color.setRGB(cVal, cVal * (1 - twilightFactor * 0.12), cVal * (1 - twilightFactor * 0.22));
+    }
 
-      const fromRad = this.state.windFromDeg * DEG_TO_RAD;
-      const driftX = -Math.sin(fromRad) * p.baseWindKt * KT_TO_MPS * this.simTime * 0.6;
-      const driftZ = Math.cos(fromRad) * p.baseWindKt * KT_TO_MPS * this.simTime * 0.6;
-      const span = 120000;
-      const halfSpan = span * 0.5;
+    // Clouds (throttled to ~10 Hz instead of 60 Hz matrix uploads)
+    const showClouds = p.cloudDensity > 0.01;
+    this.cloudMesh.visible = showClouds;
+    if (showClouds) {
+      this.cloudUpdateAccum += dt;
+      if (this.cloudUpdateAccum >= 0.1) {
+        this.cloudUpdateAccum = 0;
+        const fromRad = this.state.windFromDeg * DEG_TO_RAD;
+        const driftX = -Math.sin(fromRad) * p.baseWindKt * KT_TO_MPS * this.simTime * 0.6;
+        const driftZ = Math.cos(fromRad) * p.baseWindKt * KT_TO_MPS * this.simTime * 0.6;
+        const span = 120000;
+        const halfSpan = span * 0.5;
 
-      for (let i = 0; i < this.cloudSeeds.length; i++) {
-        const c = this.cloudSeeds[i];
-        if (c.rank > p.cloudDensity) {
-          this.cloudDummy.scale.set(0, 0, 0);
+        for (let i = 0; i < this.cloudSeeds.length; i++) {
+          const c = this.cloudSeeds[i];
+          if (c.rank > p.cloudDensity) {
+            this.cloudDummy.scale.set(0, 0, 0);
+            this.cloudDummy.updateMatrix();
+            this.cloudMesh.setMatrixAt(i, this.cloudDummy.matrix);
+            continue;
+          }
+          const wx = (((c.x + driftX - cameraPos.x + halfSpan) % span) + span) % span - halfSpan + cameraPos.x;
+          const wz = (((c.z + driftZ - cameraPos.z + halfSpan) % span) + span) % span - halfSpan + cameraPos.z;
+          const wy = p.cloudBaseM + c.yOffset;
+          this.cloudDummy.position.set(wx, wy, wz);
+          this.cloudDummy.rotation.set(0, c.yaw, 0);
+          this.cloudDummy.scale.set(c.sx, c.sy, c.sz);
           this.cloudDummy.updateMatrix();
           this.cloudMesh.setMatrixAt(i, this.cloudDummy.matrix);
-          continue;
         }
-        // Wrap cloud positions around camera so sky stays populated across entire 200 km world
-        let wx = ((c.x + driftX - cameraPos.x + halfSpan) % span + span) % span - halfSpan + cameraPos.x;
-        let wz = ((c.z + driftZ - cameraPos.z + halfSpan) % span + span) % span - halfSpan + cameraPos.z;
-        const wy = p.cloudBaseM + c.yOffset;
-        this.cloudDummy.position.set(wx, wy, wz);
-        this.cloudDummy.rotation.set(0, c.yaw, 0);
-        this.cloudDummy.scale.set(c.sx, c.sy, c.sz);
-        this.cloudDummy.updateMatrix();
-        this.cloudMesh.setMatrixAt(i, this.cloudDummy.matrix);
+        this.cloudMesh.instanceMatrix.needsUpdate = true;
       }
-      this.cloudMesh.instanceMatrix.needsUpdate = true;
     }
 
     // 3D Rain streaks around cockpit
@@ -418,7 +467,6 @@ export class WeatherSystem {
         d.y -= d.speed * dt;
         d.z += relVz * dt;
 
-        // Keep rain volume centered on camera
         if (d.x > 26) d.x -= 52;
         if (d.x < -26) d.x += 52;
         if (d.z > 26) d.z -= 52;

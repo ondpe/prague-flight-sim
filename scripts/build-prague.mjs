@@ -612,16 +612,43 @@ async function buildAirportGroundNetworks(template, airports, heights, stepX, st
   return { aprons, taxiways };
 }
 
-/** 3b. Regional Czech OSM landuse/roads (z=9) + crisp Prague roads (z=12) + 3D buildings in Prague/Brno/Ostrava */
+/**
+ * 3b. Czech VFR infrastructure & landcover:
+ *   - z=9 nationwide: water polygons, river/canal waterways, motorways/trunks/primary roads, railways, forests, urban areas
+ *   - z=12 across 9 major Czech urban areas (Praha, Brno, Ostrava, Plzeň, Č. Budějovice, Pardubice/HK, Olomouc, Liberec, Ústí n.L.):
+ *     high-precision urban water (rivers, ponds, lakes), waterways, motorways/trunks/primary/secondary roads & railways
+ *   - z=14 3D OSM buildings in Prague (14k), Brno (3.2k), Ostrava (2.8k) -> 20B/building binary
+ */
 async function buildOsmWorld(template, heights, stepX, stepZ) {
   const water = [];
+  const waterways = [];
   const forest = [];
   const urban = [];
-  const aeroway = [];
   const roads = [];
 
-  const [pragueX, pragueZ] = latLonToXZ(50.087, 14.42);
-  const INNER_PRAGUE_M = 25000;
+  // 9 major Czech urban cores for crisp z=12 water + road + railway detail
+  const urbanDetailZones = [
+    { name: 'Praha', lat: 50.087, lon: 14.42, rx: 22000, rz: 17000 },
+    { name: 'Brno', lat: 49.195, lon: 16.61, rx: 10500, rz: 9500 },
+    { name: 'Ostrava', lat: 49.82, lon: 18.25, rx: 10500, rz: 9500 },
+    { name: 'Plzeň', lat: 49.747, lon: 13.377, rx: 7500, rz: 6500 },
+    { name: 'Č. Budějovice', lat: 48.975, lon: 14.475, rx: 6500, rz: 6000 },
+    { name: 'Pardubice–HK', lat: 50.125, lon: 15.80, rx: 10000, rz: 14000 },
+    { name: 'Olomouc', lat: 49.594, lon: 17.251, rx: 6500, rz: 6000 },
+    { name: 'Liberec', lat: 50.767, lon: 15.056, rx: 6500, rz: 6000 },
+    { name: 'Ústí n. L.', lat: 50.66, lon: 14.04, rx: 6500, rz: 5500 },
+  ].map((z) => {
+    const [cx, cz] = latLonToXZ(z.lat, z.lon);
+    return { ...z, cx, cz };
+  });
+
+  const isInsideDetailZone = (x, z) => {
+    for (let i = 0; i < urbanDetailZones.length; i++) {
+      const u = urbanDetailZones[i];
+      if (Math.abs(x - u.cx) <= u.rx && Math.abs(z - u.cz) <= u.rz) return true;
+    }
+    return false;
+  };
 
   // A) Full Czech Republic at z=9
   const regBox = tileRangeForBox(-HALF_SIZE_X, HALF_SIZE_X, -HALF_SIZE_Z, HALF_SIZE_Z, REGION_MVT_ZOOM);
@@ -634,7 +661,7 @@ async function buildOsmWorld(template, heights, stepX, stepZ) {
   await mapConcurrent(regCoords, 12, async ([tx, ty]) => {
     const tile = await fetchVectorTile(template, REGION_MVT_ZOOM, tx, ty);
 
-    const extractPolygons = (layerName, filterFn, minAreaM2, dpTolM, target) => {
+    const extractPolygons = (layerName, filterFn, minAreaM2, dpTolM, target, skipDetailZones = false) => {
       const layer = tile.layers[layerName];
       if (!layer) return;
       for (let i = 0; i < layer.length; i++) {
@@ -645,16 +672,18 @@ async function buildOsmWorld(template, heights, stepX, stepZ) {
         for (const ring of geom) {
           const pts = [];
           let inBounds = false;
+          let allInDetail = skipDetailZones;
           for (const pt of ring) {
             const [lat, lon] = tilePixelToLatLon(tx, ty, pt.x, pt.y, feat.extent, REGION_MVT_ZOOM);
             const [x, z] = latLonToXZ(lat, lon);
             if (Math.abs(x) <= HALF_SIZE_X && Math.abs(z) <= HALF_SIZE_Z) inBounds = true;
+            if (allInDetail && !isInsideDetailZone(x, z)) allInDetail = false;
             pts.push([
               Math.max(-HALF_SIZE_X, Math.min(HALF_SIZE_X, Math.round(x))),
               Math.max(-HALF_SIZE_Z, Math.min(HALF_SIZE_Z, Math.round(z))),
             ]);
           }
-          if (!inBounds || pts.length < 4) continue;
+          if (!inBounds || allInDetail || pts.length < 4) continue;
           const simp = simplifyDP(pts, dpTolM);
           if (simp.length < 4) continue;
           if (polygonArea(simp) < minAreaM2) continue;
@@ -665,96 +694,216 @@ async function buildOsmWorld(template, heights, stepX, stepZ) {
       }
     };
 
-    extractPolygons('water', () => true, 65000, 40, water);
-    extractPolygons('landcover', (p) => p.class === 'wood', 650000, 95, forest);
+    // High-priority VFR water polygons outside z=12 cities
+    extractPolygons('water', () => true, 32000, 26, water, true);
+    // Simplified forests & urban polygons for fast download and low triangle count
+    extractPolygons('landcover', (p) => p.class === 'wood', 900000, 130, forest, false);
     extractPolygons(
       'landuse',
       (p) => p.class === 'residential' || p.class === 'industrial' || p.class === 'commercial',
-      380000,
-      80,
+      420000,
+      90,
       urban,
+      false,
     );
 
+    // Regional rivers & canals (waterway polylines) outside z=12 cities
+    const ww = tile.layers.waterway;
+    if (ww) {
+      for (let i = 0; i < ww.length; i++) {
+        const feat = ww.feature(i);
+        if (feat.type !== 2) continue;
+        const cls = feat.properties.class;
+        if (cls !== 'river' && cls !== 'canal') continue;
+        const geom = feat.loadGeometry();
+        for (const line of geom) {
+          const pts = [];
+          let inBounds = false;
+          let allInDetail = true;
+          for (const pt of line) {
+            const [lat, lon] = tilePixelToLatLon(tx, ty, pt.x, pt.y, feat.extent, REGION_MVT_ZOOM);
+            const [x, z] = latLonToXZ(lat, lon);
+            if (Math.abs(x) <= HALF_SIZE_X && Math.abs(z) <= HALF_SIZE_Z) inBounds = true;
+            if (allInDetail && !isInsideDetailZone(x, z)) allInDetail = false;
+            pts.push([
+              Math.max(-HALF_SIZE_X, Math.min(HALF_SIZE_X, Math.round(x))),
+              Math.max(-HALF_SIZE_Z, Math.min(HALF_SIZE_Z, Math.round(z))),
+            ]);
+          }
+          if (!inBounds || allInDetail || pts.length < 2) continue;
+          const simp = simplifyDP(pts, 28);
+          if (simp.length < 2) continue;
+          const flat = [];
+          for (const [px, pz] of simp) flat.push(px, pz);
+          waterways.push(flat);
+        }
+      }
+    }
+
+    // Regional roads (motorway, trunk, primary) & railways across all of Czechia outside z=12 cities
     const tr = tile.layers.transportation;
     if (tr) {
       for (let i = 0; i < tr.length; i++) {
         const feat = tr.feature(i);
         if (feat.type !== 2) continue;
         const cls = feat.properties.class;
-        if (cls !== 'motorway' && cls !== 'trunk' && cls !== 'primary') continue;
+        if (cls !== 'motorway' && cls !== 'trunk' && cls !== 'primary' && cls !== 'rail') continue;
         const geom = feat.loadGeometry();
         for (const line of geom) {
           const pts = [];
           let inBounds = false;
-          let allInsidePrague = true;
+          let allInDetail = true;
           for (const pt of line) {
             const [lat, lon] = tilePixelToLatLon(tx, ty, pt.x, pt.y, feat.extent, REGION_MVT_ZOOM);
             const [x, z] = latLonToXZ(lat, lon);
             if (Math.abs(x) <= HALF_SIZE_X && Math.abs(z) <= HALF_SIZE_Z) inBounds = true;
-            if (Math.abs(x - pragueX) > INNER_PRAGUE_M || Math.abs(z - pragueZ) > INNER_PRAGUE_M) {
-              allInsidePrague = false;
-            }
+            if (allInDetail && !isInsideDetailZone(x, z)) allInDetail = false;
             pts.push([
               Math.max(-HALF_SIZE_X, Math.min(HALF_SIZE_X, Math.round(x))),
               Math.max(-HALF_SIZE_Z, Math.min(HALF_SIZE_Z, Math.round(z))),
             ]);
           }
-          if (!inBounds || allInsidePrague || pts.length < 2) continue;
-          const simp = simplifyDP(pts, 28);
+          if (!inBounds || allInDetail || pts.length < 2) continue;
+          const simp = simplifyDP(pts, cls === 'rail' ? 24 : 28);
           if (simp.length < 2) continue;
           const flat = [];
           for (const [px, pz] of simp) flat.push(px, pz);
-          roads.push({ c: cls === 'motorway' ? 'm' : cls === 'trunk' ? 't' : 'p', p: flat });
+          const c = cls === 'motorway' ? 'm' : cls === 'trunk' ? 't' : cls === 'primary' ? 'p' : 'r';
+          roads.push({ c, p: flat });
         }
       }
     }
   });
 
-  // B) Crisp Prague road geometry at z=12 (±25 km around Prague)
-  const rdBox = tileRangeForBox(
-    pragueX - INNER_PRAGUE_M,
-    pragueX + INNER_PRAGUE_M,
-    pragueZ - INNER_PRAGUE_M,
-    pragueZ + INNER_PRAGUE_M,
-    PRAGUE_ROAD_ZOOM,
-  );
-  const rdCoords = [];
-  for (let tx = rdBox.txMin; tx <= rdBox.txMax; tx++) {
-    for (let ty = rdBox.tyMin; ty <= rdBox.tyMax; ty++) rdCoords.push([tx, ty]);
+  // B) Crisp z=12 water + waterways + roads + railways across all 9 major Czech urban areas
+  const detailTileMap = new Map();
+  for (const z of urbanDetailZones) {
+    const box = tileRangeForBox(z.cx - z.rx, z.cx + z.rx, z.cz - z.rz, z.cz + z.rz, PRAGUE_ROAD_ZOOM);
+    for (let tx = box.txMin; tx <= box.txMax; tx++) {
+      for (let ty = box.tyMin; ty <= box.tyMax; ty++) {
+        detailTileMap.set(`${tx}_${ty}`, [tx, ty]);
+      }
+    }
   }
-  console.log(`Downloading ${rdCoords.length} OpenFreeMap Prague road tiles z=${PRAGUE_ROAD_ZOOM}...`);
+  const detailTileCoords = [...detailTileMap.values()];
+  console.log(
+    `Downloading ${detailTileCoords.length} OpenFreeMap z=${PRAGUE_ROAD_ZOOM} urban infra & water tiles across ${urbanDetailZones.length} Czech cities...`,
+  );
 
-  await mapConcurrent(rdCoords, 12, async ([tx, ty]) => {
+  await mapConcurrent(detailTileCoords, 16, async ([tx, ty]) => {
     const tile = await fetchVectorTile(template, PRAGUE_ROAD_ZOOM, tx, ty);
-    const tr = tile.layers.transportation;
-    if (!tr) return;
-    for (let i = 0; i < tr.length; i++) {
-      const feat = tr.feature(i);
-      if (feat.type !== 2) continue;
-      const cls = feat.properties.class;
-      if (cls !== 'motorway' && cls !== 'trunk' && cls !== 'primary' && cls !== 'secondary') continue;
-      const geom = feat.loadGeometry();
-      for (const line of geom) {
-        const pts = [];
-        let inCore = false;
-        for (const pt of line) {
-          const [lat, lon] = tilePixelToLatLon(tx, ty, pt.x, pt.y, feat.extent, PRAGUE_ROAD_ZOOM);
-          const [x, z] = latLonToXZ(lat, lon);
-          if (Math.abs(x - pragueX) <= INNER_PRAGUE_M && Math.abs(z - pragueZ) <= INNER_PRAGUE_M) inCore = true;
-          pts.push([Math.round(x), Math.round(z)]);
+
+    // 1. Faithful urban water bodies (rivers, ponds, lakes — preserves exact river bends & urban lakes!)
+    const wLayer = tile.layers.water;
+    if (wLayer) {
+      for (let i = 0; i < wLayer.length; i++) {
+        const feat = wLayer.feature(i);
+        if (feat.type !== 3) continue;
+        if (feat.properties.class === 'swimming_pool') continue;
+        const geom = feat.loadGeometry();
+        for (const ring of geom) {
+          if (!ring || ring.length < 4) continue;
+          let signedArea = 0;
+          for (let k = 0; k < ring.length - 1; k++) {
+            signedArea += (ring[k + 1].x - ring[k].x) * (ring[k + 1].y + ring[k].y);
+          }
+          if (signedArea > 0) continue; // skip holes (earcut outer ring)
+
+          const pts = [];
+          let inDetail = false;
+          for (const pt of ring) {
+            const [lat, lon] = tilePixelToLatLon(tx, ty, pt.x, pt.y, feat.extent, PRAGUE_ROAD_ZOOM);
+            const [x, z] = latLonToXZ(lat, lon);
+            if (isInsideDetailZone(x, z)) inDetail = true;
+            pts.push([Math.round(x), Math.round(z)]);
+          }
+          if (!inDetail || pts.length < 4) continue;
+          const simp = simplifyDP(pts, 7);
+          if (simp.length < 4 || polygonArea(simp) < 3500) continue;
+          const flat = [];
+          for (const [px, pz] of simp) flat.push(px, pz);
+          water.push(flat);
         }
-        if (!inCore || pts.length < 2) continue;
-        const simp = simplifyDP(pts, 10);
-        if (simp.length < 2) continue;
-        const flat = [];
-        for (const [px, pz] of simp) flat.push(px, pz);
-        const c = cls === 'motorway' ? 'm' : cls === 'trunk' ? 't' : cls === 'primary' ? 'p' : 's';
-        roads.push({ c, p: flat });
+      }
+    }
+
+    // 2. Urban rivers & canals (waterway polylines)
+    const wwLayer = tile.layers.waterway;
+    if (wwLayer) {
+      for (let i = 0; i < wwLayer.length; i++) {
+        const feat = wwLayer.feature(i);
+        if (feat.type !== 2) continue;
+        const cls = feat.properties.class;
+        if (cls !== 'river' && cls !== 'canal') continue;
+        const geom = feat.loadGeometry();
+        for (const line of geom) {
+          const pts = [];
+          let inDetail = false;
+          for (const pt of line) {
+            const [lat, lon] = tilePixelToLatLon(tx, ty, pt.x, pt.y, feat.extent, PRAGUE_ROAD_ZOOM);
+            const [x, z] = latLonToXZ(lat, lon);
+            if (isInsideDetailZone(x, z)) inDetail = true;
+            pts.push([Math.round(x), Math.round(z)]);
+          }
+          if (!inDetail || pts.length < 2) continue;
+          const simp = simplifyDP(pts, 10);
+          if (simp.length < 2) continue;
+          const flat = [];
+          for (const [px, pz] of simp) flat.push(px, pz);
+          waterways.push(flat);
+        }
+      }
+    }
+
+    // 3. Urban motorways, trunks, primary, secondary roads & railways
+    const tr = tile.layers.transportation;
+    if (tr) {
+      for (let i = 0; i < tr.length; i++) {
+        const feat = tr.feature(i);
+        if (feat.type !== 2) continue;
+        const cls = feat.properties.class;
+        if (
+          cls !== 'motorway' &&
+          cls !== 'trunk' &&
+          cls !== 'primary' &&
+          cls !== 'secondary' &&
+          cls !== 'rail'
+        ) {
+          continue;
+        }
+        const geom = feat.loadGeometry();
+        for (const line of geom) {
+          const pts = [];
+          let inDetail = false;
+          for (const pt of line) {
+            const [lat, lon] = tilePixelToLatLon(tx, ty, pt.x, pt.y, feat.extent, PRAGUE_ROAD_ZOOM);
+            const [x, z] = latLonToXZ(lat, lon);
+            if (isInsideDetailZone(x, z)) inDetail = true;
+            pts.push([Math.round(x), Math.round(z)]);
+          }
+          if (!inDetail || pts.length < 2) continue;
+          const simp = simplifyDP(pts, cls === 'secondary' ? 14 : 10);
+          if (simp.length < 2) continue;
+          const flat = [];
+          for (const [px, pz] of simp) flat.push(px, pz);
+          const c =
+            cls === 'motorway'
+              ? 'm'
+              : cls === 'trunk'
+                ? 't'
+                : cls === 'primary'
+                  ? 'p'
+                  : cls === 'secondary'
+                    ? 's'
+                    : 'r';
+          roads.push({ c, p: flat });
+        }
       }
     }
   });
 
-  // C) Real 3D OSM buildings in Prague (14k), Brno (3k), and Ostrava (3k) — 18 bytes/building binary!
+  // C) Real 3D OSM buildings in Prague (14k), Brno (3.2k), and Ostrava (2.8k) — 20 bytes/building binary!
+  // Sorted by score descending inside each city so AdaptiveBuildingsManager can scale density in O(1) via mesh.count!
   const cityBoxes = [
     { name: 'Prague', lat: 50.087, lon: 14.38, rx: 13500, rz: 9500, cap: 14000 },
     { name: 'Brno', lat: 49.195, lon: 16.61, rx: 6500, rz: 5500, cap: 3200 },
@@ -867,10 +1016,15 @@ async function buildOsmWorld(template, heights, stepX, stepZ) {
     bldgRawBuf.writeInt16LE(b.isCenter, o + 18);
   }
 
+  const railCount = roads.filter((r) => r.c === 'r').length;
   console.log(
-    `Extracted CZ OSM: water=${water.length}, forest=${forest.length}, urban=${urban.length}, roads=${roads.length}, 3D buildings=${keptBuildings.length}`,
+    `Extracted CZ OSM: water=${water.length}, waterways=${waterways.length}, roads=${roads.length - railCount}, rail=${railCount}, forest=${forest.length}, urban=${urban.length}, 3D buildings=${keptBuildings.length}`,
   );
-  return { landuse: { water, forest, urban, aeroway, roads }, bldgRawBuf };
+  return {
+    infra: { water, waterways, roads },
+    cover: { forest, urban },
+    bldgRawBuf,
+  };
 }
 
 function parseOpenAirCoord(str) {
@@ -1047,14 +1201,16 @@ async function main() {
   await fs.writeFile(path.join(OUT_DIR, 'airports.json'), JSON.stringify({ airports }, null, 2));
   await fs.writeFile(path.join(OUT_DIR, 'taxiways.json'), JSON.stringify(airportGround));
 
-  const [{ landuse, bldgRawBuf }, airspaces] = await Promise.all([
+  const [{ infra, cover, bldgRawBuf }, airspaces] = await Promise.all([
     buildOsmWorld(mvtTemplate, heights, stepX, stepZ),
     buildAirspaces(),
   ]);
 
-  await fs.writeFile(path.join(OUT_DIR, 'landuse.json'), JSON.stringify(landuse));
+  await fs.writeFile(path.join(OUT_DIR, 'infra.json'), JSON.stringify(infra));
+  await fs.writeFile(path.join(OUT_DIR, 'cover.json'), JSON.stringify(cover));
   await fs.writeFile(path.join(OUT_DIR, 'buildings.bin'), bldgRawBuf);
   await fs.writeFile(path.join(OUT_DIR, 'airspaces.json'), JSON.stringify({ airspaces }));
+  await fs.rm(path.join(OUT_DIR, 'landuse.json'), { force: true });
 
   console.log(`Done! Elevation range: ${minElev.toFixed(1)} m .. ${maxElev.toFixed(1)} m`);
 }

@@ -1,8 +1,15 @@
 import * as THREE from 'three';
 import earcut from 'earcut';
-import type { LanduseData } from './types';
+import type { BuildingMode, CoverData, InfraData } from './types';
 import type { TerrainQuery } from '../physics/terrainQuery';
 import { appendSmoothRibbon } from './ribbon';
+
+const CHUNK_SIZE_M = 64000;
+const BLDG_CELL_M = 4000;
+
+function nextFrameYield(): Promise<void> {
+  return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+}
 
 function makeFlatColoredTerrain(terrain: TerrainQuery): THREE.Mesh {
   const { halfSizeX, halfSizeZ, gridX, gridZ, stepX, stepZ } = terrain.meta;
@@ -85,191 +92,56 @@ function makeFlatColoredTerrain(terrain: TerrainQuery): THREE.Mesh {
   return new THREE.Mesh(geom, mat);
 }
 
-/** Triangulate flat [x0,z0,x1,z1,...] polygons via earcut and drape onto terrain height */
-function buildPolygonLayer(
-  polygons: number[][],
+function appendTriangulatedPolygon(
+  flat: number[],
   terrain: TerrainQuery,
-  colorHex: string,
   yOffsetM: number,
-  polygonOffsetFactor: number,
-  shininess = 0,
-): THREE.Mesh | null {
-  const positions: number[] = [];
+  outPositions: number[],
+): void {
+  if (flat.length < 6) return;
+  const tris = earcut(flat);
+  for (let i = 0; i < tris.length; i += 3) {
+    const i0 = tris[i] * 2;
+    const i1 = tris[i + 1] * 2;
+    const i2 = tris[i + 2] * 2;
 
-  for (const flat of polygons) {
-    if (flat.length < 6) continue;
-    const tris = earcut(flat);
-    for (let i = 0; i < tris.length; i += 3) {
-      const i0 = tris[i] * 2;
-      const i1 = tris[i + 1] * 2;
-      const i2 = tris[i + 2] * 2;
+    const x0 = flat[i0], z0 = flat[i0 + 1];
+    const x1 = flat[i1], z1 = flat[i1 + 1];
+    const x2 = flat[i2], z2 = flat[i2 + 1];
 
-      const x0 = flat[i0], z0 = flat[i0 + 1];
-      const x1 = flat[i1], z1 = flat[i1 + 1];
-      const x2 = flat[i2], z2 = flat[i2 + 1];
+    const y0 = terrain.sampleRawHeight(x0, z0) + yOffsetM;
+    const y1 = terrain.sampleRawHeight(x1, z1) + yOffsetM;
+    const y2 = terrain.sampleRawHeight(x2, z2) + yOffsetM;
 
-      const y0 = terrain.sampleRawHeight(x0, z0) + yOffsetM;
-      const y1 = terrain.sampleRawHeight(x1, z1) + yOffsetM;
-      const y2 = terrain.sampleRawHeight(x2, z2) + yOffsetM;
-
-      const crossY = (x1 - x0) * (z2 - z0) - (z1 - z0) * (x2 - x0);
-      if (crossY < 0) {
-        positions.push(x0, y0, z0, x1, y1, z1, x2, y2, z2);
-      } else {
-        positions.push(x0, y0, z0, x2, y2, z2, x1, y1, z1);
-      }
+    const crossY = (x1 - x0) * (z2 - z0) - (z1 - z0) * (x2 - x0);
+    if (crossY < 0) {
+      outPositions.push(x0, y0, z0, x1, y1, z1, x2, y2, z2);
+    } else {
+      outPositions.push(x0, y0, z0, x2, y2, z2, x1, y1, z1);
     }
   }
+}
 
+function makeChunkMesh(positions: number[], mat: THREE.Material): THREE.Mesh | null {
   if (positions.length === 0) return null;
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geom.computeVertexNormals();
-
-  const mat =
-    shininess > 0
-      ? new THREE.MeshPhongMaterial({
-          color: colorHex,
-          flatShading: true,
-          shininess,
-          specular: new THREE.Color('#6a98b8'),
-          polygonOffset: true,
-          polygonOffsetFactor,
-          polygonOffsetUnits: polygonOffsetFactor,
-        })
-      : new THREE.MeshLambertMaterial({
-          color: colorHex,
-          flatShading: true,
-          polygonOffset: true,
-          polygonOffsetFactor,
-          polygonOffsetUnits: polygonOffsetFactor,
-        });
-
+  geom.computeBoundingSphere();
   return new THREE.Mesh(geom, mat);
 }
 
-/** Build smooth, seamless miter-joined curve ribbons for motorways, trunks, primary & secondary roads */
-function buildRoadsLayer(roads: LanduseData['roads'], terrain: TerrainQuery): THREE.Group {
-  const group = new THREE.Group();
-  const tiers: {
-    key: 'm' | 't' | 'p' | 's';
-    halfW: number;
-    yOff: number;
-    color: string;
-    offset: number;
-    smoothIters: number;
-  }[] = [
-    { key: 's', halfW: 5.5, yOff: 0.65, color: '#7c818a', offset: -4, smoothIters: 1 },
-    { key: 'p', halfW: 8.0, yOff: 0.72, color: '#6b7078', offset: -4, smoothIters: 1 },
-    { key: 't', halfW: 11.5, yOff: 0.78, color: '#585e68', offset: -5, smoothIters: 2 },
-    { key: 'm', halfW: 14.5, yOff: 0.85, color: '#474d56', offset: -5, smoothIters: 2 },
-  ];
-
-  const buckets: Record<'m' | 't' | 'p' | 's', number[]> = { m: [], t: [], p: [], s: [] };
-  const tierMap = new Map(tiers.map((t) => [t.key, t]));
-
-  for (const road of roads) {
-    if (road.p.length < 4) continue;
-    const tier = tierMap.get(road.c);
-    if (!tier) continue;
-    const yOff = tier.yOff;
-    appendSmoothRibbon(
-      road.p,
-      tier.halfW,
-      (x, z) => terrain.sampleRawHeight(x, z) + yOff,
-      buckets[road.c],
-      tier.smoothIters,
-      10,
-    );
-  }
-
-  for (const tier of tiers) {
-    const positions = buckets[tier.key];
-    if (positions.length === 0) continue;
-    const geom = new THREE.BufferGeometry();
-    geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    geom.computeVertexNormals();
-    const mat = new THREE.MeshLambertMaterial({
-      color: tier.color,
-      flatShading: true,
-      side: THREE.DoubleSide,
-      polygonOffset: true,
-      polygonOffsetFactor: tier.offset,
-      polygonOffsetUnits: tier.offset,
-    });
-    group.add(new THREE.Mesh(geom, mat));
-  }
-
-  return group;
+function getChunkKey(x: number, z: number): string {
+  return `${Math.floor(x / CHUNK_SIZE_M)}_${Math.floor(z / CHUNK_SIZE_M)}`;
 }
 
-/**
- * Render up to 20,000 real OSM 3D buildings across Prague, Brno, and Ostrava in ONE draw call.
- * Binary format (20 bytes/building, LE): Int32 cx(m), Int32 cz(m), Int16 baseY(dm), w(dm), d(dm), h(dm), yaw(mrad), isCenter.
- */
-function buildOsmBuildings(buildingsBuffer: ArrayBuffer): THREE.InstancedMesh | null {
-  const count = Math.floor(buildingsBuffer.byteLength / 20);
-  if (count === 0) return null;
-
-  const dv = new DataView(buildingsBuffer);
-  const boxGeo = new THREE.BoxGeometry(1, 1, 1);
-  const mat = new THREE.MeshLambertMaterial({ flatShading: true });
-  const mesh = new THREE.InstancedMesh(boxGeo, mat, count);
-
-  const dummy = new THREE.Object3D();
-  const color = new THREE.Color();
-
-  const cCenter1 = new THREE.Color('#c99474');
-  const cCenter2 = new THREE.Color('#d4b48a');
-  const cPanel = new THREE.Color('#b8bcc2');
-  const cSuburb = new THREE.Color('#c2a992');
-  const cIndustrial = new THREE.Color('#9aa3ae');
-  const cTower = new THREE.Color('#86a4bd');
-
-  for (let i = 0; i < count; i++) {
-    const o = i * 20;
-    const cx = dv.getInt32(o, true);
-    const cz = dv.getInt32(o + 4, true);
-    const baseY = dv.getInt16(o + 8, true) * 0.1;
-    const w = dv.getInt16(o + 10, true) * 0.1;
-    const d = dv.getInt16(o + 12, true) * 0.1;
-    const h = dv.getInt16(o + 14, true) * 0.1;
-    const yaw = dv.getInt16(o + 16, true) * 0.001;
-    const isCenter = dv.getInt16(o + 18, true);
-
-    const sink = 4;
-    const totalH = h + sink;
-    dummy.position.set(cx, baseY - sink + totalH * 0.5, cz);
-    dummy.rotation.set(0, -yaw, 0);
-    dummy.scale.set(w, totalH, d);
-    dummy.updateMatrix();
-    mesh.setMatrixAt(i, dummy.matrix);
-
-    const hHash = Math.abs(cx * 31 + cz * 17) % 100;
-    if (h > 42) {
-      color.copy(cTower);
-    } else if (w * d > 1800 && h < 18) {
-      color.copy(cIndustrial);
-    } else if (isCenter) {
-      color.copy(hHash < 55 ? cCenter1 : cCenter2);
-    } else if (h >= 18) {
-      color.copy(cPanel);
-    } else {
-      color.copy(hHash < 50 ? cSuburb : cPanel);
-    }
-    const shade = 0.92 + (hHash / 100) * 0.16;
-    color.multiplyScalar(shade);
-    mesh.setColorAt(i, color);
-  }
-
-  mesh.instanceMatrix.needsUpdate = true;
-  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-  mesh.frustumCulled = false;
-  return mesh;
+function chunkCenterFromKey(key: string): [number, number] {
+  const [cx, cz] = key.split('_').map(Number);
+  return [(cx + 0.5) * CHUNK_SIZE_M, (cz + 0.5) * CHUNK_SIZE_M];
 }
 
-/** Add iconic low-poly Prague VFR landmarks (Žižkov Tower, Petřín, LKPR Tower) */
-function buildPragueLandmarks(terrain: TerrainQuery): THREE.Group {
+/** Add iconic low-poly Czech VFR landmarks (Žižkov Tower, Petřín, LKPR Tower, Ještěd) */
+function buildLandmarks(terrain: TerrainQuery): THREE.Group {
   const group = new THREE.Group();
   const originLat = terrain.meta.originLat;
   const originLon = terrain.meta.originLon;
@@ -283,7 +155,7 @@ function buildPragueLandmarks(terrain: TerrainQuery): THREE.Group {
   const towerMat = new THREE.MeshLambertMaterial({ color: '#d8dde3', flatShading: true });
   const accentMat = new THREE.MeshLambertMaterial({ color: '#c94c38', flatShading: true });
 
-  // Žižkov TV Tower (216 m tall)
+  // Žižkov TV Tower (216 m)
   {
     const [x, z] = toXZ(50.0809, 14.4511);
     const y = terrain.sampleRawHeight(x, z);
@@ -294,7 +166,7 @@ function buildPragueLandmarks(terrain: TerrainQuery): THREE.Group {
     group.add(shaft, pod);
   }
 
-  // Petřín Lookout Tower (63 m on Petřín Hill)
+  // Petřín Lookout Tower (63 m)
   {
     const [x, z] = toXZ(50.0835, 14.3951);
     const y = terrain.sampleRawHeight(x, z);
@@ -314,36 +186,566 @@ function buildPragueLandmarks(terrain: TerrainQuery): THREE.Group {
     group.add(twr, cab);
   }
 
+  // Ještěd Tower (94 m hyperboloid on 1012 m peak above Liberec)
+  {
+    const [x, z] = toXZ(50.7327, 14.9845);
+    const y = terrain.sampleRawHeight(x, z);
+    const body = new THREE.Mesh(new THREE.ConeGeometry(16, 94, 10), towerMat);
+    body.position.set(x, y + 47, z);
+    group.add(body);
+  }
+
   return group;
 }
 
-export function buildPragueWorld(
-  terrain: TerrainQuery,
-  landuse: LanduseData,
-  buildingsBuffer: ArrayBuffer,
-): THREE.Group {
+/** Phase 1 (instant): flat-shaded Czech terrain mesh + iconic VFR landmarks */
+export function buildBaseTerrainWorld(terrain: TerrainQuery): THREE.Group {
   const world = new THREE.Group();
-
   world.add(makeFlatColoredTerrain(terrain));
-
-  const forestMesh = buildPolygonLayer(landuse.forest, terrain, '#3b6137', 0.25, -1);
-  if (forestMesh) world.add(forestMesh);
-
-  const urbanMesh = buildPolygonLayer(landuse.urban, terrain, '#b39580', 0.35, -2);
-  if (urbanMesh) world.add(urbanMesh);
-
-  const waterMesh = buildPolygonLayer(landuse.water, terrain, '#3574a8', 0.45, -3, 35);
-  if (waterMesh) world.add(waterMesh);
-
-  const aerowayMesh = buildPolygonLayer(landuse.aeroway, terrain, '#8f949a', 0.55, -4);
-  if (aerowayMesh) world.add(aerowayMesh);
-
-  world.add(buildRoadsLayer(landuse.roads, terrain));
-
-  const buildingsMesh = buildOsmBuildings(buildingsBuffer);
-  if (buildingsMesh) world.add(buildingsMesh);
-
-  world.add(buildPragueLandmarks(terrain));
-
+  world.add(buildLandmarks(terrain));
   return world;
+}
+
+/**
+ * Phase 2 (high-priority VFR orientation): time-sliced spatially chunked infrastructure
+ * (water bodies, rivers/canals, motorways, trunks, primary/secondary roads & railways).
+ * Chunks closest to `(focusX, focusZ)` appear first and enable GPU frustum culling across Czechia.
+ */
+export async function appendInfraWorldAsync(
+  parent: THREE.Group,
+  terrain: TerrainQuery,
+  infra: InfraData,
+  focusX: number,
+  focusZ: number,
+): Promise<void> {
+  interface InfraBucket {
+    water: number[][];
+    waterways: number[][];
+    roads: InfraData['roads'];
+  }
+  const buckets = new Map<string, InfraBucket>();
+  const getBucket = (x: number, z: number): InfraBucket => {
+    const k = getChunkKey(x, z);
+    let b = buckets.get(k);
+    if (!b) {
+      b = { water: [], waterways: [], roads: [] };
+      buckets.set(k, b);
+    }
+    return b;
+  };
+
+  for (const poly of infra.water) {
+    if (poly.length >= 6) getBucket(poly[0], poly[1]).water.push(poly);
+  }
+  for (const ww of infra.waterways) {
+    if (ww.length >= 4) getBucket(ww[0], ww[1]).waterways.push(ww);
+  }
+  for (const rd of infra.roads) {
+    if (rd.p.length >= 4) getBucket(rd.p[0], rd.p[1]).roads.push(rd);
+  }
+
+  // Sort chunks nearest-first around the aircraft so immediate VFR landmarks render right away
+  const entries = [...buckets.entries()].sort((a, b) => {
+    const [ax, az] = chunkCenterFromKey(a[0]);
+    const [bx, bz] = chunkCenterFromKey(b[0]);
+    return Math.hypot(ax - focusX, az - focusZ) - Math.hypot(bx - focusX, bz - focusZ);
+  });
+
+  // Shared materials across all spatial chunks
+  const waterMat = new THREE.MeshPhongMaterial({
+    color: '#2e74ad',
+    flatShading: true,
+    shininess: 38,
+    specular: new THREE.Color('#75a8cc'),
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+  });
+  const riverMat = new THREE.MeshPhongMaterial({
+    color: '#347ab3',
+    flatShading: true,
+    shininess: 32,
+    specular: new THREE.Color('#75a8cc'),
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+  });
+
+  const roadTiers: {
+    key: 'm' | 't' | 'p' | 's' | 'r';
+    halfW: number;
+    yOff: number;
+    mat: THREE.Material;
+    smoothIters: number;
+    minSegM: number;
+  }[] = [
+    {
+      key: 's',
+      halfW: 5.5,
+      yOff: 0.65,
+      smoothIters: 1,
+      minSegM: 12,
+      mat: new THREE.MeshLambertMaterial({
+        color: '#80858e',
+        flatShading: true,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -4,
+      }),
+    },
+    {
+      key: 'p',
+      halfW: 8.0,
+      yOff: 0.72,
+      smoothIters: 1,
+      minSegM: 12,
+      mat: new THREE.MeshLambertMaterial({
+        color: '#6b717a',
+        flatShading: true,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -4,
+      }),
+    },
+    {
+      key: 't',
+      halfW: 11.5,
+      yOff: 0.78,
+      smoothIters: 2,
+      minSegM: 12,
+      mat: new THREE.MeshLambertMaterial({
+        color: '#565d67',
+        flatShading: true,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -5,
+        polygonOffsetUnits: -5,
+      }),
+    },
+    {
+      key: 'm',
+      halfW: 15.0,
+      yOff: 0.85,
+      smoothIters: 2,
+      minSegM: 12,
+      mat: new THREE.MeshLambertMaterial({
+        color: '#434952',
+        flatShading: true,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -5,
+        polygonOffsetUnits: -5,
+      }),
+    },
+    {
+      key: 'r',
+      halfW: 5.2,
+      yOff: 0.80,
+      smoothIters: 1,
+      minSegM: 14,
+      mat: new THREE.MeshLambertMaterial({
+        color: '#4e433c',
+        flatShading: true,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -4.8,
+        polygonOffsetUnits: -4.8,
+      }),
+    },
+  ];
+  const railTrackMat = new THREE.MeshBasicMaterial({
+    color: '#a3b1c2',
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -5.2,
+    polygonOffsetUnits: -5.2,
+  });
+  const tierMap = new Map(roadTiers.map((t) => [t.key, t]));
+
+  let sliceStart = performance.now();
+  for (let i = 0; i < entries.length; i++) {
+    const [, b] = entries[i];
+    const chunkGroup = new THREE.Group();
+
+    // 1. Water bodies
+    if (b.water.length > 0) {
+      const pos: number[] = [];
+      for (const poly of b.water) appendTriangulatedPolygon(poly, terrain, 0.45, pos);
+      const mesh = makeChunkMesh(pos, waterMat);
+      if (mesh) chunkGroup.add(mesh);
+    }
+
+    // 2. River & canal ribbons
+    if (b.waterways.length > 0) {
+      const pos: number[] = [];
+      for (const ww of b.waterways) {
+        appendSmoothRibbon(ww, 14, (x, z) => terrain.sampleRawHeight(x, z) + 0.44, pos, 1, 16);
+      }
+      const mesh = makeChunkMesh(pos, riverMat);
+      if (mesh) chunkGroup.add(mesh);
+    }
+
+    // 3. Roads & railways
+    if (b.roads.length > 0) {
+      const rdPos: Record<'m' | 't' | 'p' | 's' | 'r', number[]> = { m: [], t: [], p: [], s: [], r: [] };
+      const railAxisPos: number[] = [];
+
+      for (const rd of b.roads) {
+        const tier = tierMap.get(rd.c);
+        if (!tier) continue;
+        const yOff = tier.yOff;
+        appendSmoothRibbon(
+          rd.p,
+          tier.halfW,
+          (x, z) => terrain.sampleRawHeight(x, z) + yOff,
+          rdPos[rd.c],
+          tier.smoothIters,
+          tier.minSegM,
+        );
+        // Add thin steel rail line over dark gravel ballast so railways pop clearly for VFR orientation
+        if (rd.c === 'r') {
+          appendSmoothRibbon(
+            rd.p,
+            1.4,
+            (x, z) => terrain.sampleRawHeight(x, z) + yOff + 0.06,
+            railAxisPos,
+            0,
+            14,
+          );
+        }
+      }
+
+      for (const tier of roadTiers) {
+        const m = makeChunkMesh(rdPos[tier.key], tier.mat);
+        if (m) chunkGroup.add(m);
+      }
+      const railMesh = makeChunkMesh(railAxisPos, railTrackMat);
+      if (railMesh) chunkGroup.add(railMesh);
+    }
+
+    if (chunkGroup.children.length > 0) parent.add(chunkGroup);
+
+    // Yield to browser every ~8 ms so flight simulation stays locked at 60 FPS while streaming chunks
+    if (performance.now() - sliceStart > 8) {
+      await nextFrameYield();
+      sliceStart = performance.now();
+    }
+  }
+}
+
+/**
+ * Phase 3 (background landcover): time-sliced spatially chunked urban footprints & forests.
+ */
+export async function appendCoverWorldAsync(
+  parent: THREE.Group,
+  terrain: TerrainQuery,
+  cover: CoverData,
+  focusX: number,
+  focusZ: number,
+): Promise<void> {
+  const buckets = new Map<string, { forest: number[][]; urban: number[][] }>();
+  const getBucket = (x: number, z: number) => {
+    const k = getChunkKey(x, z);
+    let b = buckets.get(k);
+    if (!b) {
+      b = { forest: [], urban: [] };
+      buckets.set(k, b);
+    }
+    return b;
+  };
+
+  for (const poly of cover.forest) {
+    if (poly.length >= 6) getBucket(poly[0], poly[1]).forest.push(poly);
+  }
+  for (const poly of cover.urban) {
+    if (poly.length >= 6) getBucket(poly[0], poly[1]).urban.push(poly);
+  }
+
+  const entries = [...buckets.entries()].sort((a, b) => {
+    const [ax, az] = chunkCenterFromKey(a[0]);
+    const [bx, bz] = chunkCenterFromKey(b[0]);
+    return Math.hypot(ax - focusX, az - focusZ) - Math.hypot(bx - focusX, bz - focusZ);
+  });
+
+  const forestMat = new THREE.MeshLambertMaterial({
+    color: '#3b6137',
+    flatShading: true,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  const urbanMat = new THREE.MeshLambertMaterial({
+    color: '#b39580',
+    flatShading: true,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+
+  let sliceStart = performance.now();
+  for (let i = 0; i < entries.length; i++) {
+    const [, b] = entries[i];
+    const chunkGroup = new THREE.Group();
+
+    if (b.forest.length > 0) {
+      const pos: number[] = [];
+      for (const poly of b.forest) appendTriangulatedPolygon(poly, terrain, 0.25, pos);
+      const m = makeChunkMesh(pos, forestMat);
+      if (m) chunkGroup.add(m);
+    }
+    if (b.urban.length > 0) {
+      const pos: number[] = [];
+      for (const poly of b.urban) appendTriangulatedPolygon(poly, terrain, 0.35, pos);
+      const m = makeChunkMesh(pos, urbanMat);
+      if (m) chunkGroup.add(m);
+    }
+
+    if (chunkGroup.children.length > 0) parent.add(chunkGroup);
+
+    if (performance.now() - sliceStart > 8) {
+      await nextFrameYield();
+      sliceStart = performance.now();
+    }
+  }
+}
+
+interface BuildingCell {
+  cx: number;
+  cz: number;
+  indices: number[];
+  mesh: THREE.InstancedMesh | null;
+}
+
+export interface PerformanceStats {
+  fps: number;
+  activeBuildings: number;
+  totalBuildings: number;
+  mode: BuildingMode;
+  buildingRadiusKm: number;
+}
+
+/**
+ * Phase 4 (lazy + FPS-adaptive 3D OSM buildings):
+ * - Indexes 20,000 buildings across Prague, Brno & Ostrava into 4×4 km spatial cells.
+ * - Lazily builds GPU InstancedMeshes ONLY for cells near the aircraft (max 2 cells/frame = zero stutter).
+ * - Because buildings are pre-sorted by visual importance (score desc), dynamically scales per-cell
+ *   `mesh.count` in O(1) based on measured EMA FPS and distance so FPS stays smooth on any hardware.
+ */
+export class AdaptiveBuildingsManager {
+  readonly group = new THREE.Group();
+  mode: BuildingMode = 'auto';
+
+  private dv: DataView | null = null;
+  private totalBuildings = 0;
+  private readonly cells: BuildingCell[] = [];
+
+  private readonly boxGeo = new THREE.BoxGeometry(1, 1, 1);
+  private readonly mat = new THREE.MeshLambertMaterial({ flatShading: true });
+  private readonly dummy = new THREE.Object3D();
+  private readonly color = new THREE.Color();
+
+  private readonly cCenter1 = new THREE.Color('#c99474');
+  private readonly cCenter2 = new THREE.Color('#d4b48a');
+  private readonly cPanel = new THREE.Color('#b8bcc2');
+  private readonly cSuburb = new THREE.Color('#c2a992');
+  private readonly cIndustrial = new THREE.Color('#9aa3ae');
+  private readonly cTower = new THREE.Color('#86a4bd');
+
+  // Adaptive FPS controller state
+  private emaDt = 1 / 60;
+  private evalAccum = 0;
+  private adaptiveDensity = 0.7; // 0..1
+  private adaptiveRadiusM = 15000; // 8..26 km
+  private activeBuildings = 0;
+
+  loadBuffer(buildingsBuffer: ArrayBuffer): void {
+    const count = Math.floor(buildingsBuffer.byteLength / 20);
+    if (count === 0) return;
+
+    this.dv = new DataView(buildingsBuffer);
+    this.totalBuildings = count;
+
+    const map = new Map<string, BuildingCell>();
+    for (let i = 0; i < count; i++) {
+      const o = i * 20;
+      const cx = this.dv.getInt32(o, true);
+      const cz = this.dv.getInt32(o + 4, true);
+      const gx = Math.floor(cx / BLDG_CELL_M);
+      const gz = Math.floor(cz / BLDG_CELL_M);
+      const key = `${gx}_${gz}`;
+      let cell = map.get(key);
+      if (!cell) {
+        cell = {
+          cx: (gx + 0.5) * BLDG_CELL_M,
+          cz: (gz + 0.5) * BLDG_CELL_M,
+          indices: [],
+          mesh: null,
+        };
+        map.set(key, cell);
+      }
+      cell.indices.push(i);
+    }
+
+    this.cells.length = 0;
+    for (const c of map.values()) this.cells.push(c);
+  }
+
+  setMode(mode: BuildingMode): void {
+    this.mode = mode;
+    if (mode === 'high') {
+      this.adaptiveDensity = 1.0;
+      this.adaptiveRadiusM = 28000;
+    } else if (mode === 'auto') {
+      this.adaptiveDensity = Math.max(0.45, this.adaptiveDensity);
+      this.adaptiveRadiusM = Math.max(12000, this.adaptiveRadiusM);
+    }
+  }
+
+  private buildCellMesh(cell: BuildingCell): void {
+    if (!this.dv || cell.mesh) return;
+    const n = cell.indices.length;
+    const mesh = new THREE.InstancedMesh(this.boxGeo, this.mat, n);
+
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (let k = 0; k < n; k++) {
+      const o = cell.indices[k] * 20;
+      const cx = this.dv.getInt32(o, true);
+      const cz = this.dv.getInt32(o + 4, true);
+      const baseY = this.dv.getInt16(o + 8, true) * 0.1;
+      const w = this.dv.getInt16(o + 10, true) * 0.1;
+      const d = this.dv.getInt16(o + 12, true) * 0.1;
+      const h = this.dv.getInt16(o + 14, true) * 0.1;
+      const yaw = this.dv.getInt16(o + 16, true) * 0.001;
+      const isCenter = this.dv.getInt16(o + 18, true);
+
+      const sink = 4;
+      const totalH = h + sink;
+      const midY = baseY - sink + totalH * 0.5;
+      if (baseY < minY) minY = baseY;
+      if (baseY + h > maxY) maxY = baseY + h;
+
+      this.dummy.position.set(cx, midY, cz);
+      this.dummy.rotation.set(0, -yaw, 0);
+      this.dummy.scale.set(w, totalH, d);
+      this.dummy.updateMatrix();
+      mesh.setMatrixAt(k, this.dummy.matrix);
+
+      const hHash = Math.abs(cx * 31 + cz * 17) % 100;
+      if (h > 42) {
+        this.color.copy(this.cTower);
+      } else if (w * d > 1800 && h < 18) {
+        this.color.copy(this.cIndustrial);
+      } else if (isCenter) {
+        this.color.copy(hHash < 55 ? this.cCenter1 : this.cCenter2);
+      } else if (h >= 18) {
+        this.color.copy(this.cPanel);
+      } else {
+        this.color.copy(hHash < 50 ? this.cSuburb : this.cPanel);
+      }
+      const shade = 0.92 + (hHash / 100) * 0.16;
+      this.color.multiplyScalar(shade);
+      mesh.setColorAt(k, this.color);
+    }
+
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    // Exact bounding sphere enables WebGL frustum culling per 4×4 km cell!
+    mesh.boundingSphere = new THREE.Sphere(
+      new THREE.Vector3(cell.cx, (minY + maxY) * 0.5, cell.cz),
+      BLDG_CELL_M * 0.78,
+    );
+    mesh.frustumCulled = true;
+    cell.mesh = mesh;
+    this.group.add(mesh);
+  }
+
+  update(frameDt: number, camPos: THREE.Vector3, effectiveVisibilityM: number): void {
+    // Smooth EMA FPS tracking
+    if (frameDt > 0.002 && frameDt < 0.25) {
+      this.emaDt = this.emaDt * 0.92 + frameDt * 0.08;
+    }
+
+    if (this.cells.length === 0) return;
+
+    this.evalAccum += frameDt;
+    if (this.evalAccum < 0.35) return;
+    this.evalAccum = 0;
+
+    const fps = 1 / Math.max(0.004, this.emaDt);
+
+    if (this.mode === 'off') {
+      this.group.visible = false;
+      this.activeBuildings = 0;
+      return;
+    }
+
+    if (this.mode === 'auto') {
+      if (fps >= 50) {
+        this.adaptiveDensity = Math.min(1.0, this.adaptiveDensity + 0.08);
+        this.adaptiveRadiusM = Math.min(26000, this.adaptiveRadiusM + 1500);
+      } else if (fps < 26) {
+        this.adaptiveDensity = Math.max(0.0, this.adaptiveDensity - 0.25);
+        this.adaptiveRadiusM = Math.max(8000, this.adaptiveRadiusM - 3000);
+      } else if (fps < 40) {
+        this.adaptiveDensity = Math.max(0.15, this.adaptiveDensity - 0.12);
+        this.adaptiveRadiusM = Math.max(9000, this.adaptiveRadiusM - 2000);
+      }
+    } else {
+      this.adaptiveDensity = 1.0;
+      this.adaptiveRadiusM = 28000;
+    }
+
+    const maxRadius = Math.min(this.adaptiveRadiusM, Math.max(6000, effectiveVisibilityM * 1.15));
+    if (this.adaptiveDensity <= 0.02) {
+      this.group.visible = false;
+      this.activeBuildings = 0;
+      return;
+    }
+    this.group.visible = true;
+
+    let builtThisTick = 0;
+    let shownCount = 0;
+
+    for (let i = 0; i < this.cells.length; i++) {
+      const cell = this.cells[i];
+      const dist = Math.hypot(cell.cx - camPos.x, cell.cz - camPos.z);
+
+      if (dist > maxRadius + BLDG_CELL_M * 0.6) {
+        if (cell.mesh) cell.mesh.visible = false;
+        continue;
+      }
+
+      if (!cell.mesh) {
+        // Build at most 2 cells per tick (~0.6 ms) so flying toward Brno/Ostrava never stutters
+        if (builtThisTick >= 2) continue;
+        this.buildCellMesh(cell);
+        builtThisTick++;
+      }
+
+      if (cell.mesh) {
+        // Distance-based LOD falloff: full density nearby, smoothly thinner near horizon
+        const distFactor = Math.max(0.25, Math.min(1.0, 1.15 - dist / (maxRadius + 2000)));
+        const count = Math.max(1, Math.floor(cell.indices.length * this.adaptiveDensity * distFactor));
+        cell.mesh.count = count;
+        cell.mesh.visible = true;
+        shownCount += count;
+      }
+    }
+
+    this.activeBuildings = shownCount;
+  }
+
+  getStats(): PerformanceStats {
+    return {
+      fps: Math.round(1 / Math.max(0.004, this.emaDt)),
+      activeBuildings: this.activeBuildings,
+      totalBuildings: this.totalBuildings,
+      mode: this.mode,
+      buildingRadiusKm: Math.round(this.adaptiveRadiusM / 1000),
+    };
+  }
 }

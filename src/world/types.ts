@@ -49,13 +49,19 @@ export interface AirportData {
   runways: RunwayData[];
 }
 
-export interface LanduseData {
+export interface InfraData {
   water: number[][];
+  waterways: number[][];
+  /** Road/rail polylines: m=motorway, t=trunk, p=primary, s=secondary, r=rail */
+  roads: { c: 'm' | 't' | 'p' | 's' | 'r'; p: number[] }[];
+}
+
+export interface CoverData {
   forest: number[][];
   urban: number[][];
-  aeroway: number[][];
-  roads: { c: 'm' | 't' | 'p' | 's'; p: number[] }[];
 }
+
+export type BuildingMode = 'auto' | 'high' | 'off';
 
 export interface ApronData {
   icao: string;

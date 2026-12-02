@@ -4,8 +4,9 @@ import type {
   AirportData,
   AirportGroundData,
   AirspaceData,
+  CoverData,
   FlightDestination,
-  LanduseData,
+  InfraData,
   RegionMetadata,
   RunwayData,
   RunwayEndData,
@@ -59,11 +60,30 @@ function indexPolygons(list: number[][], minSpanM: number): IndexedPoly[] {
   return out;
 }
 
+function indexLines(list: number[][], minSpanM = 0): IndexedPoly[] {
+  const out: IndexedPoly[] = [];
+  for (let i = 0; i < list.length; i++) {
+    const pts = list[i];
+    if (pts.length < 4) continue;
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (let k = 0; k < pts.length; k += 2) {
+      const x = pts[k], z = pts[k + 1];
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+    }
+    if (minSpanM > 0 && maxX - minX < minSpanM && maxZ - minZ < minSpanM) continue;
+    out.push({ minX, maxX, minZ, maxZ, pts });
+  }
+  return out;
+}
+
 /**
  * High-performance two-layer cached Navigation Map (toggled with N).
- * - Static base layer (`baseCanvas`) caches major rivers, cities, motorways/trunks, airspaces,
- *   airports, runways, and airport taxiways — redrawn ONLY when panning/zooming/toggling.
- * - Live overlay redraws only the aircraft icon, trail, hover ring, and route line (~0.15 ms/frame).
+ * - Static base layer (`baseCanvas`) caches major rivers, cities, motorways/trunks, railways,
+ *   airspaces, airports, runways, and airport taxiways — redrawn ONLY when panning/zooming/toggling.
+ * - Supports progressive lazy data attachment so map is usable immediately at startup.
  */
 export class NavMapPanel {
   private readonly drawer: HTMLElement;
@@ -78,13 +98,15 @@ export class NavMapPanel {
   private readonly meta: RegionMetadata;
   private readonly terrain: TerrainQuery;
   private readonly airports: AirportData[];
-  private readonly airspaces: AirspaceData[];
   private readonly groundData: AirportGroundData;
   private readonly callbacks: NavMapCallbacks;
 
-  private readonly majorWater: IndexedPoly[];
-  private readonly majorUrban: IndexedPoly[];
-  private readonly mainHighways: IndexedPoly[];
+  private airspaces: AirspaceData[] = [];
+  private majorWater: IndexedPoly[] = [];
+  private waterways: IndexedPoly[] = [];
+  private majorUrban: IndexedPoly[] = [];
+  private mainHighways: IndexedPoly[] = [];
+  private mainRails: IndexedPoly[] = [];
 
   open = false;
   private showAirspaces = true;
@@ -123,36 +145,15 @@ export class NavMapPanel {
     meta: RegionMetadata,
     terrain: TerrainQuery,
     airports: AirportData[],
-    landuse: LanduseData,
-    airspaces: AirspaceData[],
     groundData: AirportGroundData,
     callbacks: NavMapCallbacks,
   ) {
     this.meta = meta;
     this.terrain = terrain;
     this.airports = airports;
-    this.airspaces = airspaces;
     this.groundData = groundData;
     this.callbacks = callbacks;
     this.mPerLon = 111320 * Math.cos((meta.originLat * Math.PI) / 180);
-
-    // Pre-index only significant map infrastructure for ultra-fast panning/zooming
-    this.majorWater = indexPolygons(landuse.water, 260);
-    this.majorUrban = indexPolygons(landuse.urban, 650);
-    this.mainHighways = [];
-    for (const r of landuse.roads) {
-      if (r.c !== 'm' && r.c !== 't') continue;
-      if (r.p.length < 4) continue;
-      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-      for (let k = 0; k < r.p.length; k += 2) {
-        const x = r.p[k], z = r.p[k + 1];
-        if (x < minX) minX = x;
-        if (x > maxX) maxX = x;
-        if (z < minZ) minZ = z;
-        if (z > maxZ) maxZ = z;
-      }
-      this.mainHighways.push({ minX, maxX, minZ, maxZ, pts: r.p });
-    }
 
     document.getElementById('nav-drawer')?.remove();
     document.getElementById('nav-context-menu')?.remove();
@@ -227,6 +228,33 @@ export class NavMapPanel {
 
   clearTrail(): void {
     this.trail.length = 0;
+  }
+
+  setInfraData(infra: InfraData): void {
+    this.majorWater = indexPolygons(infra.water, 180);
+    this.waterways = indexLines(infra.waterways, 300);
+    const hw: number[][] = [];
+    const rails: number[][] = [];
+    for (const r of infra.roads) {
+      if (r.c === 'm' || r.c === 't') hw.push(r.p);
+      else if (r.c === 'r') rails.push(r.p);
+    }
+    this.mainHighways = indexLines(hw, 0);
+    this.mainRails = indexLines(rails, 400);
+    this.baseDirty = true;
+    if (this.open) this.renderFrame(true);
+  }
+
+  setCoverData(cover: CoverData): void {
+    this.majorUrban = indexPolygons(cover.urban, 650);
+    this.baseDirty = true;
+    if (this.open) this.renderFrame(true);
+  }
+
+  setAirspaces(airspaces: AirspaceData[]): void {
+    this.airspaces = airspaces;
+    this.baseDirty = true;
+    if (this.open) this.renderFrame(true);
   }
 
   centerOn(x: number, z: number, pxPerM?: number): void {
@@ -636,16 +664,15 @@ export class NavMapPanel {
       ctx.fill();
     };
 
-    drawIndexed(this.majorUrban, '#25262a');
-    drawIndexed(this.majorWater, '#1b496e');
-
-    // 2. Main highways (motorways & trunks)
-    if (this.showRoads) {
-      ctx.strokeStyle = 'rgba(245, 158, 11, 0.45)';
-      ctx.lineWidth = 1.2;
+    const drawIndexedLines = (list: IndexedPoly[], stroke: string, width: number, dash: number[] = []) => {
+      if (list.length === 0) return;
+      ctx.save();
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = width;
+      if (dash.length) ctx.setLineDash(dash);
       ctx.beginPath();
-      for (let i = 0; i < this.mainHighways.length; i++) {
-        const r = this.mainHighways[i];
+      for (let i = 0; i < list.length; i++) {
+        const r = list[i];
         if (r.maxX < minWX || r.minX > maxWX || r.maxZ < minWZ || r.minZ > maxWZ) continue;
         const pts = r.pts;
         const [sx0, sy0] = this.worldToScreen(pts[0], pts[1]);
@@ -656,6 +683,19 @@ export class NavMapPanel {
         }
       }
       ctx.stroke();
+      ctx.restore();
+    };
+
+    drawIndexed(this.majorUrban, '#25262a');
+    drawIndexed(this.majorWater, '#1b496e');
+    drawIndexedLines(this.waterways, 'rgba(56, 138, 198, 0.55)', 1.2);
+
+    // 2. Main highways (motorways & trunks) and railways
+    if (this.showRoads) {
+      if (this.pxPerM >= 0.0022) {
+        drawIndexedLines(this.mainRails, 'rgba(148, 163, 184, 0.42)', 1.0, [4, 3]);
+      }
+      drawIndexedLines(this.mainHighways, 'rgba(245, 158, 11, 0.48)', 1.25);
     }
 
     // 3. Detailed airport aprons & taxiways when zoomed in near an airport
