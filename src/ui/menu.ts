@@ -1,5 +1,6 @@
 import type { AircraftSpec } from '../aircraft/types';
 import type { IlsStation } from '../world/types';
+import type { ParsedMetar } from '../world/metar';
 import { WEATHER_PRESETS, type WeatherState } from '../world/weather';
 
 export interface StartPreset {
@@ -25,6 +26,7 @@ export interface TopBarCallbacks {
   onAudioToggle: () => boolean;
   onReset: () => void;
   onWeatherChange: (patch: Partial<WeatherState>) => void;
+  onLoadLiveMetar: () => Promise<ParsedMetar>;
 }
 
 function formatTime(hours: number): string {
@@ -122,6 +124,14 @@ export function buildTopBar(
       <div class="help-header">
         <strong>Počasí a čas dne</strong>
         <button id="btn-weather-close" class="bar-btn">Zavřít</button>
+      </div>
+
+      <div class="wx-section wx-live-box">
+        <div class="wx-row">
+          <button id="btn-live-metar" class="bar-btn wx-live-btn">🌍 Reálné počasí a čas (METAR LKPR)</button>
+          <span id="wx-live-status" class="wx-sub">Ruční režim</span>
+        </div>
+        <div id="wx-metar-raw" class="wx-metar-raw hidden"></div>
       </div>
 
       <div class="wx-section">
@@ -227,6 +237,9 @@ export function buildTopBar(
 
   const btnWeather = container.querySelector('#btn-weather') as HTMLButtonElement;
   const btnWeatherClose = weatherModal.querySelector('#btn-weather-close') as HTMLButtonElement;
+  const btnLiveMetar = weatherModal.querySelector('#btn-live-metar') as HTMLButtonElement;
+  const wxLiveStatus = weatherModal.querySelector('#wx-live-status') as HTMLElement;
+  const wxMetarRaw = weatherModal.querySelector('#wx-metar-raw') as HTMLElement;
   const wxLevelInput = weatherModal.querySelector('#wx-level') as HTMLInputElement;
   const wxLevelLabel = weatherModal.querySelector('#wx-level-label') as HTMLElement;
   const wxSummary = weatherModal.querySelector('#wx-summary') as HTMLElement;
@@ -235,14 +248,30 @@ export function buildTopBar(
   const wxTimeInput = weatherModal.querySelector('#wx-time') as HTMLInputElement;
   const wxTimeLabel = weatherModal.querySelector('#wx-time-label') as HTMLElement;
 
-  const refreshWxSummary = (level: number) => {
+  const refreshWxSummary = (level: number, metar: ParsedMetar | null = null) => {
+    if (metar) {
+      wxLevelLabel.textContent = `METAR ${metar.icao} (~stupeň ${metar.estimatedLevel})`;
+      const visKm = (metar.visibilityM / 1000).toFixed(metar.visibilityM < 10000 ? 1 : 0);
+      const gustTxt = metar.windGustKt > 0 ? `G${metar.windSpeedKt + metar.windGustKt}` : '';
+      const dirTxt = metar.windVariable ? 'VRB' : `${String(metar.windFromDeg).padStart(3, '0')}°`;
+      const tempTxt = metar.tempC !== null ? ` • ${metar.tempC}°C` : '';
+      wxSummary.textContent = `Vítr ${dirTxt}/${metar.windSpeedKt}${gustTxt} kt • Dohled ${visKm} km • ${metar.cloudCoverText} • QNH ${metar.qnhHpa} hPa${tempTxt}`;
+      wxLiveStatus.textContent = `Živá data (${metar.source})`;
+      wxMetarRaw.textContent = metar.raw;
+      wxMetarRaw.classList.remove('hidden');
+      btnLiveMetar.classList.add('active');
+      return;
+    }
     const p = WEATHER_PRESETS[level] ?? WEATHER_PRESETS[0];
     wxLevelLabel.textContent = p.name;
     const visKm = (p.visibilityM / 1000).toFixed(p.visibilityM < 5000 ? 1 : 0);
     const gustTxt = p.gustKt > 0 ? ` (poryvy ${p.baseWindKt + p.gustKt} kt)` : '';
     wxSummary.textContent = `Vítr ${p.baseWindKt} kt${gustTxt} • Dohlednost ${visKm} km • Základna mraků ${Math.round(p.cloudBaseM * 3.28084)} ft`;
+    wxLiveStatus.textContent = 'Ruční režim';
+    wxMetarRaw.classList.add('hidden');
+    btnLiveMetar.classList.remove('active');
   };
-  refreshWxSummary(initialWeather.level);
+  refreshWxSummary(initialWeather.level, initialWeather.liveMetar);
 
   const closeWeather = () => weatherModal.classList.add('hidden');
   btnWeather.addEventListener('click', () => {
@@ -254,16 +283,36 @@ export function buildTopBar(
     if (e.target === weatherModal) closeWeather();
   });
 
+  const tscaleBtns = weatherModal.querySelectorAll<HTMLButtonElement>('[data-tscale]');
+
+  btnLiveMetar.addEventListener('click', async () => {
+    btnLiveMetar.disabled = true;
+    wxLiveStatus.textContent = 'Načítám METAR LKPR…';
+    try {
+      const metar = await callbacks.onLoadLiveMetar();
+      wxLevelInput.value = String(metar.estimatedLevel);
+      wxWindDirInput.value = String(Math.round(metar.windFromDeg / 5) * 5);
+      wxWindDirLabel.textContent = `${String(metar.windFromDeg).padStart(3, '0')}°`;
+      tscaleBtns.forEach((x) => x.classList.toggle('active', x.dataset.tscale === '1'));
+      refreshWxSummary(metar.estimatedLevel, metar);
+    } catch (err) {
+      wxLiveStatus.textContent = `Chyba načtení METAR (${String(err).slice(0, 32)})`;
+    } finally {
+      btnLiveMetar.disabled = false;
+      btnLiveMetar.blur();
+    }
+  });
+
   wxLevelInput.addEventListener('input', () => {
     const lvl = Number(wxLevelInput.value);
-    refreshWxSummary(lvl);
+    refreshWxSummary(lvl, null);
     callbacks.onWeatherChange({ level: lvl });
   });
   weatherModal.querySelectorAll<HTMLButtonElement>('[data-wx]').forEach((b) => {
     b.addEventListener('click', () => {
       const lvl = Number(b.dataset.wx);
       wxLevelInput.value = String(lvl);
-      refreshWxSummary(lvl);
+      refreshWxSummary(lvl, null);
       callbacks.onWeatherChange({ level: lvl });
     });
   });
@@ -296,7 +345,6 @@ export function buildTopBar(
     });
   });
 
-  const tscaleBtns = weatherModal.querySelectorAll<HTMLButtonElement>('[data-tscale]');
   tscaleBtns.forEach((b) => {
     b.addEventListener('click', () => {
       const ts = Number(b.dataset.tscale);
@@ -366,8 +414,10 @@ export function buildTopBar(
       btnNav.classList.toggle('active', open);
     },
     updateWeatherLabel(state: WeatherState) {
-      btnWeather.textContent = `Počasí ${state.level} • ${formatTime(state.timeHours)}`;
-      if (weatherModal.classList.contains('hidden') === false && document.activeElement !== wxTimeInput) {
+      const prefix = state.liveMetar ? `METAR ${state.liveMetar.icao}` : `Počasí ${state.level}`;
+      btnWeather.textContent = `${prefix} • ${formatTime(state.timeHours)}`;
+      btnWeather.classList.toggle('active', Boolean(state.liveMetar));
+      if (!weatherModal.classList.contains('hidden') && document.activeElement !== wxTimeInput) {
         wxTimeInput.value = state.timeHours.toFixed(1);
         wxTimeLabel.textContent = formatTime(state.timeHours);
       }

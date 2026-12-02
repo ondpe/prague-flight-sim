@@ -13,6 +13,7 @@ import { InstrumentPanel } from './ui/instruments';
 import { buildTopBar, type StartPreset } from './ui/menu';
 import { NavMapPanel } from './ui/navMap';
 import { buildAirportsWorld } from './world/airportMesh';
+import { fetchLiveMetar, getPragueTimeHours } from './world/metar';
 import { buildPragueWorld } from './world/terrainMesh';
 import { WeatherSystem } from './world/weather';
 import type {
@@ -389,7 +390,16 @@ async function bootstrap(): Promise<void> {
       if (patch.windFromDeg !== undefined) weather.setWindFromDeg(patch.windFromDeg);
       if (patch.timeHours !== undefined) weather.setTimeHours(patch.timeHours);
       if (patch.timeScale !== undefined) weather.state.timeScale = patch.timeScale;
+      instruments.setQnh(weather.state.qnhHpa);
       topBarHandle.updateWeatherLabel(weather.state);
+    },
+    onLoadLiveMetar: async () => {
+      const metar = await fetchLiveMetar('LKPR');
+      const pragueNow = getPragueTimeHours();
+      weather.applyLiveMetar(metar, pragueNow);
+      instruments.setQnh(metar.qnhHpa);
+      topBarHandle.updateWeatherLabel(weather.state);
+      return metar;
     },
   });
 

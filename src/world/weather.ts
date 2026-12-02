@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { DEG_TO_RAD, KT_TO_MPS } from '../physics/atmosphere';
+import { metarToPreset, type ParsedMetar } from './metar';
 
 export interface WeatherPreset {
   level: number;
@@ -36,6 +37,10 @@ export interface WeatherState {
   timeHours: number;
   /** Time progression speed: 0 = paused, 1 = realtime, 60 = 1 min/sec */
   timeScale: number;
+  /** Barometric QNH pressure (hPa) */
+  qnhHpa: number;
+  /** Active live METAR report if synced */
+  liveMetar: ParsedMetar | null;
 }
 
 export interface WindSample {
@@ -66,8 +71,11 @@ export class WeatherSystem {
     windFromDeg: 250,
     timeHours: 14.5,
     timeScale: 1,
+    qnhHpa: 1013,
+    liveMetar: null,
   };
 
+  private metarOverride: WeatherPreset | null = null;
   private simTime = 0;
   private lightningFlash = 0;
   private nextLightningIn = 3;
@@ -173,11 +181,25 @@ export class WeatherSystem {
   }
 
   get preset(): WeatherPreset {
+    if (this.metarOverride) return this.metarOverride;
     return WEATHER_PRESETS[Math.max(0, Math.min(9, Math.round(this.state.level)))];
   }
 
   setLevel(level: number): void {
+    this.metarOverride = null;
+    this.state.liveMetar = null;
+    this.state.qnhHpa = 1013;
     this.state.level = Math.max(0, Math.min(9, Math.round(level)));
+  }
+
+  applyLiveMetar(metar: ParsedMetar, pragueTimeHours: number): void {
+    this.metarOverride = metarToPreset(metar, 364);
+    this.state.liveMetar = metar;
+    this.state.level = metar.estimatedLevel;
+    this.state.windFromDeg = metar.windFromDeg;
+    this.state.qnhHpa = metar.qnhHpa;
+    this.state.timeHours = ((pragueTimeHours % 24) + 24) % 24;
+    this.state.timeScale = 1;
   }
 
   setWindFromDeg(deg: number): void {
@@ -252,10 +274,16 @@ export class WeatherSystem {
     const p = this.preset;
     const h = this.state.timeHours;
 
-    // Solar elevation for Prague (~50°N, spring/autumn equinox-like comfortable day arc: sunrise ~6:00, sunset ~19:00)
-    const sunAngle = ((h - 12.5) / 12) * Math.PI; // 0 at 12:30 solar noon
-    const sunElev = Math.cos(sunAngle) * 0.92 - 0.14; // ~ +0.78 rad (+45°) noon, -0.14 twilight
-    const sunAz = ((h - 6) / 12) * Math.PI; // East (0) -> South (PI/2) -> West (PI)
+    // True seasonal solar elevation for Prague (50.1°N) based on current day of year
+    const now = new Date();
+    const startOfYear = new Date(now.getFullYear(), 0, 0);
+    const dayOfYear = Math.floor((now.getTime() - startOfYear.getTime()) / 86400000);
+    const latRad = 50.1 * DEG_TO_RAD;
+    const declRad = 23.44 * DEG_TO_RAD * Math.sin(((2 * Math.PI) / 365) * (dayOfYear - 81));
+    const hourAngle = ((h - 12.2) / 12) * Math.PI;
+    const sinElev = Math.sin(latRad) * Math.sin(declRad) + Math.cos(latRad) * Math.cos(declRad) * Math.cos(hourAngle);
+    const sunElev = Math.asin(Math.max(-1, Math.min(1, sinElev)));
+    const sunAz = ((h - 6) / 12) * Math.PI;
 
     const sunDirX = Math.cos(sunElev) * Math.cos(sunAz);
     const sunDirY = Math.sin(sunElev);

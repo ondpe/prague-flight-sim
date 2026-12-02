@@ -39,10 +39,12 @@ export class InstrumentPanel {
   private altShort!: SVGLineElement;
   private altLong!: SVGLineElement;
   private altText!: SVGTextElement;
+  private altQnhText!: SVGTextElement;
   private hdgCard!: SVGGElement;
   private hdgText!: SVGTextElement;
   private vsiNeedle!: SVGLineElement;
   private statusEl!: HTMLElement;
+  private currentQnhHpa = 1013;
 
   constructor(container: HTMLElement, spec: AircraftSpec) {
     this.container = container;
@@ -53,6 +55,13 @@ export class InstrumentPanel {
   setAircraft(spec: AircraftSpec): void {
     this.spec = spec;
     this.render();
+  }
+
+  setQnh(hpa: number): void {
+    this.currentQnhHpa = Math.round(hpa);
+    if (this.altQnhText) {
+      this.altQnhText.textContent = String(this.currentQnhHpa);
+    }
   }
 
   private render(): void {
@@ -177,7 +186,12 @@ export class InstrumentPanel {
     }
     // Kollsman QNH box
     g.appendChild(el('rect', { x: 75, y: 54, width: 25, height: 12, rx: 2, fill: '#1e293b', stroke: '#475569', 'stroke-width': 0.8 }));
-    g.appendChild(el('text', { x: 87.5, y: 63, fill: '#cbd5e1', 'font-size': 7, 'text-anchor': 'middle', 'font-family': 'monospace' }, '1013'));
+    this.altQnhText = el(
+      'text',
+      { x: 87.5, y: 63, fill: '#cbd5e1', 'font-size': 7, 'text-anchor': 'middle', 'font-family': 'monospace' },
+      String(this.currentQnhHpa),
+    );
+    g.appendChild(this.altQnhText);
 
     this.altText = el('text', { x: 60, y: 84, fill: '#6df5a0', 'font-size': 10, 'text-anchor': 'middle', 'font-family': 'monospace' }, '0');
     g.appendChild(this.altText);
