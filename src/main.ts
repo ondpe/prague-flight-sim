@@ -1,5 +1,9 @@
 import * as THREE from 'three';
 import cessna150Json from './aircraft/cessna150.json';
+import atecFaetaJson from './aircraft/atecFaeta.json';
+import eurostarJson from './aircraft/eurostar.json';
+import tlSiriusJson from './aircraft/tlSirius.json';
+import sharkUlJson from './aircraft/sharkUl.json';
 import bonanzaA36Json from './aircraft/bonanzaA36.json';
 import type { AircraftSpec } from './aircraft/types';
 import { EngineAudio } from './audio/engineSound';
@@ -37,6 +41,10 @@ import type {
 
 const AIRCRAFT_LIST: AircraftSpec[] = [
   cessna150Json as AircraftSpec,
+  atecFaetaJson as AircraftSpec,
+  eurostarJson as AircraftSpec,
+  tlSiriusJson as AircraftSpec,
+  sharkUlJson as AircraftSpec,
   bonanzaA36Json as AircraftSpec,
 ];
 
@@ -288,11 +296,13 @@ async function bootstrap(): Promise<void> {
     navMap?.setDestination(activeDestination);
   };
 
+  const groundSpawnOffset = () => Math.abs(currentSpec.gear[1]?.pos[1] ?? 1.22) + 0.14;
+
   const placeOnRunwayThreshold = (airport: AirportData, _runway: RunwayData, end: RunwayEndData) => {
     const rad = end.headingDeg * DEG_TO_RAD;
     const startX = end.x + Math.sin(rad) * 35;
     const startZ = end.z - Math.cos(rad) * 35;
-    const startY = terrain.sample(startX, startZ).heightM + 1.38;
+    const startY = terrain.sample(startX, startZ).heightM + groundSpawnOffset();
 
     currentPreset = {
       id: `custom_${airport.icao}_${end.ident}`,
@@ -315,7 +325,7 @@ async function bootstrap(): Promise<void> {
     const speedKt = preset.airborne
       ? Math.max(currentSpec.speedsKt.approach * 1.1, Math.min(currentSpec.speedsKt.cruise, preset.speedKt))
       : 0;
-    const startY = preset.airborne ? preset.y : terrain.sample(preset.x, preset.z).heightM + 1.38;
+    const startY = preset.airborne ? preset.y : terrain.sample(preset.x, preset.z).heightM + groundSpawnOffset();
     fdm.reset(
       preset.x,
       startY,
@@ -647,7 +657,13 @@ async function bootstrap(): Promise<void> {
       wind.speedKt,
     );
     navMap.updateAircraft(fdm.position.x, fdm.position.z, telemetry.headingDeg);
-    audio.update(telemetry.rpm, controls.state.engineOn && !fdm.crashed, telemetry.iasKt, telemetry.stallWarning);
+    audio.update(
+      telemetry.rpm,
+      controls.state.engineOn && !fdm.crashed,
+      telemetry.iasKt,
+      telemetry.stallWarning,
+      currentSpec.engine.maxRpm,
+    );
 
     renderer.render(scene, camera);
   }

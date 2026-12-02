@@ -89,17 +89,18 @@ export class EngineAudio {
     this.stallGain = stallGain;
   }
 
-  update(rpm: number, engineOn: boolean, iasKt: number, stallWarning: boolean): void {
+  update(rpm: number, engineOn: boolean, iasKt: number, stallWarning: boolean, maxRpm = 2750): void {
     if (!this.enabled || !this.ctx || !this.oscMain || !this.oscSub || !this.engineGain || !this.windGain || !this.stallGain) {
       return;
     }
     const t = this.ctx.currentTime;
-    // 4-cylinder 4-stroke firing frequency ~ RPM / 30 Hz
-    const freq = Math.max(18, rpm / 26);
+    // Account for Rotax 912 reduction gearbox (5500 RPM engine -> ~2260 RPM prop)
+    const propRpm = maxRpm > 3500 ? rpm * 0.45 : rpm;
+    const freq = Math.max(18, propRpm / 26);
     this.oscMain.frequency.setTargetAtTime(freq, t, 0.05);
     this.oscSub.frequency.setTargetAtTime(freq * 0.5, t, 0.05);
 
-    const engVol = engineOn ? 0.03 + Math.min(0.085, (rpm / 2800) * 0.085) : rpm > 100 ? 0.015 : 0;
+    const engVol = engineOn ? 0.03 + Math.min(0.085, (rpm / maxRpm) * 0.085) : rpm > 100 ? 0.015 : 0;
     this.engineGain.gain.setTargetAtTime(engVol, t, 0.06);
 
     const windVol = Math.min(0.06, Math.max(0, (iasKt - 25) / 140) * 0.06);
