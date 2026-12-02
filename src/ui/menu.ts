@@ -54,30 +54,44 @@ export function buildTopBar(
       <button id="btn-reset" class="bar-btn">Reset</button>
       <button id="btn-help" class="bar-btn">? Ovládání</button>
     </div>
-    <div id="pause-banner" class="pause-banner hidden">PAUZA [P]</div>
-    <div id="help-modal" class="help-modal hidden">
-      <div class="help-card">
-        <div class="help-header">
-          <strong>Ovládání simulátoru</strong>
-          <button id="btn-help-close" class="bar-btn">Zavřít</button>
-        </div>
-        <div class="help-grid">
-          <div><b>M</b></div><div>Zapnutí / vypnutí myši jako kniplu (Pointer Lock; případně Esc uvolní)</div>
-          <div><b>Šipky ↑ ↓ ← →</b></div><div>Fallback: ↓ přitáhnout, ↑ potlačit, ←/→ náklon (roll)</div>
-          <div><b>C</b></div><div>Vycentrování virtuálního kniplu</div>
-          <div><b>0</b></div><div>Vypnutí / zapnutí motoru</div>
-          <div><b>1 – 9</b></div><div>Tah motoru (1 = volnoběh, 9 = plný plyn)</div>
-          <div><b>A / D</b></div><div>Směrovka (yaw) a řízení příďového kola na zemi</div>
-          <div><b>W / S / kolečko</b></div><div>Trim výškovky (W dolů, S nahoru)</div>
-          <div><b>F / R</b></div><div>Klapky: F vysunout +1, R stáhnout −1</div>
-          <div><b>G</b></div><div>Podvozek (u letadel se zatahovacím podvozkem)</div>
-          <div><b>, / .</b></div><div>Levá / pravá brzda (nebo symetrická brzda)</div>
-          <div><b>Mezerník</b></div><div>Parkovací brzda (zapnout / vypnout)</div>
-          <div><b>P / Backspace</b></div><div>Pauza / Reset na zvolenou startovní pozici</div>
-        </div>
+  `;
+
+  // Mount overlays directly on document.body so #top-bar's backdrop-filter doesn't trap position:fixed
+  document.getElementById('pause-banner')?.remove();
+  document.getElementById('help-modal')?.remove();
+
+  const pauseBanner = document.createElement('div');
+  pauseBanner.id = 'pause-banner';
+  pauseBanner.className = 'pause-banner hidden';
+  pauseBanner.textContent = 'PAUZA [P]';
+  document.body.appendChild(pauseBanner);
+
+  const helpModal = document.createElement('div');
+  helpModal.id = 'help-modal';
+  helpModal.className = 'help-modal hidden';
+  helpModal.innerHTML = `
+    <div class="help-card">
+      <div class="help-header">
+        <strong>Ovládání simulátoru</strong>
+        <button id="btn-help-close" class="bar-btn">Zavřít</button>
+      </div>
+      <div class="help-grid">
+        <div><b>M</b></div><div>Zapnutí / vypnutí myši jako kniplu (Pointer Lock; případně Esc uvolní)</div>
+        <div><b>Šipky ↑ ↓ ← →</b></div><div>Fallback: ↓ přitáhnout, ↑ potlačit, ←/→ náklon (roll)</div>
+        <div><b>C</b></div><div>Vycentrování virtuálního kniplu</div>
+        <div><b>0</b></div><div>Vypnutí / zapnutí motoru</div>
+        <div><b>1 – 9</b></div><div>Tah motoru (1 = volnoběh, 9 = plný plyn)</div>
+        <div><b>A / D</b></div><div>Směrovka (yaw) a řízení příďového kola na zemi</div>
+        <div><b>W / S / kolečko</b></div><div>Trim výškovky (W dolů, S nahoru)</div>
+        <div><b>F / R</b></div><div>Klapky: F vysunout +1, R stáhnout −1</div>
+        <div><b>G</b></div><div>Podvozek (u letadel se zatahovacím podvozkem)</div>
+        <div><b>, / .</b></div><div>Levá / pravá brzda (nebo symetrická brzda)</div>
+        <div><b>Mezerník</b></div><div>Parkovací brzda (zapnout / vypnout)</div>
+        <div><b>P / Backspace</b></div><div>Pauza / Reset na zvolenou startovní pozici</div>
       </div>
     </div>
   `;
+  document.body.appendChild(helpModal);
 
   const selAircraft = container.querySelector('#sel-aircraft') as HTMLSelectElement;
   for (const a of aircraftList) {
@@ -150,16 +164,22 @@ export function buildTopBar(
     callbacks.onReset();
   });
 
-  const helpModal = container.querySelector('#help-modal') as HTMLElement;
   const btnHelp = container.querySelector('#btn-help') as HTMLButtonElement;
-  const btnHelpClose = container.querySelector('#btn-help-close') as HTMLButtonElement;
+  const btnHelpClose = helpModal.querySelector('#btn-help-close') as HTMLButtonElement;
+  const closeHelp = () => helpModal.classList.add('hidden');
   btnHelp.addEventListener('click', () => {
     helpModal.classList.toggle('hidden');
     btnHelp.blur();
   });
-  btnHelpClose.addEventListener('click', () => helpModal.classList.add('hidden'));
-
-  const pauseBanner = container.querySelector('#pause-banner') as HTMLElement;
+  btnHelpClose.addEventListener('click', closeHelp);
+  helpModal.addEventListener('click', (e) => {
+    if (e.target === helpModal) closeHelp();
+  });
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'Escape' && !helpModal.classList.contains('hidden')) {
+      closeHelp();
+    }
+  });
 
   return {
     setIlsValue(id: string | null) {
