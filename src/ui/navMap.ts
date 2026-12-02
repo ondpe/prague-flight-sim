@@ -2,6 +2,7 @@ import { DEG_TO_RAD, M_TO_FT, M_TO_NM, RAD_TO_DEG } from '../physics/atmosphere'
 import type { TerrainQuery } from '../physics/terrainQuery';
 import type {
   AirportData,
+  AirportGroundData,
   AirspaceData,
   FlightDestination,
   LanduseData,
@@ -24,29 +25,72 @@ interface ThresholdCandidate {
   distPx: number;
 }
 
+interface IndexedPoly {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  pts: number[];
+}
+
+function indexPolygons(list: number[][], minSpanM: number): IndexedPoly[] {
+  const out: IndexedPoly[] = [];
+  for (let i = 0; i < list.length; i++) {
+    const pts = list[i];
+    if (pts.length < 6) continue;
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (let k = 0; k < pts.length; k += 2) {
+      const x = pts[k], z = pts[k + 1];
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+    }
+    if (maxX - minX < minSpanM && maxZ - minZ < minSpanM) continue;
+    out.push({ minX, maxX, minZ, maxZ, pts });
+  }
+  return out;
+}
+
+/**
+ * High-performance two-layer cached Navigation Map (toggled with N).
+ * - Static base layer (`baseCanvas`) caches major rivers, cities, motorways/trunks, airspaces,
+ *   airports, runways, and airport taxiways — redrawn ONLY when panning/zooming/toggling.
+ * - Live overlay redraws only the aircraft icon, trail, and route line (~0.15 ms/frame).
+ */
 export class NavMapPanel {
   private readonly drawer: HTMLElement;
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
+  private readonly baseCanvas: HTMLCanvasElement;
+  private readonly baseCtx: CanvasRenderingContext2D;
   private readonly ctxMenu: HTMLElement;
   private readonly footerEl: HTMLElement;
 
   private readonly meta: RegionMetadata;
   private readonly terrain: TerrainQuery;
   private readonly airports: AirportData[];
-  private readonly landuse: LanduseData;
   private readonly airspaces: AirspaceData[];
+  private readonly groundData: AirportGroundData;
   private readonly callbacks: NavMapCallbacks;
+
+  // Pre-filtered lightweight infrastructure for ultra-fast map redraws
+  private readonly majorWater: IndexedPoly[];
+  private readonly majorUrban: IndexedPoly[];
+  private readonly mainHighways: IndexedPoly[];
 
   open = false;
   private showAirspaces = true;
   private showRoads = true;
   private followAircraft = false;
+  private baseDirty = true;
 
-  /** Map view center in world ENU meters (X east, Z south) & scale (pixels per meter) */
   private viewX = 0;
   private viewZ = 0;
-  private pxPerM = 0.0042; // starts zoomed comfortably around Greater Prague (~95 km across)
+  private pxPerM = 0.0042;
+  private cssW = 400;
+  private cssH = 400;
+  private dpr = 1;
 
   private dragging = false;
   private dragStartX = 0;
@@ -57,6 +101,7 @@ export class NavMapPanel {
   private aircraftX = 0;
   private aircraftZ = 0;
   private aircraftHeadingDeg = 0;
+  private lastDynamicDrawMs = 0;
   private readonly trail: [number, number][] = [];
   private destination: FlightDestination | null = null;
   private cursorInfo = 'Pravý klik: přesun / start / cíl (ILS)';
@@ -70,15 +115,34 @@ export class NavMapPanel {
     airports: AirportData[],
     landuse: LanduseData,
     airspaces: AirspaceData[],
+    groundData: AirportGroundData,
     callbacks: NavMapCallbacks,
   ) {
     this.meta = meta;
     this.terrain = terrain;
     this.airports = airports;
-    this.landuse = landuse;
     this.airspaces = airspaces;
+    this.groundData = groundData;
     this.callbacks = callbacks;
     this.mPerLon = 111320 * Math.cos((meta.originLat * Math.PI) / 180);
+
+    // Pre-index only significant map infrastructure (skips 5k forests & 11k minor roads!)
+    this.majorWater = indexPolygons(landuse.water, 260);
+    this.majorUrban = indexPolygons(landuse.urban, 650);
+    this.mainHighways = [];
+    for (const r of landuse.roads) {
+      if (r.c !== 'm' && r.c !== 't') continue;
+      if (r.p.length < 4) continue;
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (let k = 0; k < r.p.length; k += 2) {
+        const x = r.p[k], z = r.p[k + 1];
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (z < minZ) minZ = z;
+        if (z > maxZ) maxZ = z;
+      }
+      this.mainHighways.push({ minX, maxX, minZ, maxZ, pts: r.p });
+    }
 
     document.getElementById('nav-drawer')?.remove();
     document.getElementById('nav-context-menu')?.remove();
@@ -90,13 +154,13 @@ export class NavMapPanel {
       <div class="nav-header">
         <div>
           <strong>Navigační mapa [N]</strong>
-          <span class="nav-sub">200 × 200 km • ČR prostory</span>
+          <span class="nav-sub">200 × 200 km • ČR prostory & dráhy</span>
         </div>
         <button id="nav-close-btn" class="bar-btn">Zavřít</button>
       </div>
       <div class="nav-toolbar">
         <label class="nav-check"><input type="checkbox" id="nav-chk-asp" checked /> Prostory</label>
-        <label class="nav-check"><input type="checkbox" id="nav-chk-rds" checked /> Silnice</label>
+        <label class="nav-check"><input type="checkbox" id="nav-chk-rds" checked /> Dálnice</label>
         <label class="nav-check"><input type="checkbox" id="nav-chk-flw" /> Sledovat</label>
         <button id="nav-btn-center" class="bar-btn">Na letadlo</button>
         <button id="nav-btn-all" class="bar-btn">Celá oblast</button>
@@ -115,6 +179,8 @@ export class NavMapPanel {
 
     this.canvas = this.drawer.querySelector('#nav-canvas') as HTMLCanvasElement;
     this.ctx = this.canvas.getContext('2d')!;
+    this.baseCanvas = document.createElement('canvas');
+    this.baseCtx = this.baseCanvas.getContext('2d')!;
     this.footerEl = this.drawer.querySelector('#nav-footer') as HTMLElement;
 
     this.bindUi();
@@ -133,13 +199,14 @@ export class NavMapPanel {
       this.hideContextMenu();
     } else {
       this.resizeCanvas();
-      this.draw();
+      this.baseDirty = true;
+      this.renderFrame(true);
     }
   }
 
   setDestination(dest: FlightDestination | null): void {
     this.destination = dest;
-    if (this.open) this.draw();
+    if (this.open) this.renderFrame(true);
   }
 
   clearTrail(): void {
@@ -152,20 +219,29 @@ export class NavMapPanel {
     this.aircraftHeadingDeg = headingDeg;
 
     const last = this.trail[this.trail.length - 1];
-    if (!last || Math.hypot(x - last[0], z - last[1]) > 250) {
+    if (!last || Math.hypot(x - last[0], z - last[1]) > 280) {
       this.trail.push([x, z]);
-      if (this.trail.length > 600) this.trail.shift();
+      if (this.trail.length > 450) this.trail.shift();
     }
+
+    if (!this.open) return;
+
+    const now = performance.now();
+    // Throttle routine live map overlay to ~12 Hz (~0.15 ms per update -> zero FPS impact!)
+    if (now - this.lastDynamicDrawMs < 80) return;
+    this.lastDynamicDrawMs = now;
 
     if (this.followAircraft) {
-      this.viewX = x;
-      this.viewZ = z;
+      const movedPx = Math.hypot((x - this.viewX) * this.pxPerM, (z - this.viewZ) * this.pxPerM);
+      if (movedPx > 14) {
+        this.viewX = x;
+        this.viewZ = z;
+        this.baseDirty = true;
+      }
     }
 
-    if (this.open) {
-      this.draw();
-      this.updateFooter();
-    }
+    this.renderFrame(false);
+    this.updateFooter();
   }
 
   private bindUi(): void {
@@ -174,44 +250,49 @@ export class NavMapPanel {
     );
     (this.drawer.querySelector('#nav-chk-asp') as HTMLInputElement).addEventListener('change', (e) => {
       this.showAirspaces = (e.target as HTMLInputElement).checked;
-      this.draw();
+      this.baseDirty = true;
+      this.renderFrame(true);
     });
     (this.drawer.querySelector('#nav-chk-rds') as HTMLInputElement).addEventListener('change', (e) => {
       this.showRoads = (e.target as HTMLInputElement).checked;
-      this.draw();
+      this.baseDirty = true;
+      this.renderFrame(true);
     });
     (this.drawer.querySelector('#nav-chk-flw') as HTMLInputElement).addEventListener('change', (e) => {
       this.followAircraft = (e.target as HTMLInputElement).checked;
       if (this.followAircraft) {
         this.viewX = this.aircraftX;
         this.viewZ = this.aircraftZ;
-        this.draw();
+        this.baseDirty = true;
+        this.renderFrame(true);
       }
     });
     (this.drawer.querySelector('#nav-btn-center') as HTMLButtonElement).addEventListener('click', () => {
       this.viewX = this.aircraftX;
       this.viewZ = this.aircraftZ;
       this.pxPerM = Math.max(this.pxPerM, 0.012);
-      this.draw();
+      this.baseDirty = true;
+      this.renderFrame(true);
     });
     (this.drawer.querySelector('#nav-btn-all') as HTMLButtonElement).addEventListener('click', () => {
       this.followAircraft = false;
       (this.drawer.querySelector('#nav-chk-flw') as HTMLInputElement).checked = false;
       this.viewX = 0;
       this.viewZ = 0;
-      const minDim = Math.min(this.canvas.clientWidth || 400, this.canvas.clientHeight || 400);
+      const minDim = Math.min(this.cssW || 400, this.cssH || 400);
       this.pxPerM = (minDim * 0.92) / (this.meta.halfSizeM * 2);
-      this.draw();
+      this.baseDirty = true;
+      this.renderFrame(true);
     });
 
     window.addEventListener('resize', () => {
       if (this.open) {
         this.resizeCanvas();
-        this.draw();
+        this.baseDirty = true;
+        this.renderFrame(true);
       }
     });
 
-    // Pan with left drag
     this.canvas.addEventListener('mousedown', (e) => {
       if (e.button !== 0) return;
       this.hideContextMenu();
@@ -230,7 +311,8 @@ export class NavMapPanel {
         const dy = e.clientY - this.dragStartY;
         this.viewX = this.dragOriginViewX - dx / this.pxPerM;
         this.viewZ = this.dragOriginViewZ - dy / this.pxPerM;
-        this.draw();
+        this.baseDirty = true;
+        this.renderFrame(true);
       } else if (this.open && e.target === this.canvas) {
         const [wx, wz] = this.clientToWorld(e.clientX, e.clientY);
         const lat = this.meta.originLat + -wz / this.mPerLat;
@@ -245,7 +327,6 @@ export class NavMapPanel {
       this.dragging = false;
     });
 
-    // Smooth cursor-centered wheel zoom
     this.canvas.addEventListener(
       'wheel',
       (e) => {
@@ -253,16 +334,16 @@ export class NavMapPanel {
         this.hideContextMenu();
         const [wxBefore, wzBefore] = this.clientToWorld(e.clientX, e.clientY);
         const factor = e.deltaY < 0 ? 1.24 : 1 / 1.24;
-        this.pxPerM = Math.max(0.0014, Math.min(0.18, this.pxPerM * factor));
+        this.pxPerM = Math.max(0.0014, Math.min(0.22, this.pxPerM * factor));
         const [wxAfter, wzAfter] = this.clientToWorld(e.clientX, e.clientY);
         this.viewX += wxBefore - wxAfter;
         this.viewZ += wzBefore - wzAfter;
-        this.draw();
+        this.baseDirty = true;
+        this.renderFrame(true);
       },
       { passive: false },
     );
 
-    // Right-click context menu on map
     this.canvas.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       const [wx, wz] = this.clientToWorld(e.clientX, e.clientY);
@@ -280,16 +361,22 @@ export class NavMapPanel {
     const wrap = this.canvas.parentElement;
     if (!wrap) return;
     const rect = wrap.getBoundingClientRect();
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    this.canvas.width = Math.max(1, Math.floor(rect.width * dpr));
-    this.canvas.height = Math.max(1, Math.floor(rect.height * dpr));
-    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.cssW = Math.max(1, Math.floor(rect.width));
+    this.cssH = Math.max(1, Math.floor(rect.height));
+    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+    this.canvas.width = Math.floor(this.cssW * this.dpr);
+    this.canvas.height = Math.floor(this.cssH * this.dpr);
+    this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+
+    this.baseCanvas.width = this.canvas.width;
+    this.baseCanvas.height = this.canvas.height;
+    this.baseCtx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    this.baseDirty = true;
   }
 
   private worldToScreen(wx: number, wz: number): [number, number] {
-    const w = this.canvas.clientWidth;
-    const h = this.canvas.clientHeight;
-    return [w * 0.5 + (wx - this.viewX) * this.pxPerM, h * 0.5 + (wz - this.viewZ) * this.pxPerM];
+    return [this.cssW * 0.5 + (wx - this.viewX) * this.pxPerM, this.cssH * 0.5 + (wz - this.viewZ) * this.pxPerM];
   }
 
   private clientToWorld(clientX: number, clientY: number): [number, number] {
@@ -412,52 +499,43 @@ export class NavMapPanel {
     `;
   }
 
-  private draw(): void {
-    const ctx = this.ctx;
-    const w = this.canvas.clientWidth;
-    const h = this.canvas.clientHeight;
+  /** Render static infrastructure & aviation chart onto offscreen baseCanvas ONLY when camera/layers change */
+  private redrawBase(): void {
+    const ctx = this.baseCtx;
+    const w = this.cssW;
+    const h = this.cssH;
     if (w <= 0 || h <= 0) return;
 
-    // Background (dark tactical VFR chart base)
-    ctx.fillStyle = '#121b22';
+    ctx.fillStyle = '#0f171e';
     ctx.fillRect(0, 0, w, h);
 
-    // Visible world bounds for fast culling
-    const pad = 2000;
+    const pad = 2500;
     const minWX = this.viewX - (w * 0.5) / this.pxPerM - pad;
     const maxWX = this.viewX + (w * 0.5) / this.pxPerM + pad;
     const minWZ = this.viewZ - (h * 0.5) / this.pxPerM - pad;
     const maxWZ = this.viewZ + (h * 0.5) / this.pxPerM + pad;
 
-    // Region boundary box (200x200 km)
+    // 200x200 km region box
     const [bx0, bz0] = this.worldToScreen(-this.meta.halfSizeM, -this.meta.halfSizeM);
     const [bx1, bz1] = this.worldToScreen(this.meta.halfSizeM, this.meta.halfSizeM);
-    ctx.fillStyle = '#172326';
+    ctx.fillStyle = '#152026';
     ctx.fillRect(bx0, bz0, bx1 - bx0, bz1 - bz0);
-    ctx.strokeStyle = 'rgba(148,163,184,0.35)';
+    ctx.strokeStyle = 'rgba(148,163,184,0.32)';
     ctx.lineWidth = 1;
     ctx.strokeRect(bx0, bz0, bx1 - bx0, bz1 - bz0);
 
-    const drawPolys = (list: number[][], fill: string) => {
+    // 1. Major urban silhouettes & major rivers/lakes (fast bbox-culled)
+    const drawIndexed = (list: IndexedPoly[], fill: string) => {
       ctx.fillStyle = fill;
       ctx.beginPath();
       for (let i = 0; i < list.length; i++) {
-        const flat = list[i];
-        if (flat.length < 6) continue;
-        // Quick first-vertex + bbox rough cull
-        let vis = false;
-        for (let k = 0; k < flat.length; k += 2) {
-          const x = flat[k], z = flat[k + 1];
-          if (x >= minWX && x <= maxWX && z >= minWZ && z <= maxWZ) {
-            vis = true;
-            break;
-          }
-        }
-        if (!vis) continue;
-        const [sx0, sy0] = this.worldToScreen(flat[0], flat[1]);
+        const p = list[i];
+        if (p.maxX < minWX || p.minX > maxWX || p.maxZ < minWZ || p.minZ > maxWZ) continue;
+        const pts = p.pts;
+        const [sx0, sy0] = this.worldToScreen(pts[0], pts[1]);
         ctx.moveTo(sx0, sy0);
-        for (let k = 2; k < flat.length; k += 2) {
-          const [sx, sy] = this.worldToScreen(flat[k], flat[k + 1]);
+        for (let k = 2; k < pts.length; k += 2) {
+          const [sx, sy] = this.worldToScreen(pts[k], pts[k + 1]);
           ctx.lineTo(sx, sy);
         }
         ctx.closePath();
@@ -465,49 +543,70 @@ export class NavMapPanel {
       ctx.fill();
     };
 
-    // 1. Landuse layers
-    drawPolys(this.landuse.forest, '#1b3123');
-    drawPolys(this.landuse.urban, '#2d2b2b');
-    drawPolys(this.landuse.water, '#1d4d73');
-    drawPolys(this.landuse.aeroway, '#3c4550');
+    drawIndexed(this.majorUrban, '#25262a');
+    drawIndexed(this.majorWater, '#1b496e');
 
-    // 2. Roads
+    // 2. Main highways (motorways & trunks only — ultra fast)
     if (this.showRoads) {
-      const roadStyles: Record<'m' | 't' | 'p' | 's', { color: string; width: number; minZoom: number }> = {
-        m: { color: 'rgba(245, 158, 11, 0.58)', width: 1.6, minZoom: 0 },
-        t: { color: 'rgba(234, 179, 8, 0.42)', width: 1.2, minZoom: 0.0025 },
-        p: { color: 'rgba(203, 213, 225, 0.28)', width: 0.9, minZoom: 0.005 },
-        s: { color: 'rgba(148, 163, 184, 0.22)', width: 0.7, minZoom: 0.015 },
-      };
-      for (const cls of ['s', 'p', 't', 'm'] as const) {
-        const st = roadStyles[cls];
-        if (this.pxPerM < st.minZoom) continue;
-        ctx.strokeStyle = st.color;
-        ctx.lineWidth = st.width;
-        ctx.beginPath();
-        for (let i = 0; i < this.landuse.roads.length; i++) {
-          const r = this.landuse.roads[i];
-          if (r.c !== cls) continue;
-          const pts = r.p;
-          if (pts.length < 4) continue;
-          const [sx0, sy0] = this.worldToScreen(pts[0], pts[1]);
-          ctx.moveTo(sx0, sy0);
-          for (let k = 2; k < pts.length; k += 2) {
-            const [sx, sy] = this.worldToScreen(pts[k], pts[k + 1]);
-            ctx.lineTo(sx, sy);
-          }
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.45)';
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      for (let i = 0; i < this.mainHighways.length; i++) {
+        const r = this.mainHighways[i];
+        if (r.maxX < minWX || r.minX > maxWX || r.maxZ < minWZ || r.minZ > maxWZ) continue;
+        const pts = r.pts;
+        const [sx0, sy0] = this.worldToScreen(pts[0], pts[1]);
+        ctx.moveTo(sx0, sy0);
+        for (let k = 2; k < pts.length; k += 2) {
+          const [sx, sy] = this.worldToScreen(pts[k], pts[k + 1]);
+          ctx.lineTo(sx, sy);
         }
-        ctx.stroke();
       }
+      ctx.stroke();
     }
 
-    // 3. Czech Airspaces
+    // 3. Detailed airport aprons & taxiways when zoomed in near an airport
+    if (this.pxPerM >= 0.015) {
+      ctx.fillStyle = '#47505c';
+      ctx.beginPath();
+      for (const apr of this.groundData.aprons) {
+        const pts = apr.pts;
+        if (pts.length < 6) continue;
+        if (pts[0] < minWX - 2000 || pts[0] > maxWX + 2000 || pts[1] < minWZ - 2000 || pts[1] > maxWZ + 2000) continue;
+        const [sx0, sy0] = this.worldToScreen(pts[0], pts[1]);
+        ctx.moveTo(sx0, sy0);
+        for (let k = 2; k < pts.length; k += 2) {
+          const [sx, sy] = this.worldToScreen(pts[k], pts[k + 1]);
+          ctx.lineTo(sx, sy);
+        }
+        ctx.closePath();
+      }
+      ctx.fill();
+
+      ctx.strokeStyle = '#94a3b8';
+      ctx.lineWidth = Math.max(1.1, 12 * this.pxPerM);
+      ctx.beginPath();
+      for (const tw of this.groundData.taxiways) {
+        const pts = tw.pts;
+        if (pts.length < 4) continue;
+        if (pts[0] < minWX - 2000 || pts[0] > maxWX + 2000 || pts[1] < minWZ - 2000 || pts[1] > maxWZ + 2000) continue;
+        const [sx0, sy0] = this.worldToScreen(pts[0], pts[1]);
+        ctx.moveTo(sx0, sy0);
+        for (let k = 2; k < pts.length; k += 2) {
+          const [sx, sy] = this.worldToScreen(pts[k], pts[k + 1]);
+          ctx.lineTo(sx, sy);
+        }
+      }
+      ctx.stroke();
+    }
+
+    // 4. Czech Airspaces
     if (this.showAirspaces) {
       for (const asp of this.airspaces) {
         const pts = asp.pts;
         if (pts.length < 6) continue;
         let stroke = 'rgba(56, 189, 248, 0.55)';
-        let fill = 'rgba(56, 189, 248, 0.06)';
+        let fill = 'rgba(56, 189, 248, 0.05)';
         let dash: number[] = [];
 
         if (asp.cls === 'CTR') {
@@ -515,22 +614,22 @@ export class NavMapPanel {
           fill = 'rgba(59, 130, 246, 0.14)';
           dash = [6, 4];
         } else if (asp.cls === 'TMA' || asp.cls === 'C' || asp.cls === 'D') {
-          stroke = 'rgba(56, 189, 248, 0.5)';
-          fill = 'rgba(56, 189, 248, 0.04)';
+          stroke = 'rgba(56, 189, 248, 0.45)';
+          fill = 'rgba(56, 189, 248, 0.03)';
         } else if (asp.cls === 'P') {
           stroke = 'rgba(239, 68, 68, 0.95)';
           fill = 'rgba(239, 68, 68, 0.22)';
         } else if (asp.cls === 'R') {
-          stroke = 'rgba(249, 115, 22, 0.8)';
-          fill = 'rgba(249, 115, 22, 0.12)';
+          stroke = 'rgba(249, 115, 22, 0.78)';
+          fill = 'rgba(249, 115, 22, 0.1)';
           dash = [5, 3];
         } else if (asp.cls === 'Q') {
-          stroke = 'rgba(192, 132, 252, 0.65)';
-          fill = 'rgba(192, 132, 252, 0.08)';
+          stroke = 'rgba(192, 132, 252, 0.62)';
+          fill = 'rgba(192, 132, 252, 0.07)';
           dash = [3, 4];
         } else {
-          stroke = 'rgba(45, 212, 191, 0.45)';
-          fill = 'rgba(45, 212, 191, 0.05)';
+          stroke = 'rgba(45, 212, 191, 0.42)';
+          fill = 'rgba(45, 212, 191, 0.04)';
           dash = [2, 3];
         }
 
@@ -551,8 +650,7 @@ export class NavMapPanel {
         ctx.stroke();
         ctx.restore();
 
-        // Airspace label for CTR/P/TMA when reasonably zoomed
-        if (this.pxPerM >= 0.004 && (asp.cls === 'CTR' || asp.cls === 'P' || (asp.cls === 'TMA' && this.pxPerM >= 0.0055))) {
+        if (this.pxPerM >= 0.004 && (asp.cls === 'CTR' || asp.cls === 'P' || (asp.cls === 'TMA' && this.pxPerM >= 0.006))) {
           const [lx, ly] = this.worldToScreen(asp.cx, asp.cz);
           if (lx > -40 && lx < w + 40 && ly > -20 && ly < h + 20) {
             ctx.fillStyle = stroke;
@@ -566,7 +664,7 @@ export class NavMapPanel {
       }
     }
 
-    // 4. Airports, runways, ILS approach feathers & threshold markers
+    // 5. Airports, runways, ILS feathers & thresholds
     for (const ap of this.airports) {
       const [ax, ay] = this.worldToScreen(ap.x, ap.z);
       if (ax < -80 || ax > w + 80 || ay < -80 || ay > h + 80) continue;
@@ -579,7 +677,6 @@ export class NavMapPanel {
         const [x0, y0] = this.worldToScreen(e0.x, e0.z);
         const [x1, y1] = this.worldToScreen(e1.x, e1.z);
 
-        // Draw ILS approach feathers (8 NM magenta cone)
         for (const end of rwy.ends) {
           if (!end.ils) continue;
           const rad = end.headingDeg * DEG_TO_RAD;
@@ -612,7 +709,6 @@ export class NavMapPanel {
           ctx.stroke();
         }
 
-        // Runway strip
         ctx.strokeStyle = rwy.surface === 'paved' ? '#f8fafc' : '#86efac';
         ctx.lineWidth = Math.max(2.2, rwy.widthM * this.pxPerM);
         ctx.beginPath();
@@ -620,7 +716,6 @@ export class NavMapPanel {
         ctx.lineTo(x1, y1);
         ctx.stroke();
 
-        // Threshold dots & ident labels when zoomed in
         if (this.pxPerM >= 0.008) {
           for (const end of rwy.ends) {
             const [ex, ey] = this.worldToScreen(end.x, end.z);
@@ -638,7 +733,6 @@ export class NavMapPanel {
         }
       }
 
-      // Airport symbol & ICAO label
       ctx.strokeStyle = hasIls ? '#f0abfc' : hasPaved ? '#e2e8f0' : '#86efac';
       ctx.lineWidth = 1.4;
       ctx.beginPath();
@@ -653,7 +747,43 @@ export class NavMapPanel {
       }
     }
 
-    // 5. Active destination direct-to route line
+    // Scale bar baked into static base layer
+    const targetBarPx = 80;
+    const rawNm = (targetBarPx / this.pxPerM) * M_TO_NM;
+    const niceSteps = [0.2, 0.5, 1, 2, 5, 10, 20, 50];
+    const barNm = niceSteps.find((s) => s >= rawNm * 0.7) ?? 50;
+    const barPx = (barNm / M_TO_NM) * this.pxPerM;
+    ctx.fillStyle = 'rgba(11,16,24,0.75)';
+    ctx.fillRect(10, h - 26, Math.max(58, barPx + 16), 18);
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(18, h - 14);
+    ctx.lineTo(18 + barPx, h - 14);
+    ctx.stroke();
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = '10px monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText(`${barNm} NM`, 18, h - 17);
+
+    this.baseDirty = false;
+  }
+
+  /** Fast composite frame: blit cached baseCanvas + draw live trail, route line, and aircraft icon */
+  private renderFrame(forceBase: boolean): void {
+    if (forceBase || this.baseDirty) {
+      this.redrawBase();
+    }
+
+    const ctx = this.ctx;
+    const w = this.cssW;
+    const h = this.cssH;
+    if (w <= 0 || h <= 0) return;
+
+    // 1. Single fast blit of cached static aviation chart
+    ctx.drawImage(this.baseCanvas, 0, 0, w, h);
+
+    // 2. Active destination direct-to route line
     if (this.destination) {
       const [px, py] = this.worldToScreen(this.aircraftX, this.aircraftZ);
       const [dx, dy] = this.worldToScreen(this.destination.x, this.destination.z);
@@ -674,7 +804,7 @@ export class NavMapPanel {
       ctx.stroke();
     }
 
-    // 6. Flight trail
+    // 3. Flight trail
     if (this.trail.length >= 2) {
       ctx.strokeStyle = 'rgba(109, 245, 160, 0.55)';
       ctx.lineWidth = 1.6;
@@ -688,7 +818,7 @@ export class NavMapPanel {
       ctx.stroke();
     }
 
-    // 7. Live Aircraft Icon
+    // 4. Live aircraft symbol
     const [acX, acY] = this.worldToScreen(this.aircraftX, this.aircraftZ);
     ctx.save();
     ctx.translate(acX, acY);
@@ -717,24 +847,5 @@ export class NavMapPanel {
     ctx.fill();
     ctx.stroke();
     ctx.restore();
-
-    // Scale bar bottom-left of canvas
-    const targetBarPx = 80;
-    const rawNm = (targetBarPx / this.pxPerM) * M_TO_NM;
-    const niceSteps = [0.2, 0.5, 1, 2, 5, 10, 20, 50];
-    const barNm = niceSteps.find((s) => s >= rawNm * 0.7) ?? 50;
-    const barPx = (barNm / M_TO_NM) * this.pxPerM;
-    ctx.fillStyle = 'rgba(11,16,24,0.72)';
-    ctx.fillRect(10, h - 26, Math.max(58, barPx + 16), 18);
-    ctx.strokeStyle = '#cbd5e1';
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.moveTo(18, h - 14);
-    ctx.lineTo(18 + barPx, h - 14);
-    ctx.stroke();
-    ctx.fillStyle = '#e2e8f0';
-    ctx.font = '10px monospace';
-    ctx.textAlign = 'left';
-    ctx.fillText(`${barNm} NM`, 18, h - 17);
   }
 }

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import earcut from 'earcut';
 import type { LanduseData } from './types';
 import type { TerrainQuery } from '../physics/terrainQuery';
+import { appendSmoothRibbon } from './ribbon';
 
 function makeFlatColoredTerrain(terrain: TerrainQuery): THREE.Mesh {
   const { halfSizeM, gridSize, stepM } = terrain.meta;
@@ -147,7 +148,7 @@ function buildPolygonLayer(
   return new THREE.Mesh(geom, mat);
 }
 
-/** Build crisp multi-tier flat ribbon polygons for motorways, trunks, primary & secondary roads */
+/** Build smooth, seamless miter-joined curve ribbons for motorways, trunks, primary & secondary roads */
 function buildRoadsLayer(roads: LanduseData['roads'], terrain: TerrainQuery): THREE.Group {
   const group = new THREE.Group();
   const tiers: {
@@ -156,49 +157,30 @@ function buildRoadsLayer(roads: LanduseData['roads'], terrain: TerrainQuery): TH
     yOff: number;
     color: string;
     offset: number;
+    smoothIters: number;
   }[] = [
-    { key: 's', halfW: 5.5, yOff: 0.65, color: '#7c818a', offset: -4 },
-    { key: 'p', halfW: 8.0, yOff: 0.72, color: '#6b7078', offset: -4 },
-    { key: 't', halfW: 11.5, yOff: 0.78, color: '#585e68', offset: -5 },
-    { key: 'm', halfW: 15.0, yOff: 0.85, color: '#474d56', offset: -5 },
+    { key: 's', halfW: 5.5, yOff: 0.65, color: '#7c818a', offset: -4, smoothIters: 1 },
+    { key: 'p', halfW: 8.0, yOff: 0.72, color: '#6b7078', offset: -4, smoothIters: 1 },
+    { key: 't', halfW: 11.5, yOff: 0.78, color: '#585e68', offset: -5, smoothIters: 2 },
+    { key: 'm', halfW: 14.5, yOff: 0.85, color: '#474d56', offset: -5, smoothIters: 2 },
   ];
 
   const buckets: Record<'m' | 't' | 'p' | 's', number[]> = { m: [], t: [], p: [], s: [] };
+  const tierMap = new Map(tiers.map((t) => [t.key, t]));
 
   for (const road of roads) {
-    const pts = road.p;
-    if (pts.length < 4) continue;
-    const tier = tiers.find((t) => t.key === road.c);
+    if (road.p.length < 4) continue;
+    const tier = tierMap.get(road.c);
     if (!tier) continue;
-    const out = buckets[road.c];
-    const halfW = tier.halfW;
     const yOff = tier.yOff;
-
-    for (let i = 0; i < pts.length - 2; i += 2) {
-      const x0 = pts[i], z0 = pts[i + 1];
-      const x1 = pts[i + 2], z1 = pts[i + 3];
-      const dx = x1 - x0;
-      const dz = z1 - z0;
-      const len = Math.hypot(dx, dz);
-      if (len < 1.5) continue;
-      const nx = (-dz / len) * halfW;
-      const nz = (dx / len) * halfW;
-
-      const ax = x0 - nx, az = z0 - nz;
-      const bx = x0 + nx, bz = z0 + nz;
-      const cx = x1 - nx, cz = z1 - nz;
-      const dxp = x1 + nx, dzp = z1 + nz;
-
-      const ay = terrain.sampleRawHeight(ax, az) + yOff;
-      const by = terrain.sampleRawHeight(bx, bz) + yOff;
-      const cy = terrain.sampleRawHeight(cx, cz) + yOff;
-      const dy = terrain.sampleRawHeight(dxp, dzp) + yOff;
-
-      out.push(
-        ax, ay, az, cx, cy, cz, bx, by, bz,
-        bx, by, bz, cx, cy, cz, dxp, dy, dzp,
-      );
-    }
+    appendSmoothRibbon(
+      road.p,
+      tier.halfW,
+      (x, z) => terrain.sampleRawHeight(x, z) + yOff,
+      buckets[road.c],
+      tier.smoothIters,
+      10,
+    );
   }
 
   for (const tier of tiers) {

@@ -1,4 +1,4 @@
-import type { AirportData, RegionMetadata } from '../world/types';
+import type { AirportData, AirportGroundData, RegionMetadata } from '../world/types';
 
 export interface GroundSample {
   heightM: number;
@@ -21,12 +21,26 @@ interface RunwayBox {
   surface: 'paved' | 'grass';
 }
 
+interface AirportGroundPlateau {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  elevationM: number;
+}
+
 export class TerrainQuery {
   readonly meta: RegionMetadata;
   readonly heights: Float32Array;
   private readonly runwayBoxes: RunwayBox[] = [];
+  private readonly airportPlateaus: AirportGroundPlateau[] = [];
 
-  constructor(meta: RegionMetadata, int16Buffer: ArrayBuffer, airports: AirportData[]) {
+  constructor(
+    meta: RegionMetadata,
+    int16Buffer: ArrayBuffer,
+    airports: AirportData[],
+    groundData?: AirportGroundData,
+  ) {
     this.meta = meta;
     const raw = new Int16Array(int16Buffer);
     this.heights = new Float32Array(raw.length);
@@ -57,6 +71,34 @@ export class TerrainQuery {
         });
       }
     }
+
+    // Group apron & taxiway footprints per airport into fast flat plateau boxes for smooth taxiing
+    if (groundData) {
+      const byIcao = new Map<string, AirportGroundPlateau>();
+      const extend = (icao: string, elev: number, pts: number[]) => {
+        let p = byIcao.get(icao);
+        if (!p) {
+          p = { minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity, elevationM: elev };
+          byIcao.set(icao, p);
+        }
+        for (let i = 0; i < pts.length; i += 2) {
+          const x = pts[i], z = pts[i + 1];
+          if (x < p.minX) p.minX = x;
+          if (x > p.maxX) p.maxX = x;
+          if (z < p.minZ) p.minZ = z;
+          if (z > p.maxZ) p.maxZ = z;
+        }
+      };
+      for (const apr of groundData.aprons) extend(apr.icao, apr.elev, apr.pts);
+      for (const tw of groundData.taxiways) extend(tw.icao, tw.elev, tw.pts);
+      for (const p of byIcao.values()) {
+        p.minX -= 25;
+        p.maxX += 25;
+        p.minZ -= 25;
+        p.maxZ += 25;
+        this.airportPlateaus.push(p);
+      }
+    }
   }
 
   sampleRawHeight(x: number, z: number): number {
@@ -75,7 +117,7 @@ export class TerrainQuery {
   }
 
   sample(x: number, z: number): GroundSample {
-    // Check runway surfaces first for exact flat elevation and paved rolling grip
+    // 1. Check runway surfaces first for exact flat elevation
     for (let i = 0; i < this.runwayBoxes.length; i++) {
       const b = this.runwayBoxes[i];
       const vx = x - b.cx;
@@ -90,6 +132,20 @@ export class TerrainQuery {
           normalY: 1,
           normalZ: 0,
           surface: b.surface,
+        };
+      }
+    }
+
+    // 2. Check airport taxiway/apron plateaus for smooth taxiing off runways
+    for (let i = 0; i < this.airportPlateaus.length; i++) {
+      const p = this.airportPlateaus[i];
+      if (x >= p.minX && x <= p.maxX && z >= p.minZ && z <= p.maxZ) {
+        return {
+          heightM: p.elevationM + 1.07,
+          normalX: 0,
+          normalY: 1,
+          normalZ: 0,
+          surface: 'paved',
         };
       }
     }

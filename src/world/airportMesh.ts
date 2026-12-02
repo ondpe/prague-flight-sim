@@ -1,6 +1,8 @@
 import * as THREE from 'three';
+import earcut from 'earcut';
 import { DEG_TO_RAD, RAD_TO_DEG } from '../physics/atmosphere';
-import type { AirportData } from './types';
+import { appendSmoothRibbon } from './ribbon';
+import type { AirportData, AirportGroundData } from './types';
 
 interface PapiUnit {
   /** World position of the PAPI bar */
@@ -34,10 +36,99 @@ export interface AirportWorldHandle {
   updateWindsocks(windFromDeg: number, windSpeedKt: number, timeSec: number): void;
 }
 
-export function buildAirportsWorld(airports: AirportData[]): AirportWorldHandle {
+export function buildAirportsWorld(
+  airports: AirportData[],
+  groundData?: AirportGroundData,
+): AirportWorldHandle {
   const group = new THREE.Group();
   const papiUnits: PapiUnit[] = [];
   const windsocks: WindsockUnit[] = [];
+
+  // 0. High-precision z=14 airport aprons, smooth curved taxiways & yellow centerlines (3 draw calls total)
+  if (groundData) {
+    const apronPos: number[] = [];
+    for (const apr of groundData.aprons) {
+      if (apr.pts.length < 6) continue;
+      const tris = earcut(apr.pts);
+      const y = apr.elev + 1.03;
+      for (let i = 0; i < tris.length; i += 3) {
+        const i0 = tris[i] * 2;
+        const i1 = tris[i + 1] * 2;
+        const i2 = tris[i + 2] * 2;
+        const x0 = apr.pts[i0], z0 = apr.pts[i0 + 1];
+        const x1 = apr.pts[i1], z1 = apr.pts[i1 + 1];
+        const x2 = apr.pts[i2], z2 = apr.pts[i2 + 1];
+        const crossY = (x1 - x0) * (z2 - z0) - (z1 - z0) * (x2 - x0);
+        if (crossY < 0) {
+          apronPos.push(x0, y, z0, x1, y, z1, x2, y, z2);
+        } else {
+          apronPos.push(x0, y, z0, x2, y, z2, x1, y, z1);
+        }
+      }
+    }
+    if (apronPos.length > 0) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(apronPos, 3));
+      g.computeVertexNormals();
+      const m = new THREE.Mesh(
+        g,
+        new THREE.MeshLambertMaterial({
+          color: '#808791',
+          flatShading: true,
+          polygonOffset: true,
+          polygonOffsetFactor: -6,
+          polygonOffsetUnits: -6,
+        }),
+      );
+      m.renderOrder = 3;
+      group.add(m);
+    }
+
+    const taxiPos: number[] = [];
+    const taxiLinePos: number[] = [];
+    for (const tw of groundData.taxiways) {
+      if (tw.pts.length < 4) continue;
+      const ySurf = tw.elev + 1.07;
+      const yLine = tw.elev + 1.11;
+      appendSmoothRibbon(tw.pts, tw.w * 0.5, () => ySurf, taxiPos, 2, 2.5);
+      appendSmoothRibbon(tw.pts, 0.35, () => yLine, taxiLinePos, 2, 2.5);
+    }
+    if (taxiPos.length > 0) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(taxiPos, 3));
+      g.computeVertexNormals();
+      const m = new THREE.Mesh(
+        g,
+        new THREE.MeshLambertMaterial({
+          color: '#575e68',
+          flatShading: true,
+          side: THREE.DoubleSide,
+          polygonOffset: true,
+          polygonOffsetFactor: -7,
+          polygonOffsetUnits: -7,
+        }),
+      );
+      m.renderOrder = 4;
+      group.add(m);
+    }
+    if (taxiLinePos.length > 0) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(taxiLinePos, 3));
+      g.computeVertexNormals();
+      const m = new THREE.Mesh(
+        g,
+        new THREE.MeshBasicMaterial({
+          color: '#eab308',
+          side: THREE.DoubleSide,
+          polygonOffset: true,
+          polygonOffsetFactor: -7.5,
+          polygonOffsetUnits: -7.5,
+        }),
+      );
+      m.renderOrder = 4;
+      group.add(m);
+    }
+  }
 
   const poleMat = new THREE.MeshLambertMaterial({ color: '#e2e8f0', flatShading: true });
   const sockRedMat = new THREE.MeshLambertMaterial({ color: '#ef4444', flatShading: true, side: THREE.DoubleSide });

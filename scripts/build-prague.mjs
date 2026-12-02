@@ -825,12 +825,165 @@ async function buildAirspaces() {
   return airspaces;
 }
 
+/**
+ * 3b. High-precision z=14 airport taxiway networks & concrete aprons around airports.
+ * Produces crisp 0.5 m-accurate taxiway centerlines + apron polygons tagged with airport plateau elevation.
+ */
+async function buildAirportGroundNetworks(template, airports, heights, step) {
+  // Select all paved airports plus key Prague VFR airfields for high-detail ground layouts
+  const targetAirports = airports.filter(
+    (a) => a.runways.some((r) => r.surface === 'paved') || ['LKLT', 'LKTC', 'LKBU'].includes(a.icao),
+  );
+
+  const tileSet = new Map();
+  for (const ap of targetAirports) {
+    const padM = ap.icao === 'LKPR' ? 3200 : 1800;
+    const box = tileRangeForBox(ap.x - padM, ap.x + padM, ap.z - padM, ap.z + padM, 14);
+    for (let tx = box.txMin; tx <= box.txMax; tx++) {
+      for (let ty = box.tyMin; ty <= box.tyMax; ty++) {
+        tileSet.set(`${tx}_${ty}`, [tx, ty]);
+      }
+    }
+  }
+
+  const tileCoords = [...tileSet.values()];
+  console.log(`Downloading ${tileCoords.length} z=14 airport detail tiles for ${targetAirports.length} airports...`);
+
+  const aprons = [];
+  const taxiways = [];
+
+  const nearestTargetAirport = (x, z) => {
+    let best = null;
+    let bestD = Infinity;
+    for (const ap of targetAirports) {
+      const maxR = ap.icao === 'LKPR' ? 3600 : 2200;
+      const d = Math.hypot(x - ap.x, z - ap.z);
+      if (d < maxR && d < bestD) {
+        bestD = d;
+        best = ap;
+      }
+    }
+    return best;
+  };
+
+  await mapConcurrent(tileCoords, 16, async ([tx, ty]) => {
+    const tile = await fetchVectorTile(template, 14, tx, ty);
+    const layer = tile.layers.aeroway;
+    if (!layer) return;
+
+    for (let i = 0; i < layer.length; i++) {
+      const feat = layer.feature(i);
+      const cls = feat.properties.class;
+
+      // Aprons (Polygon)
+      if (feat.type === 3 && cls === 'apron') {
+        const geom = feat.loadGeometry();
+        for (const ring of geom) {
+          if (!ring || ring.length < 4) continue;
+          let signedArea = 0;
+          for (let k = 0; k < ring.length - 1; k++) {
+            signedArea += (ring[k + 1].x - ring[k].x) * (ring[k + 1].y + ring[k].y);
+          }
+          if (signedArea > 0) continue; // skip holes
+
+          const pts = [];
+          let sx = 0, sz = 0;
+          for (const pt of ring) {
+            const [lat, lon] = tilePixelToLatLon(tx, ty, pt.x, pt.y, feat.extent, 14);
+            const [x, z] = latLonToXZ(lat, lon);
+            pts.push([Math.round(x * 2) / 2, Math.round(z * 2) / 2]);
+            sx += x;
+            sz += z;
+          }
+          const ap = nearestTargetAirport(sx / pts.length, sz / pts.length);
+          if (!ap) continue;
+          const simp = simplifyDP(pts, 1.5);
+          if (simp.length < 4 || polygonArea(simp) < 120) continue;
+          const elev = ap.runways[0]?.elevationM ?? ap.elevationM;
+          const flat = [];
+          for (const [px, pz] of simp) flat.push(px, pz);
+          aprons.push({ icao: ap.icao, elev, pts: flat });
+        }
+      }
+
+      // Taxiways (LineString)
+      if (feat.type === 2 && cls === 'taxiway') {
+        const geom = feat.loadGeometry();
+        for (const line of geom) {
+          if (!line || line.length < 2) continue;
+          const pts = [];
+          let sx = 0, sz = 0;
+          for (const pt of line) {
+            const [lat, lon] = tilePixelToLatLon(tx, ty, pt.x, pt.y, feat.extent, 14);
+            const [x, z] = latLonToXZ(lat, lon);
+            pts.push([Math.round(x * 2) / 2, Math.round(z * 2) / 2]);
+            sx += x;
+            sz += z;
+          }
+          const ap = nearestTargetAirport(sx / pts.length, sz / pts.length);
+          if (!ap) continue;
+          const simp = simplifyDP(pts, 1.2);
+          if (simp.length < 2) continue;
+          const elev = ap.runways[0]?.elevationM ?? ap.elevationM;
+          const width = ap.type === 'large_airport' ? 22 : ap.type === 'medium_airport' ? 16 : 11;
+          const flat = [];
+          for (const [px, pz] of simp) flat.push(px, pz);
+          taxiways.push({ icao: ap.icao, elev, w: width, pts: flat });
+        }
+      }
+    }
+  });
+
+  // Smoothly flatten DEM terrain around aprons and taxiways so airport grounds are seamless
+  const flattenPoint = (cx, cz, elev, radius, blend) => {
+    const maxR = radius + blend;
+    const ixMin = Math.max(0, Math.floor((cx - maxR + HALF_SIZE_M) / step));
+    const ixMax = Math.min(GRID_SIZE - 1, Math.ceil((cx + maxR + HALF_SIZE_M) / step));
+    const izMin = Math.max(0, Math.floor((cz - maxR + HALF_SIZE_M) / step));
+    const izMax = Math.min(GRID_SIZE - 1, Math.ceil((cz + maxR + HALF_SIZE_M) / step));
+    for (let iz = izMin; iz <= izMax; iz++) {
+      const z = -HALF_SIZE_M + iz * step;
+      for (let ix = ixMin; ix <= ixMax; ix++) {
+        const x = -HALF_SIZE_M + ix * step;
+        const d = Math.hypot(x - cx, z - cz);
+        if (d < maxR) {
+          const t = Math.max(0, (d - radius) / blend);
+          const w = 0.5 * (1 + Math.cos(Math.PI * t));
+          const idx = iz * GRID_SIZE + ix;
+          heights[idx] = heights[idx] * (1 - w) + elev * w;
+        }
+      }
+    }
+  };
+
+  for (const tw of taxiways) {
+    for (let i = 0; i < tw.pts.length; i += 6) {
+      flattenPoint(tw.pts[i], tw.pts[i + 1], tw.elev, 180, 420);
+    }
+  }
+  for (const apr of aprons) {
+    for (let i = 0; i < apr.pts.length; i += 6) {
+      flattenPoint(apr.pts[i], apr.pts[i + 1], apr.elev, 220, 420);
+    }
+  }
+
+  console.log(`Extracted z=14 airport detail: aprons=${aprons.length}, taxiways=${taxiways.length}`);
+  return { aprons, taxiways };
+}
+
 async function main() {
   await fs.mkdir(OUT_DIR, { recursive: true });
+
+  const tjBuf = await fetchBuffer('https://tiles.openfreemap.org/planet');
+  const tj = JSON.parse(tjBuf.toString('utf8'));
+  const mvtTemplate = tj.tiles[0];
 
   const { heights, step } = await buildElevation();
   const airports = await buildAirports(heights, step);
   flattenRunways(heights, step, airports);
+
+  // Extract detailed z=14 airport taxiways & aprons BEFORE saving elevation.bin so plateau flattening is baked in!
+  const airportGround = await buildAirportGroundNetworks(mvtTemplate, airports, heights, step);
 
   const int16 = new Int16Array(heights.length);
   let minElev = Infinity;
@@ -861,6 +1014,7 @@ async function main() {
     ),
   );
   await fs.writeFile(path.join(OUT_DIR, 'airports.json'), JSON.stringify({ airports }, null, 2));
+  await fs.writeFile(path.join(OUT_DIR, 'taxiways.json'), JSON.stringify(airportGround));
 
   const [{ landuse, bldgBuf }, airspaces] = await Promise.all([
     buildOsmWorld(heights, step),

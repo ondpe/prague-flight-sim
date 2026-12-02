@@ -18,6 +18,7 @@ import { buildPragueWorld } from './world/terrainMesh';
 import { WeatherSystem } from './world/weather';
 import type {
   AirportData,
+  AirportGroundData,
   AirspaceData,
   FlightDestination,
   IlsStation,
@@ -39,22 +40,25 @@ async function loadPragueData(): Promise<{
   airports: AirportData[];
   landuse: LanduseData;
   airspaces: AirspaceData[];
+  airportGround: AirportGroundData;
 }> {
-  const [metaRes, elevRes, bldgRes, airportsRes, landuseRes, airspacesRes] = await Promise.all([
+  const [metaRes, elevRes, bldgRes, airportsRes, landuseRes, airspacesRes, taxiRes] = await Promise.all([
     fetch('./data/prague/metadata.json'),
     fetch('./data/prague/elevation.bin'),
     fetch('./data/prague/buildings.bin'),
     fetch('./data/prague/airports.json'),
     fetch('./data/prague/landuse.json'),
     fetch('./data/prague/airspaces.json'),
+    fetch('./data/prague/taxiways.json'),
   ]);
-  const [meta, elevBuffer, buildingsBuffer, airportsJson, landuse, airspacesJson] = await Promise.all([
+  const [meta, elevBuffer, buildingsBuffer, airportsJson, landuse, airspacesJson, airportGround] = await Promise.all([
     metaRes.json() as Promise<RegionMetadata>,
     elevRes.arrayBuffer(),
     bldgRes.arrayBuffer(),
     airportsRes.json() as Promise<{ airports: AirportData[] }>,
     landuseRes.json() as Promise<LanduseData>,
     airspacesRes.json() as Promise<{ airspaces: AirspaceData[] }>,
+    taxiRes.json() as Promise<AirportGroundData>,
   ]);
   return {
     meta,
@@ -63,6 +67,7 @@ async function loadPragueData(): Promise<{
     airports: airportsJson.airports,
     landuse,
     airspaces: airspacesJson.airspaces,
+    airportGround,
   };
 }
 
@@ -168,8 +173,8 @@ async function bootstrap(): Promise<void> {
   const instrumentsEl = document.getElementById('instruments')!;
   const pointerHintEl = document.getElementById('pointer-hint')!;
 
-  const { meta, elevBuffer, buildingsBuffer, airports, landuse, airspaces } = await loadPragueData();
-  const terrain = new TerrainQuery(meta, elevBuffer, airports);
+  const { meta, elevBuffer, buildingsBuffer, airports, landuse, airspaces, airportGround } = await loadPragueData();
+  const terrain = new TerrainQuery(meta, elevBuffer, airports, airportGround);
   const ilsStations = buildIlsStations(airports);
   const presets = buildPresets(airports, ilsStations);
 
@@ -209,9 +214,9 @@ async function bootstrap(): Promise<void> {
 
   const weather = new WeatherSystem(scene, fog, sunLight, hemiLight, skyGeo, skyRadius);
 
-  // Build 200x200 km Bohemia 3D polygon world + 20k OSM buildings + 60 airports, PAPI & windsocks
+  // Build 200x200 km Bohemia 3D polygon world + 20k OSM buildings + 60 airports, taxiways, aprons, PAPI & windsocks
   scene.add(buildPragueWorld(terrain, landuse, buildingsBuffer));
-  const airportsWorld = buildAirportsWorld(airports);
+  const airportsWorld = buildAirportsWorld(airports, airportGround);
   scene.add(airportsWorld.group);
 
   const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 1.2, 165000);
@@ -322,7 +327,7 @@ async function bootstrap(): Promise<void> {
   });
   controls.setAircraftCapabilities(currentSpec.flapDetentsDeg.length, currentSpec.retractableGear);
 
-  navMap = new NavMapPanel(meta, terrain, airports, landuse, airspaces, {
+  navMap = new NavMapPanel(meta, terrain, airports, landuse, airspaces, airportGround, {
     onTeleportAir: (x, z) => {
       const groundH = terrain.sampleRawHeight(x, z);
       const targetY = Math.max(fdm.position.y, groundH + 650);

@@ -54,6 +54,24 @@ export interface LanduseData {
   roads: { c: 'm' | 't' | 'p' | 's'; p: number[] }[];
 }
 
+export interface ApronData {
+  icao: string;
+  elev: number;
+  pts: number[];
+}
+
+export interface TaxiwayData {
+  icao: string;
+  elev: number;
+  w: number;
+  pts: number[];
+}
+
+export interface AirportGroundData {
+  aprons: ApronData[];
+  taxiways: TaxiwayData[];
+}
+
 export interface AirspaceData {
   cls: string;
   name: string;
