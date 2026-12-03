@@ -61,6 +61,30 @@ export interface CoverData {
   urban: number[][];
 }
 
+export interface MapPlaceLabel {
+  name: string;
+  cls: 'city' | 'town' | 'village';
+  x: number;
+  z: number;
+  rank: number;
+}
+
+export interface MapPeakLabel {
+  name: string;
+  eleM: number;
+  x: number;
+  z: number;
+}
+
+export interface DynamicTilePayload {
+  tileKey: string;
+  secondaryRoads: number[][];
+  smallUrbanPolys: number[][];
+  ponds: number[][];
+  places: MapPlaceLabel[];
+  peaks: MapPeakLabel[];
+}
+
 export type BuildingMode = 'auto' | 'high' | 'off';
 
 export interface ApronData {

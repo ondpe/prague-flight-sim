@@ -621,6 +621,10 @@ export class AdaptiveBuildingsManager {
     }
   }
 
+  getAdaptiveDensity(): number {
+    return this.mode === 'off' ? 0 : this.adaptiveDensity;
+  }
+
   private buildCellMesh(cell: BuildingCell): void {
     if (!this.dv || cell.mesh) return;
     const n = cell.indices.length;

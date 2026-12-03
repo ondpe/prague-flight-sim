@@ -23,6 +23,7 @@ import { InstrumentPanel } from './ui/instruments';
 import { buildTopBar, type StartPreset } from './ui/menu';
 import { NavMapPanel } from './ui/navMap';
 import { buildAirportsWorld } from './world/airportMesh';
+import { DynamicCzechBuildingsStreamer } from './world/dynamicBuildings';
 import { fetchLiveMetar, getPragueTimeHours } from './world/metar';
 import { NightWorldSystem } from './world/nightLife';
 import { CzechRoadStreamer } from './world/roadStreamer';
@@ -257,18 +258,24 @@ async function bootstrap(): Promise<void> {
   const buildingsManager = new AdaptiveBuildingsManager();
   scene.add(buildingsManager.group);
 
+  const dynamicBuildings = new DynamicCzechBuildingsStreamer(terrain, isTouch);
+  scene.add(dynamicBuildings.group);
+
   const nightWorld = new NightWorldSystem(terrain, renderer.getPixelRatio(), isTouch);
   scene.add(nightWorld.group);
 
   let navMap!: NavMapPanel;
   const roadStreamer = new CzechRoadStreamer(terrain, isTouch, {
-    onTileLoaded: (tileKey, secondaryRoads, smallUrbanPolys) => {
-      nightWorld.registerDynamicTile(tileKey, secondaryRoads, smallUrbanPolys);
-      navMap?.addDynamicSecondaryRoads(tileKey, secondaryRoads);
+    onTemplateReady: (template) => {
+      dynamicBuildings.setTileTemplate(template);
+    },
+    onTileLoaded: (payload) => {
+      nightWorld.registerDynamicTile(payload.tileKey, payload.secondaryRoads, payload.smallUrbanPolys);
+      navMap?.addDynamicTileData(payload);
     },
     onTileEvicted: (tileKey) => {
       nightWorld.unregisterDynamicTile(tileKey);
-      navMap?.removeDynamicSecondaryRoads(tileKey);
+      navMap?.removeDynamicTileData(tileKey);
     },
   });
   scene.add(roadStreamer.group);
@@ -500,6 +507,7 @@ async function bootstrap(): Promise<void> {
     },
     onBuildingModeChange: (mode) => {
       buildingsManager.setMode(mode);
+      dynamicBuildings.setMode(mode);
       topBarHandle.updateWeatherLabel(weather.state, buildingsManager.getStats());
     },
     onMobileToggle: () => mobileCtrl.toggle(),
@@ -691,7 +699,9 @@ async function bootstrap(): Promise<void> {
     weather.update(paused ? 0 : frameDt, eyePos, fdm.velocity);
     airportsWorld.updatePapi(fdm.position);
     airportsWorld.updateWindsocks(fdm.position, wind.fromDeg, wind.speedKt, now * 0.001);
-    buildingsManager.update(rawDt, eyePos, weather.getEffectiveVisibilityM());
+    const effVisM = weather.getEffectiveVisibilityM();
+    buildingsManager.update(rawDt, eyePos, effVisM);
+    dynamicBuildings.update(rawDt, eyePos, aglM, buildingsManager.getAdaptiveDensity(), effVisM);
     nightWorld.update(paused ? 0 : frameDt, eyePos, weather.getNightFactor(), weather.getFogDensity());
     roadStreamer.update(fdm.position.x, fdm.position.z);
 

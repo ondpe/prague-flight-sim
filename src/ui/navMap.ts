@@ -5,8 +5,11 @@ import type {
   AirportGroundData,
   AirspaceData,
   CoverData,
+  DynamicTilePayload,
   FlightDestination,
   InfraData,
+  MapPeakLabel,
+  MapPlaceLabel,
   RegionMetadata,
   RunwayData,
   RunwayEndData,
@@ -108,7 +111,16 @@ export class NavMapPanel {
   private mainHighways: IndexedPoly[] = [];
   private primaryRoads: IndexedPoly[] = [];
   private secondaryRoads: IndexedPoly[] = [];
-  private readonly dynamicSecondaryByTile = new Map<string, IndexedPoly[]>();
+  private readonly dynamicTiles = new Map<
+    string,
+    {
+      secondaryRoads: IndexedPoly[];
+      smallUrban: IndexedPoly[];
+      ponds: IndexedPoly[];
+      places: MapPlaceLabel[];
+      peaks: MapPeakLabel[];
+    }
+  >();
   private mainRails: IndexedPoly[] = [];
 
   open = false;
@@ -254,15 +266,20 @@ export class NavMapPanel {
     if (this.open) this.renderFrame(true);
   }
 
-  addDynamicSecondaryRoads(tileKey: string, roads: number[][]): void {
-    if (roads.length === 0) return;
-    this.dynamicSecondaryByTile.set(tileKey, indexLines(roads, 120));
+  addDynamicTileData(payload: DynamicTilePayload): void {
+    this.dynamicTiles.set(payload.tileKey, {
+      secondaryRoads: indexLines(payload.secondaryRoads, 120),
+      smallUrban: indexPolygons(payload.smallUrbanPolys, 120),
+      ponds: indexPolygons(payload.ponds, 80),
+      places: payload.places,
+      peaks: payload.peaks,
+    });
     this.baseDirty = true;
     if (this.open) this.renderFrame(true);
   }
 
-  removeDynamicSecondaryRoads(tileKey: string): void {
-    if (!this.dynamicSecondaryByTile.delete(tileKey)) return;
+  removeDynamicTileData(tileKey: string): void {
+    if (!this.dynamicTiles.delete(tileKey)) return;
     this.baseDirty = true;
     if (this.open) this.renderFrame(true);
   }
@@ -818,15 +835,25 @@ export class NavMapPanel {
     };
 
     drawIndexed(this.majorUrban, '#25262a');
+    if (this.pxPerM >= 0.0065) {
+      for (const t of this.dynamicTiles.values()) {
+        drawIndexed(t.smallUrban, '#25262a');
+      }
+    }
     drawIndexed(this.majorWater, '#1b496e');
+    if (this.pxPerM >= 0.007) {
+      for (const t of this.dynamicTiles.values()) {
+        drawIndexed(t.ponds, '#1b496e');
+      }
+    }
     drawIndexedLines(this.waterways, 'rgba(56, 138, 198, 0.55)', 1.2);
 
     // 2. Road network (motorways, trunks, primary I. class, secondary II. class) & railways
     if (this.showRoads) {
       if (this.pxPerM >= 0.009) {
         drawIndexedLines(this.secondaryRoads, 'rgba(203, 213, 225, 0.28)', 0.85);
-        for (const list of this.dynamicSecondaryByTile.values()) {
-          drawIndexedLines(list, 'rgba(203, 213, 225, 0.28)', 0.85);
+        for (const t of this.dynamicTiles.values()) {
+          drawIndexedLines(t.secondaryRoads, 'rgba(203, 213, 225, 0.28)', 0.85);
         }
       }
       if (this.pxPerM >= 0.004) {
@@ -836,6 +863,91 @@ export class NavMapPanel {
         drawIndexedLines(this.mainRails, 'rgba(148, 163, 184, 0.42)', 1.0, [4, 3]);
       }
       drawIndexedLines(this.mainHighways, 'rgba(245, 158, 11, 0.52)', 1.35);
+    }
+
+    // 2b. Streamed VFR place names (cities, towns, villages) & mountain peaks with screen-space decluttering
+    if (this.dynamicTiles.size > 0) {
+      const occupiedCells = new Set<string>();
+      const claimSlot = (sx: number, sy: number, cellW: number, cellH: number): boolean => {
+        const key = `${Math.floor(sx / cellW)}_${Math.floor(sy / cellH)}`;
+        if (occupiedCells.has(key)) return false;
+        occupiedCells.add(key);
+        return true;
+      };
+
+      const placeCandidates: MapPlaceLabel[] = [];
+      const peakCandidates: MapPeakLabel[] = [];
+      const seenPlace = new Set<string>();
+      const seenPeak = new Set<string>();
+
+      for (const t of this.dynamicTiles.values()) {
+        for (let i = 0; i < t.places.length; i++) {
+          const p = t.places[i];
+          if (p.x < minWX || p.x > maxWX || p.z < minWZ || p.z > maxWZ) continue;
+          if (p.cls === 'town' && this.pxPerM < 0.0042) continue;
+          if (p.cls === 'village' && this.pxPerM < 0.0135) continue;
+          const dupKey = `${p.cls}_${p.name}`;
+          if (seenPlace.has(dupKey)) continue;
+          seenPlace.add(dupKey);
+          placeCandidates.push(p);
+        }
+        if (this.pxPerM >= 0.0042) {
+          for (let i = 0; i < t.peaks.length; i++) {
+            const pk = t.peaks[i];
+            if (pk.x < minWX || pk.x > maxWX || pk.z < minWZ || pk.z > maxWZ) continue;
+            if (this.pxPerM < 0.009 && pk.eleM < 800) continue;
+            if (seenPeak.has(pk.name)) continue;
+            seenPeak.add(pk.name);
+            peakCandidates.push(pk);
+          }
+        }
+      }
+
+      placeCandidates.sort((a, b) => a.rank - b.rank);
+      peakCandidates.sort((a, b) => b.eleM - a.eleM);
+
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineWidth = 2.4;
+      ctx.strokeStyle = 'rgba(10, 15, 22, 0.85)';
+
+      for (let i = 0; i < placeCandidates.length; i++) {
+        const p = placeCandidates[i];
+        const [sx, sy] = this.worldToScreen(p.x, p.z);
+        if (sx < 10 || sx > w - 10 || sy < 10 || sy > h - 10) continue;
+        const cw = p.cls === 'city' ? 68 : p.cls === 'town' ? 60 : 54;
+        if (!claimSlot(sx, sy, cw, 20)) continue;
+
+        ctx.font =
+          p.cls === 'city'
+            ? '700 10.5px system-ui, sans-serif'
+            : p.cls === 'town'
+              ? '600 9.5px system-ui, sans-serif'
+              : '500 8.5px system-ui, sans-serif';
+        ctx.fillStyle =
+          p.cls === 'city'
+            ? 'rgba(226, 232, 240, 0.86)'
+            : p.cls === 'town'
+              ? 'rgba(203, 213, 225, 0.72)'
+              : 'rgba(148, 163, 184, 0.64)';
+        ctx.strokeText(p.name, sx, sy);
+        ctx.fillText(p.name, sx, sy);
+      }
+
+      for (let i = 0; i < peakCandidates.length; i++) {
+        const pk = peakCandidates[i];
+        const [sx, sy] = this.worldToScreen(pk.x, pk.z);
+        if (sx < 10 || sx > w - 10 || sy < 10 || sy > h - 10) continue;
+        if (!claimSlot(sx, sy, 76, 22)) continue;
+
+        const label = `▲ ${pk.name} ${pk.eleM}m`;
+        ctx.font = '600 8.5px monospace';
+        ctx.fillStyle = 'rgba(217, 160, 102, 0.85)';
+        ctx.strokeText(label, sx, sy);
+        ctx.fillText(label, sx, sy);
+      }
+      ctx.restore();
     }
 
     // 3. Detailed airport aprons & taxiways when zoomed in near an airport
