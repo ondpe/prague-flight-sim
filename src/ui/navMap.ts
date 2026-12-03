@@ -106,6 +106,9 @@ export class NavMapPanel {
   private waterways: IndexedPoly[] = [];
   private majorUrban: IndexedPoly[] = [];
   private mainHighways: IndexedPoly[] = [];
+  private primaryRoads: IndexedPoly[] = [];
+  private secondaryRoads: IndexedPoly[] = [];
+  private readonly dynamicSecondaryByTile = new Map<string, IndexedPoly[]>();
   private mainRails: IndexedPoly[] = [];
 
   open = false;
@@ -234,13 +237,32 @@ export class NavMapPanel {
     this.majorWater = indexPolygons(infra.water, 180);
     this.waterways = indexLines(infra.waterways, 300);
     const hw: number[][] = [];
+    const primary: number[][] = [];
+    const secondary: number[][] = [];
     const rails: number[][] = [];
     for (const r of infra.roads) {
       if (r.c === 'm' || r.c === 't') hw.push(r.p);
+      else if (r.c === 'p') primary.push(r.p);
+      else if (r.c === 's') secondary.push(r.p);
       else if (r.c === 'r') rails.push(r.p);
     }
     this.mainHighways = indexLines(hw, 0);
+    this.primaryRoads = indexLines(primary, 160);
+    this.secondaryRoads = indexLines(secondary, 120);
     this.mainRails = indexLines(rails, 400);
+    this.baseDirty = true;
+    if (this.open) this.renderFrame(true);
+  }
+
+  addDynamicSecondaryRoads(tileKey: string, roads: number[][]): void {
+    if (roads.length === 0) return;
+    this.dynamicSecondaryByTile.set(tileKey, indexLines(roads, 120));
+    this.baseDirty = true;
+    if (this.open) this.renderFrame(true);
+  }
+
+  removeDynamicSecondaryRoads(tileKey: string): void {
+    if (!this.dynamicSecondaryByTile.delete(tileKey)) return;
     this.baseDirty = true;
     if (this.open) this.renderFrame(true);
   }
@@ -799,12 +821,21 @@ export class NavMapPanel {
     drawIndexed(this.majorWater, '#1b496e');
     drawIndexedLines(this.waterways, 'rgba(56, 138, 198, 0.55)', 1.2);
 
-    // 2. Main highways (motorways & trunks) and railways
+    // 2. Road network (motorways, trunks, primary I. class, secondary II. class) & railways
     if (this.showRoads) {
+      if (this.pxPerM >= 0.009) {
+        drawIndexedLines(this.secondaryRoads, 'rgba(203, 213, 225, 0.28)', 0.85);
+        for (const list of this.dynamicSecondaryByTile.values()) {
+          drawIndexedLines(list, 'rgba(203, 213, 225, 0.28)', 0.85);
+        }
+      }
+      if (this.pxPerM >= 0.004) {
+        drawIndexedLines(this.primaryRoads, 'rgba(251, 191, 36, 0.34)', 1.0);
+      }
       if (this.pxPerM >= 0.0022) {
         drawIndexedLines(this.mainRails, 'rgba(148, 163, 184, 0.42)', 1.0, [4, 3]);
       }
-      drawIndexedLines(this.mainHighways, 'rgba(245, 158, 11, 0.48)', 1.25);
+      drawIndexedLines(this.mainHighways, 'rgba(245, 158, 11, 0.52)', 1.35);
     }
 
     // 3. Detailed airport aprons & taxiways when zoomed in near an airport

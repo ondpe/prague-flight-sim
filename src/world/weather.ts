@@ -103,6 +103,7 @@ export class WeatherSystem {
   private lastSkyDark = -1;
   private lastSkyFlash = -1;
   private cloudUpdateAccum = 1;
+  private currentNightFactor = 0;
 
   private readonly scene: THREE.Scene;
   private readonly fog: THREE.FogExp2;
@@ -231,6 +232,15 @@ export class WeatherSystem {
     return Math.min(220000, Math.max(24000, effVis * 2.15));
   }
 
+  /** Smooth 0 (day) .. 1 (full night) factor for street lamps & vehicle headlights */
+  getNightFactor(): number {
+    return this.currentNightFactor;
+  }
+
+  getFogDensity(): number {
+    return this.fog.density;
+  }
+
   setLevel(level: number): void {
     this.metarOverride = null;
     this.state.liveMetar = null;
@@ -354,6 +364,8 @@ export class WeatherSystem {
 
       dayFactor = Math.max(0, Math.min(1, (sunElev + 0.06) / 0.36));
       twilightFactor = Math.max(0, 1 - Math.abs(sunElev - 0.04) / 0.22);
+      // Street lights & car headlights fade in smoothly through dusk (+5° -> -4.5° sun elev)
+      this.currentNightFactor = Math.max(0, Math.min(1, (0.09 - sunElev) / 0.17));
 
       this.cZenith.copy(C_NIGHT_ZENITH).lerp(C_DAY_ZENITH, dayFactor);
       this.cHorizon.copy(C_NIGHT_HORIZON).lerp(C_DAY_HORIZON, dayFactor);

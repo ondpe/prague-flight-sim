@@ -47,6 +47,41 @@ export function smoothPolyline(flat: number[], iterations = 1, minSegmentM = 3):
   return out;
 }
 
+/** Subdivide segments longer than maxSegM so ribbons hug hilly terrain grids cleanly */
+function subdivideLongSegments(flat: number[], maxSegM: number): number[] {
+  const n = Math.floor(flat.length / 2);
+  if (n < 2 || maxSegM <= 0) return flat;
+  let needsSub = false;
+  const maxSq = maxSegM * maxSegM;
+  for (let i = 0; i < n - 1; i++) {
+    const dx = flat[(i + 1) * 2] - flat[i * 2];
+    const dz = flat[(i + 1) * 2 + 1] - flat[i * 2 + 1];
+    if (dx * dx + dz * dz > maxSq) {
+      needsSub = true;
+      break;
+    }
+  }
+  if (!needsSub) return flat;
+
+  const out: number[] = [flat[0], flat[1]];
+  for (let i = 0; i < n - 1; i++) {
+    const x0 = flat[i * 2];
+    const z0 = flat[i * 2 + 1];
+    const x1 = flat[(i + 1) * 2];
+    const z1 = flat[(i + 1) * 2 + 1];
+    const len = Math.hypot(x1 - x0, z1 - z0);
+    if (len > maxSegM) {
+      const steps = Math.ceil(len / maxSegM);
+      for (let s = 1; s < steps; s++) {
+        const t = s / steps;
+        out.push(x0 + (x1 - x0) * t, z0 + (z1 - z0) * t);
+      }
+    }
+    out.push(x1, z1);
+  }
+  return out;
+}
+
 /**
  * Append a continuous mitered 3D ribbon strip to `outPositions`.
  * `sampleY(x, z)` supplies exact ground/plateau elevation at each edge vertex.
@@ -58,8 +93,10 @@ export function appendSmoothRibbon(
   outPositions: number[],
   smoothIters = 1,
   minSegM = 3,
+  maxSegM = 0,
 ): void {
-  const pts = smoothIters > 0 ? smoothPolyline(flat, smoothIters, minSegM) : flat;
+  const smoothed = smoothIters > 0 ? smoothPolyline(flat, smoothIters, minSegM) : flat;
+  const pts = maxSegM > 0 ? subdivideLongSegments(smoothed, maxSegM) : smoothed;
   const count = Math.floor(pts.length / 2);
   if (count < 2) return;
 

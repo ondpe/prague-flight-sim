@@ -24,6 +24,8 @@ import { buildTopBar, type StartPreset } from './ui/menu';
 import { NavMapPanel } from './ui/navMap';
 import { buildAirportsWorld } from './world/airportMesh';
 import { fetchLiveMetar, getPragueTimeHours } from './world/metar';
+import { NightWorldSystem } from './world/nightLife';
+import { CzechRoadStreamer } from './world/roadStreamer';
 import {
   AdaptiveBuildingsManager,
   appendCoverWorldAsync,
@@ -255,6 +257,22 @@ async function bootstrap(): Promise<void> {
   const buildingsManager = new AdaptiveBuildingsManager();
   scene.add(buildingsManager.group);
 
+  const nightWorld = new NightWorldSystem(terrain, renderer.getPixelRatio(), isTouch);
+  scene.add(nightWorld.group);
+
+  let navMap!: NavMapPanel;
+  const roadStreamer = new CzechRoadStreamer(terrain, isTouch, {
+    onTileLoaded: (tileKey, secondaryRoads, smallUrbanPolys) => {
+      nightWorld.registerDynamicTile(tileKey, secondaryRoads, smallUrbanPolys);
+      navMap?.addDynamicSecondaryRoads(tileKey, secondaryRoads);
+    },
+    onTileEvicted: (tileKey) => {
+      nightWorld.unregisterDynamicTile(tileKey);
+      navMap?.removeDynamicSecondaryRoads(tileKey);
+    },
+  });
+  scene.add(roadStreamer.group);
+
   let currentCameraFar = weather.getRecommendedFarM();
   const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 1.2, currentCameraFar);
   const syncCameraFar = () => {
@@ -282,7 +300,6 @@ async function bootstrap(): Promise<void> {
   const hud = new FlightHud(hudSvg);
 
   let topBarHandle!: ReturnType<typeof buildTopBar>;
-  let navMap!: NavMapPanel;
   let mobileCtrl!: MobileFlightController;
   let apPanel!: AutopilotPanel;
 
@@ -578,13 +595,15 @@ async function bootstrap(): Promise<void> {
       ]);
       navMap.setInfraData(infra);
       navMap.setAirspaces(airspacesJson.airspaces);
+      nightWorld.setInfraData(infra);
       await appendInfraWorldAsync(worldGroup, terrain, infra, fdm.position.x, fdm.position.z);
 
-      // Phase 3: Forests & urban silhouettes
-      loadPill.textContent = 'Načítám lesy & intravilány…';
+      // Phase 3: Forests & urban silhouettes + nationwide settlement street lighting
+      loadPill.textContent = 'Načítám lesy, obce & noční osvětlení…';
       const coverRes = await fetch('./data/prague/cover.json');
       const cover = (await coverRes.json()) as CoverData;
       navMap.setCoverData(cover);
+      nightWorld.setCoverData(cover);
       await appendCoverWorldAsync(worldGroup, terrain, cover, fdm.position.x, fdm.position.z);
 
       // Phase 4: Lazy FPS-adaptive 3D buildings
@@ -673,6 +692,8 @@ async function bootstrap(): Promise<void> {
     airportsWorld.updatePapi(fdm.position);
     airportsWorld.updateWindsocks(fdm.position, wind.fromDeg, wind.speedKt, now * 0.001);
     buildingsManager.update(rawDt, eyePos, weather.getEffectiveVisibilityM());
+    nightWorld.update(paused ? 0 : frameDt, eyePos, weather.getNightFactor(), weather.getFogDensity());
+    roadStreamer.update(fdm.position.x, fdm.position.z);
 
     const telemetry = fdm.getTelemetry(terrain, controls.state, wind);
     const ilsReading = activeIls

@@ -392,6 +392,7 @@ export async function appendInfraWorldAsync(
     if (b.roads.length > 0) {
       const rdPos: Record<'m' | 't' | 'p' | 's' | 'r', number[]> = { m: [], t: [], p: [], s: [], r: [] };
       const railAxisPos: number[] = [];
+      const hwyMedianPos: number[] = [];
 
       for (const rd of b.roads) {
         const tier = tierMap.get(rd.c);
@@ -404,7 +405,20 @@ export async function appendInfraWorldAsync(
           rdPos[rd.c],
           tier.smoothIters,
           tier.minSegM,
+          420,
         );
+        // Subtle light-grey divider stripe along motorways so D-highways stand out clearly from altitude
+        if (rd.c === 'm') {
+          appendSmoothRibbon(
+            rd.p,
+            1.6,
+            (x, z) => terrain.sampleRawHeight(x, z) + yOff + 0.05,
+            hwyMedianPos,
+            tier.smoothIters,
+            tier.minSegM,
+            420,
+          );
+        }
         // Add thin steel rail line over dark gravel ballast so railways pop clearly for VFR orientation
         if (rd.c === 'r') {
           appendSmoothRibbon(
@@ -414,6 +428,7 @@ export async function appendInfraWorldAsync(
             railAxisPos,
             0,
             14,
+            420,
           );
         }
       }
@@ -422,6 +437,8 @@ export async function appendInfraWorldAsync(
         const m = makeChunkMesh(rdPos[tier.key], tier.mat);
         if (m) chunkGroup.add(m);
       }
+      const hwyMesh = makeChunkMesh(hwyMedianPos, railTrackMat);
+      if (hwyMesh) chunkGroup.add(hwyMesh);
       const railMesh = makeChunkMesh(railAxisPos, railTrackMat);
       if (railMesh) chunkGroup.add(railMesh);
     }
