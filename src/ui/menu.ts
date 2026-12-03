@@ -30,6 +30,8 @@ export interface TopBarCallbacks {
   onLoadLiveMetar: () => Promise<ParsedMetar>;
   onBuildingModeChange: (mode: BuildingMode) => void;
   onMobileToggle: () => boolean;
+  onApPanelToggle: () => void;
+  onPauseToggle: () => void;
 }
 
 const ICO_PLANE = `<svg class="ui-ico" viewBox="0 0 24 24"><path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"/></svg>`;
@@ -67,6 +69,7 @@ export function buildTopBar(
   setNavMapActive: (open: boolean) => void;
   setMobileActive: (on: boolean) => void;
   setAudioActive: (on: boolean) => void;
+  setApStatus: (available: boolean, engaged: boolean) => void;
   updateWeatherLabel: (state: WeatherState, perf?: PerformanceStats) => void;
 } {
   container.innerHTML = `
@@ -87,6 +90,7 @@ export function buildTopBar(
     </div>
     <div class="bar-group">
       <button id="btn-nav" class="bar-btn icon-btn" title="Navigační mapa [N]">${ICO_MAP}</button>
+      <button id="btn-ap" class="bar-btn ap-top-btn" title="Autopilot (HDG / ALT / ILS) [Z]">AP</button>
       <button id="btn-weather" class="bar-btn wx-btn" title="Počasí, dohled, výkon a čas dne">${ICO_WX}<span id="btn-weather-txt">${initialWeather.level} · ${formatTime(initialWeather.timeHours)}</span></button>
       <button id="btn-mobile" class="bar-btn icon-btn" title="Mobilní / gyroskopický kokpit">${ICO_MOBILE}</button>
       <button id="btn-hud" class="bar-btn icon-btn active" title="HUD displej">${ICO_HUD}</button>
@@ -102,10 +106,13 @@ export function buildTopBar(
   document.getElementById('help-modal')?.remove();
   document.getElementById('weather-modal')?.remove();
 
-  const pauseBanner = document.createElement('div');
+  const pauseBanner = document.createElement('button');
   pauseBanner.id = 'pause-banner';
+  pauseBanner.type = 'button';
   pauseBanner.className = 'pause-banner hidden';
-  pauseBanner.textContent = 'PAUZA [P]';
+  pauseBanner.textContent = '▶ PAUZA';
+  pauseBanner.title = 'Pokračovat [P]';
+  pauseBanner.addEventListener('click', () => callbacks.onPauseToggle());
   document.body.appendChild(pauseBanner);
 
   const helpModal = document.createElement('div');
@@ -418,6 +425,12 @@ export function buildTopBar(
     });
   });
 
+  const btnAp = container.querySelector('#btn-ap') as HTMLButtonElement;
+  btnAp.addEventListener('click', () => {
+    btnAp.blur();
+    callbacks.onApPanelToggle();
+  });
+
   const btnMobile = container.querySelector('#btn-mobile') as HTMLButtonElement;
   btnMobile.addEventListener('click', () => {
     const on = callbacks.onMobileToggle();
@@ -496,6 +509,15 @@ export function buildTopBar(
     setAudioActive(on: boolean) {
       btnAudio.classList.toggle('active', on);
       btnAudio.innerHTML = on ? ICO_VOL_ON : ICO_VOL_OFF;
+    },
+    setApStatus(available: boolean, engaged: boolean) {
+      btnAp.classList.toggle('hidden', !available);
+      btnAp.classList.toggle('active', available && engaged);
+      btnAp.title = available
+        ? engaged
+          ? 'Autopilot AKTIVNÍ — klik otevře panel [Z]'
+          : 'Autopilot (HDG / ALT / ILS) [Z]'
+        : 'Toto letadlo nemá autopilota';
     },
     updateWeatherLabel(state: WeatherState, perf?: PerformanceStats) {
       const prefix = state.liveMetar ? 'LIVE' : String(state.level);

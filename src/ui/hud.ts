@@ -33,6 +33,7 @@ export class FlightHud {
   private ilsLabel!: SVGTextElement;
   private ilsSub!: SVGTextElement;
   private destLabel!: SVGTextElement;
+  private apFmaLabel!: SVGTextElement;
   private windArrow!: SVGGElement;
   private windText!: SVGTextElement;
   private locDiamond!: SVGPolygonElement;
@@ -204,6 +205,14 @@ export class FlightHud {
     this.destLabel = el('text', { x: 870, y: 158, fill: '#e879f9', 'font-size': 12, 'font-family': 'monospace', 'font-weight': '600' }, '');
     this.svg.appendChild(this.destLabel);
 
+    // Autopilot Flight Mode Annunciator (FMA) centered above HDG box
+    this.apFmaLabel = el(
+      'text',
+      { x: cx, y: 74, fill: '#38bdf8', 'font-size': 12.5, 'text-anchor': 'middle', 'font-family': 'monospace', 'font-weight': '700' },
+      '',
+    );
+    this.svg.appendChild(this.apFmaLabel);
+
     // Compact wind arrow + speed indicator (left side, above IAS box)
     const windBox = el('g', { transform: 'translate(294 278)' });
     windBox.appendChild(el('rect', { x: -40, y: -18, width: 102, height: 32, rx: 4, fill: 'rgba(6,14,10,0.42)', stroke: 'rgba(93,255,158,0.5)', 'stroke-width': 1.2 }));
@@ -225,6 +234,7 @@ export class FlightHud {
     destSummary: string | null = null,
     windFromDeg = 0,
     windSpeedKt = 0,
+    apFmaText = '',
   ): void {
     if (!this.visible) return;
     const cx = 600;
@@ -251,6 +261,7 @@ export class FlightHud {
     this.aglBoxText.textContent = `AGL ${Math.round(t.aglFt)}`;
     this.hdgBoxText.textContent = `${String(Math.round(t.headingDeg) % 360).padStart(3, '0')}°`;
     this.destLabel.textContent = destSummary ?? '';
+    this.apFmaLabel.textContent = apFmaText;
 
     if (windSpeedKt < 1.5) {
       this.windText.textContent = 'CALM';

@@ -5,6 +5,7 @@ export interface ControlCallbacks {
   onReset: () => void;
   onNavMapToggle: () => void;
   onPointerLockChange: (locked: boolean) => void;
+  onApToggle?: () => void;
 }
 
 export class FlightControls {
@@ -172,6 +173,8 @@ export class FlightControls {
         // Quick center virtual stick
         this.stickPitch = 0;
         this.stickRoll = 0;
+      } else if (code === 'KeyZ') {
+        this.callbacks.onApToggle?.();
       } else if (code === 'KeyP') {
         this.callbacks.onPauseToggle();
       } else if (code === 'Backspace') {

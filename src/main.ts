@@ -12,10 +12,12 @@ import type { AircraftSpec } from './aircraft/types';
 import { EngineAudio } from './audio/engineSound';
 import { FlightControls } from './input/controls';
 import { detectTouchDevice, MobileFlightController } from './input/mobileControls';
+import { AutopilotController } from './nav/autopilot';
 import { buildIlsStations, computeIlsReading } from './nav/ils';
 import { DEG_TO_RAD, FT_TO_M, KT_TO_MPS, M_TO_NM, RAD_TO_DEG } from './physics/atmosphere';
 import { FlightDynamicsModel } from './physics/fdm';
 import { TerrainQuery } from './physics/terrainQuery';
+import { AutopilotPanel } from './ui/autopilotUi';
 import { FlightHud } from './ui/hud';
 import { InstrumentPanel } from './ui/instruments';
 import { buildTopBar, type StartPreset } from './ui/menu';
@@ -274,12 +276,26 @@ async function bootstrap(): Promise<void> {
   let paused = false;
 
   const fdm = new FlightDynamicsModel(currentSpec);
+  const autopilot = new AutopilotController(currentSpec);
   const audio = new EngineAudio();
   const instruments = new InstrumentPanel(instrumentsEl, currentSpec);
   const hud = new FlightHud(hudSvg);
 
   let topBarHandle!: ReturnType<typeof buildTopBar>;
   let navMap!: NavMapPanel;
+  let mobileCtrl!: MobileFlightController;
+  let apPanel!: AutopilotPanel;
+
+  const syncApUi = () => {
+    topBarHandle?.setApStatus(autopilot.state.available, autopilot.state.engaged);
+    apPanel?.sync();
+  };
+
+  const togglePause = () => {
+    paused = !paused;
+    topBarHandle?.setPauseBanner(paused);
+    mobileCtrl?.setPaused(paused);
+  };
 
   const setDestinationFromThreshold = (airport: AirportData, runway: RunwayData, end: RunwayEndData) => {
     const ilsId = end.ils ? `${airport.icao}_${end.ident}` : null;
@@ -300,6 +316,7 @@ async function bootstrap(): Promise<void> {
     activeIls = station;
     topBarHandle?.setIlsValue(station?.id ?? null);
     navMap?.setDestination(activeDestination);
+    apPanel?.sync();
   };
 
   const groundSpawnOffset = () => Math.abs(currentSpec.gear[1]?.pos[1] ?? 1.22) + 0.14;
@@ -323,6 +340,8 @@ async function bootstrap(): Promise<void> {
     };
     fdm.reset(startX, startY, startZ, end.headingDeg, 0, 0.5, true);
     controls.resetForFlight(false, 0, 0);
+    autopilot.disengage();
+    syncApUi();
     navMap?.clearTrail();
   };
 
@@ -344,12 +363,14 @@ async function bootstrap(): Promise<void> {
     const initialThrottle = preset.airborne ? 0.55 : 0;
     const initialTrim = preset.airborne ? 0.05 : 0;
     controls.resetForFlight(preset.airborne, initialThrottle, initialTrim);
+    autopilot.disengage();
     navMap?.clearTrail();
 
     if (preset.defaultIlsId) {
       activeIls = ilsStations.find((s) => s.id === preset.defaultIlsId) ?? activeIls;
       topBarHandle?.setIlsValue(activeIls?.id ?? null);
     }
+    syncApUi();
   };
 
   const toggleNavMap = () => {
@@ -358,12 +379,14 @@ async function bootstrap(): Promise<void> {
   };
 
   const controls = new FlightControls(renderer.domElement, {
-    onPauseToggle: () => {
-      paused = !paused;
-      topBarHandle.setPauseBanner(paused);
-    },
+    onPauseToggle: togglePause,
     onReset: () => applyPreset(currentPreset),
     onNavMapToggle: toggleNavMap,
+    onApToggle: () => {
+      if (!autopilot.state.available) return;
+      autopilot.toggle(fdm.getTelemetry(terrain, controls.state));
+      syncApUi();
+    },
     onPointerLockChange: (locked) => {
       pointerHintEl.classList.toggle('locked', locked);
     },
@@ -381,6 +404,8 @@ async function bootstrap(): Promise<void> {
       const cruiseKt = currentSpec.speedsKt.cruise * 0.92;
       fdm.reset(x, targetY, z, hdg, cruiseKt * KT_TO_MPS, 0, false);
       controls.resetForFlight(true, 0.72, 0);
+      autopilot.disengage();
+      syncApUi();
       navMap.clearTrail();
     },
     onSetStartThreshold: (airport, runway, end) => {
@@ -405,6 +430,8 @@ async function bootstrap(): Promise<void> {
       const appKt = Math.max(currentSpec.speedsKt.approach * 1.12, 65);
       fdm.reset(fx, altM, fz, end.headingDeg, appKt * KT_TO_MPS, -2.0, false);
       controls.resetForFlight(true, 0.45, 0.08);
+      autopilot.disengage();
+      syncApUi();
       navMap.clearTrail();
     },
   });
@@ -415,6 +442,7 @@ async function bootstrap(): Promise<void> {
       if (!next) return;
       currentSpec = next;
       fdm.setAircraft(next);
+      autopilot.setAircraft(next);
       controls.setAircraftCapabilities(next.flapDetentsDeg.length, next.retractableGear);
       instruments.setAircraft(next);
       applyPreset(currentPreset);
@@ -425,6 +453,7 @@ async function bootstrap(): Promise<void> {
     },
     onIlsChange: (ilsId) => {
       activeIls = ilsId ? ilsStations.find((s) => s.id === ilsId) ?? null : null;
+      apPanel?.sync();
     },
     onHudToggle: (visible) => hud.setVisible(visible),
     onAutoYawToggle: (enabled) => {
@@ -457,9 +486,17 @@ async function bootstrap(): Promise<void> {
       topBarHandle.updateWeatherLabel(weather.state, buildingsManager.getStats());
     },
     onMobileToggle: () => mobileCtrl.toggle(),
+    onApPanelToggle: () => apPanel.toggleOpen(),
+    onPauseToggle: togglePause,
   });
 
-  const mobileCtrl = new MobileFlightController(controls, {
+  apPanel = new AutopilotPanel(autopilot, {
+    getTelemetry: () => fdm.getTelemetry(terrain, controls.state),
+    getActiveIls: () => activeIls,
+    onStateChanged: syncApUi,
+  });
+
+  mobileCtrl = new MobileFlightController(controls, {
     onEnableAudio: () => {
       if (!audio.enabled) {
         const on = audio.toggle();
@@ -469,10 +506,12 @@ async function bootstrap(): Promise<void> {
     onModeChange: (on) => {
       topBarHandle.setMobileActive(on);
     },
+    onPauseToggle: togglePause,
   });
   if (isTouch) {
     mobileCtrl.setEnabled(true, true);
   }
+  syncApUi();
 
   // Crash report modal mounted directly on document.body
   document.getElementById('crash-modal')?.remove();
@@ -587,6 +626,12 @@ async function bootstrap(): Promise<void> {
       controls.update(frameDt, fdm.onGround);
       accumulator += frameDt;
       while (accumulator >= FIXED_DT) {
+        if (autopilot.state.engaged) {
+          const stepTel = fdm.getTelemetry(terrain, controls.state, wind);
+          autopilot.update(FIXED_DT, fdm, stepTel, controls.state, activeIls);
+          controls.stickRoll = controls.state.roll;
+          controls.stickPitch = controls.state.pitch;
+        }
         fdm.step(FIXED_DT, controls.state, terrain, wind);
         accumulator -= FIXED_DT;
       }
@@ -650,6 +695,7 @@ async function bootstrap(): Promise<void> {
       topBarHandle.updateWeatherLabel(weather.state, buildingsManager.getStats());
     }
 
+    syncApUi();
     instruments.update(telemetry, controls.state);
     mobileCtrl.syncUi(telemetry.flapDeg, telemetry.gearPos);
     hud.update(
@@ -661,6 +707,7 @@ async function bootstrap(): Promise<void> {
       destSummary,
       wind.fromDeg,
       wind.speedKt,
+      autopilot.state.fmaText,
     );
     navMap.updateAircraft(fdm.position.x, fdm.position.z, telemetry.headingDeg);
     audio.update(

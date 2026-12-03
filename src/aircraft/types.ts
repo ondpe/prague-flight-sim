@@ -108,4 +108,12 @@ export interface AircraftSpec {
     approach: number;
     maxDial: number;
   };
+  /** Optional onboard autopilot capabilities (undefined = manual flight only) */
+  autopilot?: {
+    hasIlsApproach: boolean;
+    hasAutothrottle: boolean;
+    maxBankDeg: number;
+    maxClimbFpm: number;
+    maxDescentFpm: number;
+  };
 }

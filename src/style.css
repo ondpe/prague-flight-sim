@@ -254,6 +254,7 @@ body {
   font-weight: 800;
   letter-spacing: 0.14em;
   color: #6df5a0;
+  cursor: pointer;
 }
 
 .help-modal {
@@ -978,6 +979,128 @@ body.mobile-mode.mobile-bar-open .mob-side {
   width: 100%;
   justify-content: center;
   margin-top: 2px;
+}
+
+.ap-top-btn {
+  height: 28px;
+  min-width: 34px;
+  padding: 0 8px;
+  font-family: monospace;
+  font-weight: 800;
+  font-size: 11.5px;
+  letter-spacing: 0.05em;
+}
+
+body.mobile-mode .ap-top-btn {
+  height: 42px;
+  min-width: 44px;
+  padding: 0 11px;
+  font-size: 13px;
+  border-radius: 9px;
+}
+
+.ap-panel {
+  position: fixed;
+  top: 48px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 32;
+  max-width: min(96vw, 760px);
+  background: rgba(11, 16, 24, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.34);
+  border-radius: 11px;
+  padding: 7px 10px;
+  backdrop-filter: blur(10px);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.48);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  transition: top 0.22s ease;
+}
+
+body.mobile-mode .ap-panel {
+  top: max(10px, env(safe-area-inset-top));
+  max-width: calc(100vw - 156px);
+  padding: 6px 8px;
+}
+
+body.mobile-mode.mobile-bar-open .ap-panel {
+  top: 64px;
+}
+
+.ap-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.ap-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: rgba(15, 23, 36, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 7px;
+  padding: 2px;
+}
+
+.ap-btn {
+  height: 28px;
+  padding: 0 9px;
+  font-family: monospace;
+  font-weight: 800;
+  font-size: 11.5px;
+}
+
+.ap-step {
+  height: 26px;
+  min-width: 30px;
+  padding: 0 6px;
+  font-family: monospace;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.ap-val {
+  height: 26px;
+  min-width: 52px;
+  padding: 0 7px;
+  font-family: monospace;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #7dd3fc;
+  background: rgba(7, 11, 18, 0.72);
+  border-color: rgba(56, 189, 248, 0.28);
+}
+
+.ap-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.ap-status {
+  text-align: center;
+  font-family: monospace;
+  font-size: 11px;
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(251, 191, 36, 0.32);
+  border-radius: 6px;
+  padding: 3px 8px;
+}
+
+body.mobile-mode .ap-btn,
+body.mobile-mode .ap-step,
+body.mobile-mode .ap-val {
+  height: 36px;
+  font-size: 12px;
+}
+
+body.mobile-mode .ap-step {
+  min-width: 38px;
+  padding: 0 8px;
 }
 
 @media (orientation: portrait) {

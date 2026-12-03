@@ -122,5 +122,12 @@
     "cruise": 295,
     "approach": 138,
     "maxDial": 400
+  },
+  "autopilot": {
+    "hasIlsApproach": true,
+    "hasAutothrottle": true,
+    "maxBankDeg": 25,
+    "maxClimbFpm": 2400,
+    "maxDescentFpm": 2000
   }
 }

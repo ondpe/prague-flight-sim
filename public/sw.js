@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cz-flight-sim-v6';
+const CACHE_NAME = 'cz-flight-sim-v7';
 
 const PRECACHE_URLS = [
   './',

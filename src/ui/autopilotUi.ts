@@ -1,0 +1,224 @@
+import type { AutopilotController } from '../nav/autopilot';
+import type { AircraftTelemetry } from '../physics/fdm';
+import type { IlsStation } from '../world/types';
+
+export interface AutopilotUiCallbacks {
+  getTelemetry: () => AircraftTelemetry;
+  getActiveIls: () => IlsStation | null;
+  onStateChanged?: () => void;
+}
+
+/**
+ * Compact floating Autopilot control panel (desktop & touch-friendly).
+ * Automatically adapts to each aircraft's onboard AP capabilities (HDG, ALT, ILS APR, A/T).
+ */
+export class AutopilotPanel {
+  private readonly el: HTMLElement;
+  private readonly ap: AutopilotController;
+  private readonly cb: AutopilotUiCallbacks;
+
+  private readonly btnMaster: HTMLButtonElement;
+  private readonly btnHdg: HTMLButtonElement;
+  private readonly valHdg: HTMLButtonElement;
+  private readonly valAlt: HTMLButtonElement;
+  private readonly btnIls: HTMLButtonElement;
+  private readonly atWrap: HTMLElement;
+  private readonly btnAt: HTMLButtonElement;
+  private readonly valSpd: HTMLButtonElement;
+  private readonly statusEl: HTMLElement;
+
+  open = false;
+  private lastKey = '';
+
+  constructor(ap: AutopilotController, callbacks: AutopilotUiCallbacks) {
+    this.ap = ap;
+    this.cb = callbacks;
+
+    document.getElementById('ap-panel')?.remove();
+    this.el = document.createElement('div');
+    this.el.id = 'ap-panel';
+    this.el.className = 'ap-panel hidden';
+    this.el.innerHTML = `
+      <div class="ap-row">
+        <button id="ap-master" class="bar-btn ap-btn" title="Zapnout / vypnout autopilota [Z]">AP</button>
+
+        <div class="ap-group">
+          <button id="ap-hdg-mode" class="bar-btn ap-btn" title="Režim udržování kurzu (Heading Select)">HDG</button>
+          <button id="ap-hdg-m10" class="bar-btn ap-step" title="Kurz −10°">−10</button>
+          <button id="ap-hdg-val" class="bar-btn ap-val" title="Klikem synchronizovat aktuální kurz">240°</button>
+          <button id="ap-hdg-p10" class="bar-btn ap-step" title="Kurz +10°">+10</button>
+        </div>
+
+        <div class="ap-group">
+          <button id="ap-alt-m5" class="bar-btn ap-step" title="Výška −500 ft">−500</button>
+          <button id="ap-alt-val" class="bar-btn ap-val" title="Klikem synchronizovat aktuální výšku">3000 ft</button>
+          <button id="ap-alt-p5" class="bar-btn ap-step" title="Výška +500 ft">+500</button>
+        </div>
+
+        <button id="ap-ils-mode" class="bar-btn ap-btn" title="ILS NAV: natočí na průsečík osy v hladině a přistane">ILS</button>
+
+        <div id="ap-at-wrap" class="ap-group hidden">
+          <button id="ap-at-btn" class="bar-btn ap-btn" title="Autothrottle (automatický plyn)">A/T</button>
+          <button id="ap-spd-m10" class="bar-btn ap-step" title="Rychlost −10 kt">−</button>
+          <button id="ap-spd-val" class="bar-btn ap-val" title="Cílová rychlost A/T">140 kt</button>
+          <button id="ap-spd-p10" class="bar-btn ap-step" title="Rychlost +10 kt">+</button>
+        </div>
+
+        <button id="ap-close" class="bar-btn icon-btn" title="Skrýt panel AP">✕</button>
+      </div>
+      <div id="ap-status" class="ap-status hidden"></div>
+    `;
+    document.body.appendChild(this.el);
+
+    this.btnMaster = this.el.querySelector('#ap-master') as HTMLButtonElement;
+    this.btnHdg = this.el.querySelector('#ap-hdg-mode') as HTMLButtonElement;
+    this.valHdg = this.el.querySelector('#ap-hdg-val') as HTMLButtonElement;
+    this.valAlt = this.el.querySelector('#ap-alt-val') as HTMLButtonElement;
+    this.btnIls = this.el.querySelector('#ap-ils-mode') as HTMLButtonElement;
+    this.atWrap = this.el.querySelector('#ap-at-wrap') as HTMLElement;
+    this.btnAt = this.el.querySelector('#ap-at-btn') as HTMLButtonElement;
+    this.valSpd = this.el.querySelector('#ap-spd-val') as HTMLButtonElement;
+    this.statusEl = this.el.querySelector('#ap-status') as HTMLElement;
+
+    this.bindUi();
+    this.sync();
+  }
+
+  setOpen(open: boolean): void {
+    this.open = open && this.ap.state.available;
+    this.el.classList.toggle('hidden', !this.open);
+    if (this.open) this.sync();
+  }
+
+  toggleOpen(): boolean {
+    if (!this.ap.state.available) return false;
+    this.setOpen(!this.open);
+    return this.open;
+  }
+
+  private bindUi(): void {
+    const notify = () => {
+      this.sync();
+      this.cb.onStateChanged?.();
+    };
+
+    this.btnMaster.addEventListener('click', () => {
+      this.btnMaster.blur();
+      this.ap.toggle(this.cb.getTelemetry());
+      notify();
+    });
+
+    this.btnHdg.addEventListener('click', () => {
+      this.btnHdg.blur();
+      this.ap.setLateralMode('HDG', this.cb.getTelemetry(), this.cb.getActiveIls());
+      notify();
+    });
+
+    (this.el.querySelector('#ap-hdg-m10') as HTMLButtonElement).addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.ap.nudgeHeading(-10);
+      notify();
+    });
+    (this.el.querySelector('#ap-hdg-p10') as HTMLButtonElement).addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.ap.nudgeHeading(10);
+      notify();
+    });
+    this.valHdg.addEventListener('click', () => {
+      this.valHdg.blur();
+      this.ap.setHeadingBug(this.cb.getTelemetry().headingDeg);
+      notify();
+    });
+
+    (this.el.querySelector('#ap-alt-m5') as HTMLButtonElement).addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.ap.nudgeAltitude(-500);
+      notify();
+    });
+    (this.el.querySelector('#ap-alt-p5') as HTMLButtonElement).addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.ap.nudgeAltitude(500);
+      notify();
+    });
+    this.valAlt.addEventListener('click', () => {
+      this.valAlt.blur();
+      this.ap.setAltitudeBug(this.cb.getTelemetry().altitudeFt);
+      notify();
+    });
+
+    this.btnIls.addEventListener('click', () => {
+      this.btnIls.blur();
+      const ils = this.cb.getActiveIls();
+      if (!ils) return;
+      if (this.ap.state.engaged && this.ap.state.lateralMode === 'ILS') {
+        this.ap.setLateralMode('HDG', this.cb.getTelemetry(), ils);
+      } else {
+        this.ap.setLateralMode('ILS', this.cb.getTelemetry(), ils);
+      }
+      notify();
+    });
+
+    this.btnAt.addEventListener('click', () => {
+      this.btnAt.blur();
+      this.ap.toggleAutothrottle(this.cb.getTelemetry());
+      notify();
+    });
+    (this.el.querySelector('#ap-spd-m10') as HTMLButtonElement).addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.ap.nudgeSpeed(-10);
+      notify();
+    });
+    (this.el.querySelector('#ap-spd-p10') as HTMLButtonElement).addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.ap.nudgeSpeed(10);
+      notify();
+    });
+    this.valSpd.addEventListener('click', () => {
+      this.valSpd.blur();
+      this.ap.setSpeedBug(this.cb.getTelemetry().iasKt);
+      notify();
+    });
+
+    (this.el.querySelector('#ap-close') as HTMLButtonElement).addEventListener('click', () => {
+      this.setOpen(false);
+    });
+  }
+
+  sync(): void {
+    const s = this.ap.state;
+    const ils = this.cb.getActiveIls();
+    const key = `${s.available}_${s.engaged}_${s.lateralMode}_${s.aprPhase}_${s.hdgBugDeg}_${s.altBugFt}_${s.hasAutothrottle}_${s.atEngaged}_${s.spdBugKt}_${ils?.id ?? ''}_${s.cueText}`;
+    if (key === this.lastKey) return;
+    this.lastKey = key;
+
+    if (!s.available && this.open) {
+      this.setOpen(false);
+      return;
+    }
+
+    this.btnMaster.classList.toggle('active', s.engaged);
+    this.btnHdg.classList.toggle('active', s.engaged && s.lateralMode === 'HDG');
+    this.valHdg.textContent = `${String(s.hdgBugDeg).padStart(3, '0')}°`;
+    this.valAlt.textContent = `${s.altBugFt} ft`;
+
+    this.btnIls.disabled = !ils || !s.hasIls;
+    this.btnIls.classList.toggle('active', s.engaged && s.lateralMode === 'ILS');
+    this.btnIls.title = ils
+      ? `ILS ${ils.icao} ${ils.runwayIdent} (${ils.freqMhz.toFixed(2)} MHz) — zachytit osu a přistát`
+      : 'Nejdřív naladit ILS v horní liště nebo mapě';
+
+    this.atWrap.classList.toggle('hidden', !s.hasAutothrottle);
+    this.btnAt.classList.toggle('active', s.atEngaged);
+    this.valSpd.textContent = `${s.spdBugKt} kt`;
+
+    if (s.cueText) {
+      this.statusEl.textContent = s.cueText;
+      this.statusEl.classList.remove('hidden');
+    } else if (!s.engaged) {
+      this.statusEl.textContent = 'Zapni AP ve vzduchu (HDG/ALT nebo ILS přiblížení)';
+      this.statusEl.classList.remove('hidden');
+    } else {
+      this.statusEl.classList.add('hidden');
+    }
+  }
+}

@@ -1,0 +1,485 @@
+import type { AircraftSpec } from '../aircraft/types';
+import { DEG_TO_RAD, G, M_TO_FT, MPS_TO_FPM, RAD_TO_DEG } from '../physics/atmosphere';
+import type { AircraftTelemetry, ControlInputs, FlightDynamicsModel } from '../physics/fdm';
+import type { IlsStation } from '../world/types';
+
+export type ApLateralMode = 'HDG' | 'ILS';
+export type ApAprPhase = 'OFF' | 'OUTBOUND' | 'INTERCEPT' | 'LOC' | 'GS' | 'FLARE' | 'ROLLOUT';
+
+export interface AutopilotState {
+  available: boolean;
+  hasIls: boolean;
+  hasAutothrottle: boolean;
+  engaged: boolean;
+  lateralMode: ApLateralMode;
+  aprPhase: ApAprPhase;
+  hdgBugDeg: number;
+  altBugFt: number;
+  atEngaged: boolean;
+  spdBugKt: number;
+  /** Short FMA string for HUD (e.g. "AP · HDG 245° · ALT 3000") */
+  fmaText: string;
+  /** Helpful pilot cue (e.g. target approach speed on aircraft without autothrottle) */
+  cueText: string;
+}
+
+function wrap180(deg: number): number {
+  let d = ((deg % 360) + 540) % 360 - 180;
+  if (d < -180) d += 360;
+  return d;
+}
+
+function wrap360(deg: number): number {
+  return ((deg % 360) + 360) % 360;
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+/**
+ * Multi-aircraft Cascaded Autopilot:
+ * - Lateral: Heading Select (HDG) + smart ILS Approach (ILS) with turn-radius-aware outbound/intercept/LOC/GS/FLARE/ROLLOUT.
+ * - Vertical: Altitude Hold (ALT) + Glideslope tracking (GS) + touchdown flare + stall protection.
+ * - Optional Autothrottle (A/T) + automatic gear/flap config on ILS final for jet airliners/business jets.
+ */
+export class AutopilotController {
+  readonly state: AutopilotState = {
+    available: false,
+    hasIls: false,
+    hasAutothrottle: false,
+    engaged: false,
+    lateralMode: 'HDG',
+    aprPhase: 'OFF',
+    hdgBugDeg: 240,
+    altBugFt: 3000,
+    atEngaged: false,
+    spdBugKt: 110,
+    fmaText: '',
+    cueText: '',
+  };
+
+  private spec: AircraftSpec;
+  private pitchIntegral = 0;
+  private thrIntegral = 0;
+  private smoothBankCmd = 0;
+  private smoothPitchCmd = 0;
+
+  constructor(spec: AircraftSpec) {
+    this.spec = spec;
+    this.setAircraft(spec);
+  }
+
+  setAircraft(spec: AircraftSpec): void {
+    this.spec = spec;
+    const ap = spec.autopilot;
+    this.state.available = Boolean(ap);
+    this.state.hasIls = Boolean(ap?.hasIlsApproach);
+    this.state.hasAutothrottle = Boolean(ap?.hasAutothrottle);
+    this.state.spdBugKt = Math.round(spec.speedsKt.cruise * 0.85);
+    this.disengage();
+  }
+
+  disengage(): void {
+    this.state.engaged = false;
+    this.state.lateralMode = 'HDG';
+    this.state.aprPhase = 'OFF';
+    this.state.atEngaged = false;
+    this.state.fmaText = '';
+    this.state.cueText = '';
+    this.pitchIntegral = 0;
+    this.thrIntegral = 0;
+    this.smoothBankCmd = 0;
+    this.smoothPitchCmd = 0;
+  }
+
+  engage(telemetry: AircraftTelemetry): boolean {
+    if (!this.state.available) return false;
+    if (telemetry.onGround) return false;
+    this.state.engaged = true;
+    this.state.lateralMode = 'HDG';
+    this.state.aprPhase = 'OFF';
+    this.state.hdgBugDeg = Math.round(wrap360(telemetry.headingDeg));
+    this.state.altBugFt = Math.max(500, Math.round(telemetry.altitudeFt / 100) * 100);
+    this.pitchIntegral = 0;
+    this.smoothBankCmd = telemetry.rollDeg;
+    this.smoothPitchCmd = telemetry.pitchDeg;
+    if (this.state.hasAutothrottle) {
+      this.state.atEngaged = true;
+      this.state.spdBugKt = Math.round(
+        clamp(telemetry.iasKt, this.spec.speedsKt.approach * 1.1, this.spec.speedsKt.vno * 0.94),
+      );
+    }
+    return true;
+  }
+
+  toggle(telemetry: AircraftTelemetry): boolean {
+    if (this.state.engaged) {
+      this.disengage();
+      return false;
+    }
+    return this.engage(telemetry);
+  }
+
+  setHeadingBug(deg: number): void {
+    this.state.hdgBugDeg = Math.round(wrap360(deg));
+    if (this.state.engaged && this.state.lateralMode === 'ILS') {
+      this.state.lateralMode = 'HDG';
+      this.state.aprPhase = 'OFF';
+    }
+  }
+
+  nudgeHeading(deltaDeg: number): void {
+    this.setHeadingBug(this.state.hdgBugDeg + deltaDeg);
+  }
+
+  setAltitudeBug(ft: number): void {
+    this.state.altBugFt = clamp(Math.round(ft / 100) * 100, 500, 28000);
+  }
+
+  nudgeAltitude(deltaFt: number): void {
+    this.setAltitudeBug(this.state.altBugFt + deltaFt);
+  }
+
+  setSpeedBug(kt: number): void {
+    this.state.spdBugKt = clamp(
+      Math.round(kt),
+      Math.round(this.spec.speedsKt.approach),
+      Math.round(this.spec.speedsKt.vno * 0.96),
+    );
+  }
+
+  nudgeSpeed(deltaKt: number): void {
+    this.setSpeedBug(this.state.spdBugKt + deltaKt);
+  }
+
+  toggleAutothrottle(telemetry: AircraftTelemetry): boolean {
+    if (!this.state.hasAutothrottle) return false;
+    this.state.atEngaged = !this.state.atEngaged;
+    if (this.state.atEngaged) {
+      this.state.spdBugKt = Math.round(
+        clamp(telemetry.iasKt, this.spec.speedsKt.approach * 1.05, this.spec.speedsKt.vno * 0.94),
+      );
+      this.thrIntegral = 0;
+    }
+    return this.state.atEngaged;
+  }
+
+  setLateralMode(mode: ApLateralMode, telemetry: AircraftTelemetry, ilsStation: IlsStation | null): void {
+    if (!this.state.available) return;
+    if (mode === 'ILS' && (!this.state.hasIls || !ilsStation)) return;
+
+    if (!this.state.engaged) {
+      if (!this.engage(telemetry)) return;
+    }
+    this.state.lateralMode = mode;
+    if (mode === 'ILS') {
+      this.state.aprPhase = 'INTERCEPT';
+    } else {
+      this.state.aprPhase = 'OFF';
+    }
+  }
+
+  /**
+   * Run one autopilot guidance & inner-loop control step.
+   * Writes directly to `inputs` (pitch, roll, trim, yaw, autoYaw, and optionally throttle/gear/flaps).
+   */
+  update(
+    dt: number,
+    fdm: FlightDynamicsModel,
+    telemetry: AircraftTelemetry,
+    inputs: ControlInputs,
+    ilsStation: IlsStation | null,
+  ): void {
+    const ap = this.spec.autopilot;
+    if (!ap || !this.state.engaged) {
+      this.state.fmaText = '';
+      this.state.cueText = '';
+      return;
+    }
+
+    if (fdm.crashed) {
+      this.disengage();
+      return;
+    }
+
+    // If ILS mode was armed but user turned off ILS station, fall back to HDG+ALT
+    if (this.state.lateralMode === 'ILS' && !ilsStation) {
+      this.state.lateralMode = 'HDG';
+      this.state.aprPhase = 'OFF';
+    }
+
+    // Ensure coordinated turns while AP is flying
+    inputs.autoYaw = true;
+
+    const maxBank = ap.maxBankDeg;
+    const gsMps = Math.max(20, Math.hypot(fdm.velocity.x, fdm.velocity.z));
+    const groundTrackDeg =
+      gsMps > 8 ? wrap360(Math.atan2(fdm.velocity.x, -fdm.velocity.z) * RAD_TO_DEG) : telemetry.headingDeg;
+    const windDriftDeg = wrap180(groundTrackDeg - telemetry.headingDeg);
+
+    let targetBankDeg = 0;
+    let targetAltFt = this.state.altBugFt;
+    let targetVsiFpm: number | null = null;
+    let directTargetPitchDeg: number | null = null;
+    let targetSpeedOverrideKt: number | null = null;
+    this.state.cueText = '';
+
+    // =========================================================================
+    // 1. LATERAL & VERTICAL NAVIGATION OUTER LOOP
+    // =========================================================================
+    if (this.state.lateralMode === 'HDG') {
+      const hdgErr = wrap180(this.state.hdgBugDeg - telemetry.headingDeg);
+      targetBankDeg = clamp(hdgErr * 1.35, -maxBank, maxBank);
+      this.state.fmaText = `AP · HDG ${String(this.state.hdgBugDeg).padStart(3, '0')}° · ALT ${this.state.altBugFt}`;
+    } else if (this.state.lateralMode === 'ILS' && ilsStation) {
+      // Runway-aligned coordinates relative to touchdown point (TDZ)
+      const rx = fdm.position.x - ilsStation.tdzX;
+      const rz = fdm.position.z - ilsStation.tdzZ;
+      // Positive distBeforeTdz = aircraft is on the approach side ahead of TDZ
+      const distBeforeTdz = -(rx * ilsStation.dirX + rz * ilsStation.dirZ);
+      // Positive lateralOffsetM = aircraft is to the RIGHT of centerline (when facing landing course)
+      const lateralOffsetM = rx * ilsStation.rightX + rz * ilsStation.rightZ;
+      const vLatMps = fdm.velocity.x * ilsStation.rightX + fdm.velocity.z * ilsStation.rightZ;
+
+      const courseErrDeg = wrap180(groundTrackDeg - ilsStation.courseDeg);
+
+      // Compute physical turn radius at current speed & max AP bank angle
+      const bankRad = Math.max(12, maxBank) * DEG_TO_RAD;
+      const turnRadiusM = clamp((gsMps * gsMps) / (G * Math.tan(bankRad)), 380, 3200);
+
+      // Minimum distance before TDZ needed to cleanly complete the final turn onto the localizer
+      const minFinalM = Math.max(4000, 3.1 * turnRadiusM);
+      const safeFloorFt = Math.ceil((ilsStation.elevationM * M_TO_FT + 1700) / 100) * 100;
+      const gsTan = Math.tan(ilsStation.glideslopeDeg * DEG_TO_RAD);
+      const gsAltAtAcM = ilsStation.elevationM + 15 + Math.max(0, distBeforeTdz) * gsTan;
+      const gsAltAtAcFt = gsAltAtAcM * M_TO_FT;
+
+      // Determine / transition ILS approach phase
+      const flareAglFt = this.spec.massKg > 5000 ? 52 : 28;
+      if (telemetry.onGround && (this.state.aprPhase === 'GS' || this.state.aprPhase === 'FLARE' || this.state.aprPhase === 'ROLLOUT')) {
+        this.state.aprPhase = 'ROLLOUT';
+      } else if (
+        (this.state.aprPhase === 'GS' || this.state.aprPhase === 'FLARE') &&
+        telemetry.aglFt <= flareAglFt &&
+        distBeforeTdz < 950 &&
+        distBeforeTdz > -800
+      ) {
+        this.state.aprPhase = 'FLARE';
+      } else if (this.state.aprPhase !== 'GS' && this.state.aprPhase !== 'FLARE' && this.state.aprPhase !== 'ROLLOUT') {
+        const alreadyAligned = Math.abs(lateralOffsetM) < 420 && Math.abs(courseErrDeg) < 35;
+        const neededDistForDirect = minFinalM + Math.abs(lateralOffsetM) * 0.85;
+
+        if (this.state.aprPhase === 'OUTBOUND') {
+          // Stay outbound until we have plenty of room to turn back and intercept final cleanly
+          if (distBeforeTdz > Math.max(7500, 4.4 * turnRadiusM + Math.abs(lateralOffsetM) * 0.45)) {
+            this.state.aprPhase = 'INTERCEPT';
+          }
+        } else if (!alreadyAligned && distBeforeTdz < neededDistForDirect) {
+          // Too close or behind threshold to make the final turn -> fly outbound at cruise level first!
+          this.state.aprPhase = 'OUTBOUND';
+        } else if (
+          Math.abs(lateralOffsetM) < Math.max(240, 0.045 * Math.max(1000, distBeforeTdz)) &&
+          Math.abs(courseErrDeg) < 22 &&
+          distBeforeTdz > 1200
+        ) {
+          this.state.aprPhase = 'LOC';
+        } else {
+          this.state.aprPhase = 'INTERCEPT';
+        }
+      }
+
+      // Check Glideslope capture when aligned on Localizer
+      if (this.state.aprPhase === 'LOC' && distBeforeTdz > 700 && distBeforeTdz < 29000) {
+        const gsErrM = gsAltAtAcM - fdm.position.y;
+        // Capture from below (within 40 m) or if slightly above GS (< 180 m) inside 12 NM
+        if (gsErrM <= 42 && gsErrM >= -220) {
+          this.state.aprPhase = 'GS';
+        }
+      }
+
+      // Execute phase-specific lateral & vertical guidance
+      if (this.state.aprPhase === 'OUTBOUND') {
+        // Hold safe flight level and fly downwind away from runway with enough lateral spacing to turn back
+        const side = lateralOffsetM >= 0 ? 1 : -1;
+        const desiredLatM = side * Math.max(2200, 2.2 * turnRadiusM);
+        const latDiff = desiredLatM - lateralOffsetM;
+        const outboundCourse = wrap360(ilsStation.courseDeg + 180);
+        // When facing outbound (opposite of course), +right is -ilsRight
+        const corrDeg = clamp(-latDiff / 60, -28, 28);
+        const desiredTrack = wrap360(outboundCourse + corrDeg);
+        const hdgErr = wrap180(desiredTrack - windDriftDeg * 0.8 - telemetry.headingDeg);
+        targetBankDeg = clamp(hdgErr * 1.35, -maxBank, maxBank);
+
+        targetAltFt = Math.max(this.state.altBugFt, safeFloorFt);
+        this.state.cueText = 'Odlet na bod zachycení ILS';
+      } else if (this.state.aprPhase === 'INTERCEPT') {
+        // Hold flight level (clamped below GS capture altitude if user is way too high) and turn to intercept ILS cleanly
+        const aimInterceptDist = Math.max(minFinalM, distBeforeTdz - Math.abs(lateralOffsetM) * 0.9);
+        const gsAtAimFt = (ilsStation.elevationM + 15 + aimInterceptDist * gsTan) * M_TO_FT;
+        const maxCaptureAltFt = Math.max(safeFloorFt, Math.round((gsAtAimFt - 150) / 100) * 100);
+        targetAltFt = Math.max(safeFloorFt, Math.min(this.state.altBugFt, maxCaptureAltFt));
+
+        // Lead-turn lateral intercept: anticipate roll-out distance using lateral closure rate & turn radius
+        const leadSec = clamp((turnRadiusM / gsMps) * 0.65, 3.0, 14.0);
+        const predictedLatM = lateralOffsetM + vLatMps * leadSec;
+        const captureBandM = Math.max(1150, 1.55 * turnRadiusM);
+        // Max 42° intercept angle ensures smooth roll-in onto final without overshooting
+        const interceptDeg = clamp(-predictedLatM / captureBandM, -1, 1) * 42;
+        const desiredTrack = wrap360(ilsStation.courseDeg + interceptDeg);
+        const hdgErr = wrap180(desiredTrack - windDriftDeg * 0.85 - telemetry.headingDeg);
+        targetBankDeg = clamp(hdgErr * 1.4, -maxBank, maxBank);
+
+        // Slow gently toward maneuvering/approach speed as we turn onto final
+        targetSpeedOverrideKt = this.spec.speedsKt.approach * 1.24;
+        this.state.cueText = this.state.hasAutothrottle
+          ? `Průsečík ILS (${Math.round(distBeforeTdz / 1852)} NM)`
+          : `ILS průsečík · drž ~${Math.round(this.spec.speedsKt.approach * 1.2)} kt`;
+      } else if (this.state.aprPhase === 'LOC') {
+        // Precise localizer centerline tracking while holding flight level awaiting glideslope
+        const aimCaptureFt = Math.max(safeFloorFt, Math.round((gsAltAtAcFt - 100) / 100) * 100);
+        targetAltFt = Math.min(this.state.altBugFt, Math.max(safeFloorFt, aimCaptureFt));
+
+        const leadLat = lateralOffsetM + vLatMps * 4.5;
+        const corrDeg = clamp(-leadLat / 18, -22, 22);
+        const desiredTrack = wrap360(ilsStation.courseDeg + corrDeg);
+        const hdgErr = wrap180(desiredTrack - windDriftDeg * 0.9 - telemetry.headingDeg);
+        targetBankDeg = clamp(hdgErr * 1.45, -Math.min(18, maxBank), Math.min(18, maxBank));
+
+        targetSpeedOverrideKt = this.spec.speedsKt.approach * 1.15;
+        this.state.cueText = this.state.hasAutothrottle
+          ? 'Osa zachycena · čekám na GS'
+          : `Osa OK · zpomal na ~${Math.round(this.spec.speedsKt.approach * 1.1)} kt`;
+      } else if (this.state.aprPhase === 'GS') {
+        // Full ILS final: tight localizer + 3° glideslope tracking
+        const leadLat = lateralOffsetM + vLatMps * 3.8;
+        const corrDeg = clamp(-leadLat / Math.max(9, distBeforeTdz * 0.0025), -18, 18);
+        const desiredTrack = wrap360(ilsStation.courseDeg + corrDeg);
+        const hdgErr = wrap180(desiredTrack - windDriftDeg * 0.95 - telemetry.headingDeg);
+        targetBankDeg = clamp(hdgErr * 1.5, -Math.min(16, maxBank), Math.min(16, maxBank));
+
+        // Geometric 3° descent rate + altitude error correction
+        const nominalDescentFpm = -gsMps * gsTan * MPS_TO_FPM;
+        const gsErrFt = gsAltAtAcFt - telemetry.altitudeFt;
+        targetVsiFpm = clamp(nominalDescentFpm + gsErrFt * 4.2, -ap.maxDescentFpm, 450);
+
+        // Configure landing gear & flaps on final for autothrottle aircraft
+        const appKt = this.spec.speedsKt.approach;
+        if (this.state.hasAutothrottle) {
+          targetSpeedOverrideKt = distBeforeTdz < 5500 ? appKt * 1.03 : appKt * 1.12;
+          if (distBeforeTdz < 8000 && this.spec.retractableGear) inputs.gearDown = true;
+          const maxNotch = this.spec.flapDetentsDeg.length - 1;
+          if (maxNotch > 0 && telemetry.iasKt < this.spec.speedsKt.vfe * 0.95) {
+            if (distBeforeTdz < 4800) inputs.flapNotch = maxNotch;
+            else if (distBeforeTdz < 9000) inputs.flapNotch = Math.max(inputs.flapNotch, Math.ceil(maxNotch * 0.5));
+          }
+          this.state.cueText = `Finále ${(Math.max(0, distBeforeTdz) / 1852).toFixed(1)} NM · GS`;
+        } else {
+          // Helpful cue for manual-throttle GA/UL aircraft
+          const gearCue = this.spec.retractableGear && !inputs.gearDown ? ' · VYSUŇ PODVOZEK!' : '';
+          this.state.cueText = `Finále · drž ~${Math.round(appKt * 1.04)} kt${gearCue}`;
+        }
+      } else if (this.state.aprPhase === 'FLARE') {
+        // Level wings, align nose with runway heading, gently arrest descent for smooth touchdown
+        const rwyHdgErr = wrap180(ilsStation.courseDeg - telemetry.headingDeg);
+        targetBankDeg = clamp(rwyHdgErr * 0.4, -4, 4);
+        inputs.yaw = clamp(rwyHdgErr * 0.045, -0.5, 0.5);
+        targetVsiFpm = -125;
+        if (this.state.hasAutothrottle) {
+          inputs.throttle = 0;
+        }
+        this.state.cueText = this.state.hasAutothrottle ? 'Podrovnání (FLARE)' : 'FLARE · stáhni plyn na volnoběh!';
+      } else if (this.state.aprPhase === 'ROLLOUT') {
+        // Maintain runway centerline during rollout and brake to stop on autothrottle aircraft
+        const rwyHdgErr = wrap180(ilsStation.courseDeg - telemetry.headingDeg);
+        const latCorr = clamp(-lateralOffsetM * 0.025, -0.45, 0.45);
+        inputs.yaw = clamp(rwyHdgErr * 0.06 + latCorr, -0.8, 0.8);
+        inputs.pitch = 0;
+        inputs.roll = 0;
+        if (this.state.hasAutothrottle) {
+          inputs.throttle = 0;
+          inputs.brakeLeft = 0.75;
+          inputs.brakeRight = 0.75;
+        }
+        this.state.fmaText = `AP · ILS ROLLOUT`;
+        this.state.cueText = 'Dojezd po dráze';
+        if (telemetry.gsKt < 14) {
+          inputs.brakeLeft = 0;
+          inputs.brakeRight = 0;
+          this.disengage();
+        }
+        return;
+      }
+
+      const phaseLabel =
+        this.state.aprPhase === 'OUTBOUND'
+          ? 'OUT'
+          : this.state.aprPhase === 'INTERCEPT'
+            ? 'INT'
+            : this.state.aprPhase;
+      this.state.fmaText = `AP · ILS ${ilsStation.icao} ${ilsStation.runwayIdent} [${phaseLabel}]`;
+    }
+
+    // =========================================================================
+    // 2. VERTICAL OUTER LOOP (ALT HOLD -> VSI -> TARGET PITCH)
+    // =========================================================================
+    if (targetVsiFpm === null) {
+      const altErrFt = targetAltFt - telemetry.altitudeFt;
+      targetVsiFpm = clamp(altErrFt * 2.4, -ap.maxDescentFpm, ap.maxClimbFpm);
+    }
+
+    // Airspeed stall protection: prevent AP from pitching nose up into a stall when throttle is too low
+    const minSafeKt = this.spec.speedsKt.vs1 * (1 - fdm.flapNormalized * 0.14) * 1.16;
+    if (telemetry.iasKt < minSafeKt && targetVsiFpm > -250) {
+      const deficit = (minSafeKt - telemetry.iasKt) / Math.max(8, minSafeKt * 0.25);
+      targetVsiFpm = Math.min(targetVsiFpm, -350 * clamp(deficit, 0, 1.5));
+    }
+
+    const vsiErrFpm = targetVsiFpm - telemetry.vsiFpm;
+    this.pitchIntegral = clamp(this.pitchIntegral + vsiErrFpm * dt * 0.0022, -4.5, 6.5);
+    const computedPitchDeg = clamp(
+      1.8 + vsiErrFpm * 0.0085 + this.pitchIntegral,
+      this.state.aprPhase === 'FLARE' ? 1.5 : -9.0,
+      this.state.aprPhase === 'FLARE' ? 8.5 : 13.5,
+    );
+    const targetPitchDeg = directTargetPitchDeg ?? computedPitchDeg;
+
+    // Smooth bank & pitch targets so control inputs feel like a real flight director
+    this.smoothBankCmd += (targetBankDeg - this.smoothBankCmd) * Math.min(1, dt * 3.2);
+    this.smoothPitchCmd += (targetPitchDeg - this.smoothPitchCmd) * Math.min(1, dt * 3.0);
+
+    // =========================================================================
+    // 3. INNER-LOOP ATTITUDE PD CONTROLLERS (SCALE-INVARIANT ACROSS ALL AIRCRAFT)
+    // =========================================================================
+    const rollRateDegS = -fdm.angularVelocity.z * RAD_TO_DEG;
+    const pitchRateDegS = fdm.angularVelocity.x * RAD_TO_DEG;
+
+    const bankErr = this.smoothBankCmd - telemetry.rollDeg;
+    const pitchErr = this.smoothPitchCmd - telemetry.pitchDeg;
+
+    const cmdRoll = clamp(bankErr * 0.032 - rollRateDegS * 0.018, -0.75, 0.75);
+    const cmdPitch = clamp(pitchErr * 0.052 - pitchRateDegS * 0.032, -0.65, 0.75);
+
+    inputs.roll = cmdRoll;
+    inputs.pitch = cmdPitch;
+
+    // Slowly offload steady-state pitch command to elevator trim for smooth handoff on AP disconnect
+    if (this.state.aprPhase !== 'FLARE') {
+      inputs.trim = clamp(inputs.trim + cmdPitch * dt * 0.16, -0.9, 0.9);
+    }
+
+    // =========================================================================
+    // 4. OPTIONAL AUTOTHROTTLE (A/T) FOR JETS
+    // =========================================================================
+    if (this.state.hasAutothrottle && this.state.atEngaged && this.state.aprPhase !== 'FLARE') {
+      let targetKt = targetSpeedOverrideKt ?? this.state.spdBugKt;
+      // Respect flap speed limit when flaps are extended
+      if (telemetry.flapDeg > 2) {
+        targetKt = Math.min(targetKt, this.spec.speedsKt.vfe * 0.92);
+      }
+      const spdErr = targetKt - telemetry.iasKt;
+      this.thrIntegral = clamp(this.thrIntegral + spdErr * dt * 0.015, 0.08, 0.95);
+      inputs.throttle = clamp(this.thrIntegral + spdErr * 0.028, 0.02, 1.0);
+    }
+  }
+}

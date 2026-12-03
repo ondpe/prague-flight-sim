@@ -9,7 +9,8 @@ export function detectTouchDevice(): boolean {
   return coarse || smallTouch;
 }
 
-const ICO_POWER = `<svg class="ui-ico" viewBox="0 0 24 24"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></svg>`;
+const ICO_PAUSE = `<svg class="ui-ico" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>`;
+const ICO_PLAY = `<svg class="ui-ico" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg>`;
 const ICO_CALIB = `<svg class="ui-ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>`;
 const ICO_BRAKE = `<svg class="ui-ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/></svg>`;
 const ICO_ROTATE = `<svg viewBox="0 0 24 24" width="44" height="44" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M12 18h.01"/><path d="M21 12a9 9 0 0 1-9 9"/></svg>`;
@@ -17,13 +18,14 @@ const ICO_ROTATE = `<svg viewBox="0 0 24 24" width="44" height="44" fill="none" 
 export interface MobileControllerCallbacks {
   onEnableAudio?: () => void;
   onModeChange?: (enabled: boolean) => void;
+  onPauseToggle?: () => void;
 }
 
 /**
  * Landscape Mobile PWA Cockpit & Gyroscope Controller:
  * - Reads `DeviceMotionEvent.accelerationIncludingGravity` mapped into landscape screen coordinates
  *   (gimbal-lock free at all holding angles, auto-detects iOS vs Android gravity sign).
- * - Left thumb zone: vertical throttle slider + engine toggle + elevator trim.
+ * - Left thumb zone: pause toggle + vertical throttle slider + elevator trim.
  * - Right thumb zone: gyro calibrate, flaps +/-, retractable gear, parking brake, hold-to-brake.
  * - Handles iOS sensor permission, Wake Lock API, fullscreen/orientation lock, and portrait warning.
  */
@@ -36,7 +38,7 @@ export class MobileFlightController {
   private readonly rotateOverlay: HTMLElement;
 
   private readonly barHandle: HTMLElement;
-  private readonly btnEngine: HTMLButtonElement;
+  private readonly btnPause: HTMLButtonElement;
   private readonly throttleTrack: HTMLElement;
   private readonly throttleFill: HTMLElement;
   private readonly throttleKnob: HTMLElement;
@@ -51,6 +53,7 @@ export class MobileFlightController {
   private readonly startStatusEl: HTMLElement;
 
   enabled = false;
+  private paused = false;
   private topBarOpen = false;
   private topBarHideTimer: number | null = null;
   private gyroListening = false;
@@ -89,7 +92,7 @@ export class MobileFlightController {
       </button>
 
       <div class="mob-side mob-left">
-        <button id="mob-engine" class="mob-btn mob-eng ok" title="Motor">${ICO_POWER}</button>
+        <button id="mob-pause" class="mob-btn mob-pause" title="Pauza / Pokračovat">${ICO_PAUSE}</button>
         <div id="mob-thr-track" class="mob-thr-track" title="Tah motoru">
           <div id="mob-thr-fill" class="mob-thr-fill"></div>
           <div id="mob-thr-knob" class="mob-thr-knob"></div>
@@ -123,7 +126,7 @@ export class MobileFlightController {
         <div class="mobile-start-title">Mobilní kokpit (Gyroskop)</div>
         <div class="mobile-start-sub">
           Nakláněj telefon v <b>landscape</b> režimu pro řízení.<br/>
-          Vlevo plyn, vpravo klapky a brzdy • Menu tapnutím u horní hrany.
+          Vlevo plyn & pauza, vpravo klapky a brzdy • Menu u horní hrany.
         </div>
         <div class="mobile-start-actions">
           <button id="mob-start-go" class="bar-btn mob-go-btn">✈ Letět (aktivovat gyroskop)</button>
@@ -147,7 +150,7 @@ export class MobileFlightController {
     document.body.appendChild(this.rotateOverlay);
 
     this.barHandle = this.rootEl.querySelector('#mobile-bar-handle') as HTMLElement;
-    this.btnEngine = this.rootEl.querySelector('#mob-engine') as HTMLButtonElement;
+    this.btnPause = this.rootEl.querySelector('#mob-pause') as HTMLButtonElement;
     this.throttleTrack = this.rootEl.querySelector('#mob-thr-track') as HTMLElement;
     this.throttleFill = this.rootEl.querySelector('#mob-thr-fill') as HTMLElement;
     this.throttleKnob = this.rootEl.querySelector('#mob-thr-knob') as HTMLElement;
@@ -164,6 +167,12 @@ export class MobileFlightController {
     this.bindTouchControls();
     this.bindTopBarAutoHide();
     this.bindLifecycle();
+  }
+
+  setPaused(paused: boolean): void {
+    this.paused = paused;
+    this.btnPause.classList.toggle('warn', paused);
+    this.btnPause.innerHTML = paused ? ICO_PLAY : ICO_PAUSE;
   }
 
   setTopBarOpen(open: boolean): void {
@@ -242,7 +251,7 @@ export class MobileFlightController {
       topBar.addEventListener('click', (e) => {
         if (!this.enabled || !this.topBarOpen) return;
         const btn = (e.target as HTMLElement | null)?.closest('button');
-        if (btn && (btn.id === 'btn-nav' || btn.id === 'btn-weather' || btn.id === 'btn-reset')) {
+        if (btn && (btn.id === 'btn-nav' || btn.id === 'btn-ap' || btn.id === 'btn-weather' || btn.id === 'btn-reset')) {
           this.clearTopBarTimer();
           this.topBarHideTimer = window.setTimeout(() => this.setTopBarOpen(false), 120);
         } else {
@@ -430,10 +439,10 @@ export class MobileFlightController {
       void this.requestWakeLock();
     });
 
-    // Engine toggle
-    this.btnEngine.addEventListener('pointerdown', (e) => {
+    // Pause / Resume toggle
+    this.btnPause.addEventListener('pointerdown', (e) => {
       e.preventDefault();
-      this.controls.state.engineOn = !this.controls.state.engineOn;
+      this.callbacks.onPauseToggle?.();
     });
 
     // Vertical Throttle Slider (multitouch-safe via pointer capture)
@@ -566,22 +575,19 @@ export class MobileFlightController {
   syncUi(flapDeg: number, gearPos: number): void {
     if (!this.enabled) return;
     const thrPct = Math.round(this.controls.state.throttle * 100);
-    const eng = this.controls.state.engineOn ? 1 : 0;
+    const pFlag = this.paused ? 1 : 0;
     const park = this.controls.state.parkingBrake ? 1 : 0;
     const flapR = Math.round(flapDeg);
     const gearVis = this.controls.retractableGear ? 1 : 0;
     const gearTxt = gearPos > 0.9 ? 'DN' : gearPos < 0.1 ? 'UP' : '…';
 
-    const key = `${thrPct}_${eng}_${park}_${flapR}_${gearVis}_${gearTxt}`;
+    const key = `${thrPct}_${pFlag}_${park}_${flapR}_${gearVis}_${gearTxt}`;
     if (key === this.lastUiSync) return;
     this.lastUiSync = key;
 
     this.throttleFill.style.height = `${thrPct}%`;
     this.throttleKnob.style.bottom = `calc(${thrPct}% - 10px)`;
     this.throttleVal.textContent = `${thrPct}%`;
-
-    this.btnEngine.classList.toggle('ok', eng === 1);
-    this.btnEngine.classList.toggle('danger', eng === 0);
 
     this.flapVal.textContent = `${flapR}°`;
     this.flapVal.classList.toggle('active', flapR > 0);
