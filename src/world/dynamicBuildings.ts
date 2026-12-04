@@ -3,18 +3,12 @@ import { PbfReader } from 'pbf';
 import { VectorTile } from '@mapbox/vector-tile';
 import type { TerrainQuery } from '../physics/terrainQuery';
 import type { BuildingMode } from './types';
+import type { PerformanceStats } from './terrainMesh';
 import { maybeGunzip } from './roadStreamer';
 
 const BLDG_TILE_ZOOM = 14;
-const MAX_CONCURRENT_BLDG_FETCHES = 3;
+const MAX_CONCURRENT_BLDG_FETCHES = 4;
 const MAX_STREAM_AGL_M = 2800;
-
-/** Static buildings.bin already covers these 3 boxes (skip streaming z=14 buildings inside them) */
-const STATIC_BLDG_BOXES_LATLON = [
-  { lat: 50.087, lon: 14.38, rx: 13500, rz: 9500 }, // Prague
-  { lat: 49.195, lon: 16.61, rx: 6500, rz: 5500 },  // Brno
-  { lat: 49.82, lon: 18.25, rx: 6500, rz: 5500 },   // Ostrava
-];
 
 interface LoadedBldgTile {
   key: string;
@@ -53,11 +47,10 @@ function tilePixelToLatLon(tx: number, ty: number, px: number, py: number, exten
 }
 
 /**
- * Live z=14 3D OSM building streamer for EVERY Czech town & city outside Prague/Brno/Ostrava.
- * - Shares the OpenFreeMap MVT template discovered by CzechRoadStreamer.
+ * Unified nationwide z=14 3D OSM building streamer for EVERY Czech city, town & village
+ * (including Prague, Brno, Ostrava and every regional town), draped on the live 50 m DEM.
+ * - Includes built-in EMA FPS controller to dynamically adjust density & draw radius in O(1).
  * - Automatically pauses above 2,800 m AGL or when building mode is 'off'.
- * - Uses 1 InstancedMesh per 1.5 km tile, pre-sorted by visual importance so FPS-adaptive density
- *   scales `mesh.count` in O(1) without rebuilding geometry.
  */
 export class DynamicCzechBuildingsStreamer {
   readonly group = new THREE.Group();
@@ -66,7 +59,6 @@ export class DynamicCzechBuildingsStreamer {
   private readonly terrain: TerrainQuery;
   private readonly mPerLat = 111320;
   private readonly mPerLon: number;
-  private readonly staticBoxes: { cx: number; cz: number; rx: number; rz: number }[];
   private readonly radiusTiles: number;
   private readonly maxCachedTiles: number;
   private readonly capPerTile: number;
@@ -91,19 +83,21 @@ export class DynamicCzechBuildingsStreamer {
   private tileTemplate: string | null = null;
   private activeFetches = 0;
   private lastCenterKey = '';
-  private lodAccum = 0;
+
+  // Built-in EMA FPS adaptive LOD controller
+  private emaDt = 1 / 60;
+  private evalAccum = 0;
+  private adaptiveDensity = 0.78;
+  private adaptiveRadiusM = 9000;
+  private activeBuildings = 0;
+  private totalCachedBuildings = 0;
 
   constructor(terrain: TerrainQuery, isTouch: boolean) {
     this.terrain = terrain;
     this.mPerLon = 111320 * Math.cos((terrain.meta.originLat * Math.PI) / 180);
     this.radiusTiles = isTouch ? 1 : 2;
-    this.maxCachedTiles = isTouch ? 18 : 48;
-    this.capPerTile = isTouch ? 130 : 250;
-
-    this.staticBoxes = STATIC_BLDG_BOXES_LATLON.map((b) => {
-      const [cx, cz] = this.latLonToXZ(b.lat, b.lon);
-      return { cx, cz, rx: b.rx, rz: b.rz };
-    });
+    this.maxCachedTiles = isTouch ? 20 : 54;
+    this.capPerTile = isTouch ? 150 : 300;
   }
 
   setTileTemplate(template: string): void {
@@ -115,7 +109,24 @@ export class DynamicCzechBuildingsStreamer {
     this.mode = mode;
     if (mode === 'off') {
       this.group.visible = false;
+      this.activeBuildings = 0;
+    } else if (mode === 'high') {
+      this.adaptiveDensity = 1.0;
+      this.adaptiveRadiusM = 12000;
+    } else {
+      this.adaptiveDensity = Math.max(0.45, this.adaptiveDensity);
+      this.adaptiveRadiusM = Math.max(7500, this.adaptiveRadiusM);
     }
+  }
+
+  getStats(): PerformanceStats {
+    return {
+      fps: Math.round(1 / Math.max(0.004, this.emaDt)),
+      activeBuildings: this.activeBuildings,
+      totalBuildings: this.totalCachedBuildings,
+      mode: this.mode,
+      buildingRadiusKm: Math.round(this.adaptiveRadiusM / 1000),
+    };
   }
 
   private latLonToXZ(lat: number, lon: number): [number, number] {
@@ -132,47 +143,68 @@ export class DynamicCzechBuildingsStreamer {
     ];
   }
 
-  private isInsideStaticBox(x: number, z: number): boolean {
-    for (let i = 0; i < this.staticBoxes.length; i++) {
-      const b = this.staticBoxes[i];
-      if (Math.abs(x - b.cx) <= b.rx && Math.abs(z - b.cz) <= b.rz) return true;
+  update(frameDt: number, camPos: THREE.Vector3, aglM: number, effectiveVisibilityM: number): void {
+    if (frameDt > 0.002 && frameDt < 0.25) {
+      this.emaDt = this.emaDt * 0.92 + frameDt * 0.08;
     }
-    return false;
-  }
 
-  update(
-    frameDt: number,
-    camPos: THREE.Vector3,
-    aglM: number,
-    adaptiveDensity: number,
-    effectiveVisibilityM: number,
-  ): void {
-    if (this.mode === 'off' || adaptiveDensity <= 0.02 || aglM > MAX_STREAM_AGL_M + 800) {
+    if (this.mode === 'off' || aglM > MAX_STREAM_AGL_M + 800) {
       this.group.visible = false;
+      this.activeBuildings = 0;
       return;
     }
-    this.group.visible = true;
 
-    // 1. Update visible counts / distance culling ~3x/sec
-    this.lodAccum += frameDt;
-    if (this.lodAccum >= 0.35) {
-      this.lodAccum = 0;
-      const maxDist = Math.min(11000, Math.max(4500, effectiveVisibilityM * 0.9));
-      const density = this.mode === 'high' ? 1.0 : adaptiveDensity;
+    // 1. Update EMA adaptive density & distance culling ~3x/sec
+    this.evalAccum += frameDt;
+    if (this.evalAccum >= 0.35) {
+      this.evalAccum = 0;
+      const fps = 1 / Math.max(0.004, this.emaDt);
+
+      if (this.mode === 'auto') {
+        if (fps >= 50) {
+          this.adaptiveDensity = Math.min(1.0, this.adaptiveDensity + 0.08);
+          this.adaptiveRadiusM = Math.min(11500, this.adaptiveRadiusM + 600);
+        } else if (fps < 26) {
+          this.adaptiveDensity = Math.max(0.0, this.adaptiveDensity - 0.25);
+          this.adaptiveRadiusM = Math.max(4500, this.adaptiveRadiusM - 1200);
+        } else if (fps < 40) {
+          this.adaptiveDensity = Math.max(0.18, this.adaptiveDensity - 0.12);
+          this.adaptiveRadiusM = Math.max(5500, this.adaptiveRadiusM - 800);
+        }
+      } else {
+        this.adaptiveDensity = 1.0;
+        this.adaptiveRadiusM = 12000;
+      }
+
+      if (this.adaptiveDensity <= 0.02) {
+        this.group.visible = false;
+        this.activeBuildings = 0;
+        return;
+      }
+      this.group.visible = true;
+
+      const maxDist = Math.min(this.adaptiveRadiusM, Math.max(4500, effectiveVisibilityM * 0.95));
+      let shown = 0;
+      let total = 0;
       for (const tile of this.loaded.values()) {
+        total += tile.totalCount;
         if (!tile.mesh) continue;
         const dist = Math.hypot(tile.cx - camPos.x, tile.cz - camPos.z);
         if (dist > maxDist) {
           tile.mesh.visible = false;
         } else {
           const distFactor = Math.max(0.25, Math.min(1.0, 1.15 - dist / (maxDist + 1000)));
-          tile.mesh.count = Math.max(1, Math.floor(tile.totalCount * density * distFactor));
+          const count = Math.max(1, Math.floor(tile.totalCount * this.adaptiveDensity * distFactor));
+          tile.mesh.count = count;
           tile.mesh.visible = true;
+          shown += count;
         }
       }
+      this.activeBuildings = shown;
+      this.totalCachedBuildings = total;
     }
 
-    // 2. Queue surrounding z=14 tiles when low enough and outside Prague/Brno/Ostrava
+    // 2. Queue surrounding z=14 tiles when low enough
     if (!this.tileTemplate || aglM > MAX_STREAM_AGL_M) return;
 
     const [lat, lon] = this.xzToLatLon(camPos.x, camPos.z);
@@ -201,7 +233,6 @@ export class DynamicCzechBuildingsStreamer {
         const [tLat, tLon] = tilePixelToLatLon(tx, ty, 2048, 2048, 4096, BLDG_TILE_ZOOM);
         const [cx, cz] = this.latLonToXZ(tLat, tLon);
         if (Math.abs(cx) > halfSizeX || Math.abs(cz) > halfSizeZ) continue;
-        if (this.isInsideStaticBox(cx, cz)) continue;
 
         toQueue.push({ tx, ty, key, cx, cz, dist: Math.hypot(cx - camPos.x, cz - camPos.z) });
       }
@@ -296,7 +327,6 @@ export class DynamicCzechBuildingsStreamer {
             if (pts.length < 3) continue;
             const cx = sx / pts.length;
             const cz = sz / pts.length;
-            if (this.isInsideStaticBox(cx, cz)) continue;
 
             let bestLenSq = 0;
             let yaw = 0;
@@ -353,7 +383,7 @@ export class DynamicCzechBuildingsStreamer {
         let maxY = -Infinity;
         for (let k = 0; k < keptCount; k++) {
           const b = rawBuildings[k];
-          const sink = 4;
+          const sink = 5;
           const totalH = b.h + sink;
           const midY = b.baseY - sink + totalH * 0.5;
           if (b.baseY < minY) minY = b.baseY;

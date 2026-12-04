@@ -10,6 +10,7 @@ import type {
   InfraData,
   MapPeakLabel,
   MapPlaceLabel,
+  OverviewData,
   RegionMetadata,
   RunwayData,
   RunwayEndData,
@@ -114,9 +115,13 @@ export class NavMapPanel {
   private readonly dynamicTiles = new Map<
     string,
     {
+      highways: IndexedPoly[];
+      primaryRoads: IndexedPoly[];
       secondaryRoads: IndexedPoly[];
+      rails: IndexedPoly[];
       smallUrban: IndexedPoly[];
-      ponds: IndexedPoly[];
+      water: IndexedPoly[];
+      waterways: IndexedPoly[];
       places: MapPlaceLabel[];
       peaks: MapPeakLabel[];
     }
@@ -266,11 +271,30 @@ export class NavMapPanel {
     if (this.open) this.renderFrame(true);
   }
 
+  setOverviewData(overview: OverviewData): void {
+    this.setInfraData({ water: overview.water, waterways: overview.waterways, roads: overview.roads });
+    this.setCoverData({ forest: [], urban: overview.urban });
+  }
+
   addDynamicTileData(payload: DynamicTilePayload): void {
+    const hw: number[][] = [];
+    const primary: number[][] = [];
+    const secondary: number[][] = [];
+    const rails: number[][] = [];
+    for (const r of payload.roads) {
+      if (r.c === 'm' || r.c === 't') hw.push(r.p);
+      else if (r.c === 'p') primary.push(r.p);
+      else if (r.c === 's') secondary.push(r.p);
+      else if (r.c === 'r') rails.push(r.p);
+    }
     this.dynamicTiles.set(payload.tileKey, {
-      secondaryRoads: indexLines(payload.secondaryRoads, 120),
-      smallUrban: indexPolygons(payload.smallUrbanPolys, 120),
-      ponds: indexPolygons(payload.ponds, 80),
+      highways: indexLines(hw, 0),
+      primaryRoads: indexLines(primary, 140),
+      secondaryRoads: indexLines(secondary, 120),
+      rails: indexLines(rails, 300),
+      smallUrban: indexPolygons(payload.urbanPolys, 120),
+      water: indexPolygons(payload.waterPolys, 80),
+      waterways: indexLines(payload.waterways, 200),
       places: payload.places,
       peaks: payload.peaks,
     });
@@ -835,18 +859,23 @@ export class NavMapPanel {
     };
 
     drawIndexed(this.majorUrban, '#25262a');
-    if (this.pxPerM >= 0.0065) {
+    if (this.pxPerM >= 0.0045) {
       for (const t of this.dynamicTiles.values()) {
         drawIndexed(t.smallUrban, '#25262a');
       }
     }
     drawIndexed(this.majorWater, '#1b496e');
-    if (this.pxPerM >= 0.007) {
+    if (this.pxPerM >= 0.0045) {
       for (const t of this.dynamicTiles.values()) {
-        drawIndexed(t.ponds, '#1b496e');
+        drawIndexed(t.water, '#1b496e');
       }
     }
     drawIndexedLines(this.waterways, 'rgba(56, 138, 198, 0.55)', 1.2);
+    if (this.pxPerM >= 0.005) {
+      for (const t of this.dynamicTiles.values()) {
+        drawIndexedLines(t.waterways, 'rgba(56, 138, 198, 0.52)', 1.1);
+      }
+    }
 
     // 2. Road network (motorways, trunks, primary I. class, secondary II. class) & railways
     if (this.showRoads) {
@@ -858,11 +887,20 @@ export class NavMapPanel {
       }
       if (this.pxPerM >= 0.004) {
         drawIndexedLines(this.primaryRoads, 'rgba(251, 191, 36, 0.34)', 1.0);
+        for (const t of this.dynamicTiles.values()) {
+          drawIndexedLines(t.primaryRoads, 'rgba(251, 191, 36, 0.34)', 1.0);
+        }
       }
       if (this.pxPerM >= 0.0022) {
         drawIndexedLines(this.mainRails, 'rgba(148, 163, 184, 0.42)', 1.0, [4, 3]);
+        for (const t of this.dynamicTiles.values()) {
+          drawIndexedLines(t.rails, 'rgba(148, 163, 184, 0.42)', 1.0, [4, 3]);
+        }
       }
       drawIndexedLines(this.mainHighways, 'rgba(245, 158, 11, 0.52)', 1.35);
+      for (const t of this.dynamicTiles.values()) {
+        drawIndexedLines(t.highways, 'rgba(245, 158, 11, 0.55)', 1.35);
+      }
     }
 
     // 2b. Streamed VFR place names (cities, towns, villages) & mountain peaks with screen-space decluttering

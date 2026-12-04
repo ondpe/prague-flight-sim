@@ -61,6 +61,13 @@ export interface CoverData {
   urban: number[][];
 }
 
+export interface OverviewData {
+  water: number[][];
+  waterways: number[][];
+  roads: { c: 'm' | 't'; p: number[] }[];
+  urban: number[][];
+}
+
 export interface MapPlaceLabel {
   name: string;
   cls: 'city' | 'town' | 'village';
@@ -78,9 +85,12 @@ export interface MapPeakLabel {
 
 export interface DynamicTilePayload {
   tileKey: string;
-  secondaryRoads: number[][];
-  smallUrbanPolys: number[][];
-  ponds: number[][];
+  tx: number;
+  ty: number;
+  roads: { c: 'm' | 't' | 'p' | 's' | 'r'; p: number[] }[];
+  urbanPolys: number[][];
+  waterPolys: number[][];
+  waterways: number[][];
   places: MapPlaceLabel[];
   peaks: MapPeakLabel[];
 }

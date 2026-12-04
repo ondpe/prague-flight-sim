@@ -1,4 +1,6 @@
-const CACHE_NAME = 'cz-flight-sim-v9';
+const CACHE_NAME = 'cz-flight-sim-v10';
+const TILE_CACHE_NAME = 'cz-flight-sim-tiles-v1';
+const MAX_CACHED_TILES = 280;
 
 const PRECACHE_URLS = [
   './',
@@ -22,10 +24,24 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter((k) => k !== CACHE_NAME && k !== TILE_CACHE_NAME)
+            .map((k) => caches.delete(k)),
+        ),
+      )
       .then(() => self.clients.claim()),
   );
 });
+
+async function trimTileCache() {
+  const cache = await caches.open(TILE_CACHE_NAME);
+  const keys = await cache.keys();
+  if (keys.length <= MAX_CACHED_TILES) return;
+  const excess = keys.length - MAX_CACHED_TILES;
+  await Promise.all(keys.slice(0, excess).map((k) => cache.delete(k)));
+}
 
 self.addEventListener('fetch', (event) => {
   const req = event.request;
@@ -33,7 +49,29 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(req.url);
 
-  // Never cache live METAR API requests or external endpoints
+  // Cache streamed OpenFreeMap vector tiles & AWS Terrarium 50m DEM tiles for fast repeat flights & offline PWA
+  const isStreamedTile =
+    (url.hostname === 'tiles.openfreemap.org' && url.pathname.endsWith('.pbf')) ||
+    (url.hostname === 's3.amazonaws.com' && url.pathname.startsWith('/elevation-tiles-prod/terrarium/'));
+
+  if (isStreamedTile) {
+    event.respondWith(
+      caches.open(TILE_CACHE_NAME).then((cache) =>
+        cache.match(req).then((hit) => {
+          if (hit) return hit;
+          return fetch(req).then((res) => {
+            if (res.ok) {
+              cache.put(req, res.clone()).then(() => trimTileCache()).catch(() => {});
+            }
+            return res;
+          });
+        }),
+      ),
+    );
+    return;
+  }
+
+  // Never cache live METAR API requests or other external endpoints
   if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) {
     return;
   }
@@ -52,17 +90,19 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Static terrain, airports, infra, cover, buildings & hashed JS/CSS bundles: Cache-first
+  // Static app bundles & compact core Czech data: Cache-first, updating in background
   event.respondWith(
     caches.match(req).then((cached) => {
-      if (cached) return cached;
-      return fetch(req).then((res) => {
-        if (res.ok && res.status === 200) {
-          const copy = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
-        }
-        return res;
-      });
+      const networkFetch = fetch(req)
+        .then((res) => {
+          if (res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
+          }
+          return res;
+        })
+        .catch(() => cached);
+      return cached || networkFetch;
     }),
   );
 });

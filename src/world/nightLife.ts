@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { TerrainQuery } from '../physics/terrainQuery';
-import type { CoverData, InfraData } from './types';
+import type { CoverData, DynamicTilePayload, InfraData, OverviewData } from './types';
 
 const CHUNK_SIZE_M = 64000;
 const ROAD_CELL_M = 8000;
@@ -473,19 +473,29 @@ export class NightWorldSystem {
   }
 
   /**
-   * Register dynamically streamed z=11 secondary roads & village settlements for a tile.
-   * Immediately makes those secondary roads driveable by night cars and illuminates small towns/villages.
+   * Initialize distant nationwide horizon city glow & motorway traffic from compact overview.json
+   * (instant startup + 100% offline fallback).
    */
-  registerDynamicTile(tileKey: string, secondaryRoads: number[][], smallUrbanPolys: number[][]): void {
+  setOverviewData(overview: OverviewData): void {
+    this.setInfraData({ water: overview.water, waterways: overview.waterways, roads: overview.roads });
+    this.setCoverData({ forest: [], urban: overview.urban });
+  }
+
+  /**
+   * Register a streamed z=11 tile's full road network (m/t/p/s) & settlement footprints.
+   * Immediately makes all road tiers driveable by night cars and illuminates towns, villages & road corridors.
+   */
+  registerDynamicTile(payload: DynamicTilePayload): void {
+    const { tileKey, roads, urbanPolys } = payload;
     if (this.dynamicTilePoints.has(tileKey)) return;
 
     const pos: number[] = [];
     const col: number[] = [];
     const size: number[] = [];
 
-    // 1. Small towns & villages from z=11 landuse
-    for (let p = 0; p < smallUrbanPolys.length; p++) {
-      const poly = smallUrbanPolys[p];
+    // 1. All settlements (cities, towns, villages) inside this z=11 tile
+    for (let p = 0; p < urbanPolys.length; p++) {
+      const poly = urbanPolys[p];
       if (poly.length < 6) continue;
       let minX = Infinity;
       let maxX = -Infinity;
@@ -499,11 +509,28 @@ export class NightWorldSystem {
         if (z < minZ) minZ = z;
         if (z > maxZ) maxZ = z;
       }
+
+      // Stamp urban mask across polygon so roads passing through it get street lamps
+      const xStartCell = Math.floor((minX + this.terrain.meta.halfSizeX) / URBAN_GRID_CELL_M);
+      const xEndCell = Math.floor((maxX + this.terrain.meta.halfSizeX) / URBAN_GRID_CELL_M);
+      const zStartCell = Math.floor((minZ + this.terrain.meta.halfSizeZ) / URBAN_GRID_CELL_M);
+      const zEndCell = Math.floor((maxZ + this.terrain.meta.halfSizeZ) / URBAN_GRID_CELL_M);
+      for (let iz = zStartCell; iz <= zEndCell; iz++) {
+        const wz = -this.terrain.meta.halfSizeZ + (iz + 0.5) * URBAN_GRID_CELL_M;
+        for (let ix = xStartCell; ix <= xEndCell; ix++) {
+          const wx = -this.terrain.meta.halfSizeX + (ix + 0.5) * URBAN_GRID_CELL_M;
+          if (pointInRing(wx, wz, poly)) {
+            this.markUrbanCell(wx, wz, 1);
+          }
+        }
+      }
+
       const cx = (minX + maxX) * 0.5;
       const cz = (minZ + maxZ) * 0.5;
       this.markUrbanCell(cx, cz, 0);
 
-      const step = 195;
+      const span = Math.max(maxX - minX, maxZ - minZ);
+      const step = span > 4000 ? 290 : span > 1500 ? 240 : 195;
       const gx0 = Math.floor(minX / step) * step;
       const gz0 = Math.floor(minZ / step) * step;
       let count = 0;
@@ -514,16 +541,16 @@ export class NightWorldSystem {
           const lx = gx + (h1 - 0.5) * step * 0.55;
           const lz = gz + (h2 - 0.5) * step * 0.55;
           if (!pointInRing(lx, lz, poly)) continue;
-          const ly = this.terrain.sampleRawHeight(lx, lz) + 8.0;
+          const ly = this.terrain.sampleRawHeight(lx, lz) + 8.5;
           const [r, g, b] = pickStreetLampColor(h1);
           pos.push(lx, ly, lz);
           col.push(r, g, b);
-          size.push(10.5 + h2 * 5.5);
+          size.push(11.0 + h2 * 5.5);
           count++;
         }
       }
       if (count === 0) {
-        const ly = this.terrain.sampleRawHeight(cx, cz) + 8.0;
+        const ly = this.terrain.sampleRawHeight(cx, cz) + 8.5;
         const [r, g, b] = pickStreetLampColor(hash2(cx, cz));
         pos.push(cx, ly, cz);
         col.push(r, g, b);
@@ -531,11 +558,14 @@ export class NightWorldSystem {
       }
     }
 
-    // 2. Secondary roads: index for night cars + illuminate where they pass through villages/towns
-    for (let i = 0; i < secondaryRoads.length; i++) {
-      const flat = secondaryRoads[i];
-      this.indexRoadPath('s', flat, tileKey);
-      this.appendRoadLampsToBucket(flat, 100, 6.5, (x, z) => this.isNearUrban(x, z), (x, y, z, r, g, b, sz) => {
+    // 2. All road classes (m/t/p/s): index for night cars + illuminate inside settlements
+    for (let i = 0; i < roads.length; i++) {
+      const rd = roads[i];
+      if (rd.c === 'r') continue;
+      this.indexRoadPath(rd.c, rd.p, tileKey);
+      const spacing = rd.c === 'm' || rd.c === 't' ? 115 : rd.c === 'p' ? 105 : 95;
+      const sideOffset = rd.c === 'm' ? 15 : rd.c === 't' ? 12 : rd.c === 'p' ? 9 : 7;
+      this.appendRoadLampsToBucket(rd.p, spacing, sideOffset, (x, z) => this.isNearUrban(x, z), (x, y, z, r, g, b, sz) => {
         pos.push(x, y, z);
         col.push(r, g, b);
         size.push(sz);

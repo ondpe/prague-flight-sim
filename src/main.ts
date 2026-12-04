@@ -24,24 +24,19 @@ import { buildTopBar, type StartPreset } from './ui/menu';
 import { NavMapPanel } from './ui/navMap';
 import { buildAirportsWorld } from './world/airportMesh';
 import { DynamicCzechBuildingsStreamer } from './world/dynamicBuildings';
+import { buildCzechLandmarks } from './world/landmarks';
 import { fetchLiveMetar, getPragueTimeHours } from './world/metar';
 import { NightWorldSystem } from './world/nightLife';
 import { CzechRoadStreamer } from './world/roadStreamer';
-import {
-  AdaptiveBuildingsManager,
-  appendCoverWorldAsync,
-  appendInfraWorldAsync,
-  buildBaseTerrainWorld,
-} from './world/terrainMesh';
+import { BaseTerrainWorld } from './world/terrainMesh';
 import { WeatherSystem } from './world/weather';
 import type {
   AirportData,
   AirportGroundData,
   AirspaceData,
-  CoverData,
   FlightDestination,
   IlsStation,
-  InfraData,
+  OverviewData,
   RegionMetadata,
   RunwayData,
   RunwayEndData,
@@ -249,14 +244,14 @@ async function bootstrap(): Promise<void> {
   const weather = new WeatherSystem(scene, fog, sunLight, hemiLight, skyGeo, baseSkyRadius);
   if (isTouch) weather.setMaxVisibilityKm(40);
 
-  const worldGroup = buildBaseTerrainWorld(terrain);
-  scene.add(worldGroup);
+  const baseTerrain = new BaseTerrainWorld(terrain);
+  scene.add(baseTerrain.group);
+
+  const landmarks = buildCzechLandmarks(terrain);
+  scene.add(landmarks.group);
 
   const airportsWorld = buildAirportsWorld(airports, airportGround);
   scene.add(airportsWorld.group);
-
-  const buildingsManager = new AdaptiveBuildingsManager();
-  scene.add(buildingsManager.group);
 
   const dynamicBuildings = new DynamicCzechBuildingsStreamer(terrain, isTouch);
   scene.add(dynamicBuildings.group);
@@ -270,10 +265,14 @@ async function bootstrap(): Promise<void> {
       dynamicBuildings.setTileTemplate(template);
     },
     onTileLoaded: (payload) => {
-      nightWorld.registerDynamicTile(payload.tileKey, payload.secondaryRoads, payload.smallUrbanPolys);
+      baseTerrain.setDetailTileLoaded(payload.tx, payload.ty, true);
+      landmarks.resnapElevations();
+      nightWorld.registerDynamicTile(payload);
       navMap?.addDynamicTileData(payload);
     },
-    onTileEvicted: (tileKey) => {
+    onTileEvicted: (tileKey, tx, ty) => {
+      baseTerrain.setDetailTileLoaded(tx, ty, false);
+      landmarks.resnapElevations();
       nightWorld.unregisterDynamicTile(tileKey);
       navMap?.removeDynamicTileData(tileKey);
     },
@@ -494,7 +493,7 @@ async function bootstrap(): Promise<void> {
       if (patch.timeScale !== undefined) weather.state.timeScale = patch.timeScale;
       syncCameraFar();
       instruments.setQnh(weather.state.qnhHpa);
-      topBarHandle.updateWeatherLabel(weather.state, buildingsManager.getStats());
+      topBarHandle.updateWeatherLabel(weather.state, dynamicBuildings.getStats());
     },
     onLoadLiveMetar: async () => {
       const metar = await fetchLiveMetar('LKPR');
@@ -502,13 +501,12 @@ async function bootstrap(): Promise<void> {
       weather.applyLiveMetar(metar, pragueNow);
       syncCameraFar();
       instruments.setQnh(metar.qnhHpa);
-      topBarHandle.updateWeatherLabel(weather.state, buildingsManager.getStats());
+      topBarHandle.updateWeatherLabel(weather.state, dynamicBuildings.getStats());
       return metar;
     },
     onBuildingModeChange: (mode) => {
-      buildingsManager.setMode(mode);
       dynamicBuildings.setMode(mode);
-      topBarHandle.updateWeatherLabel(weather.state, buildingsManager.getStats());
+      topBarHandle.updateWeatherLabel(weather.state, dynamicBuildings.getStats());
     },
     onMobileToggle: () => mobileCtrl.toggle(),
     onApPanelToggle: () => apPanel.toggleOpen(),
@@ -588,39 +586,24 @@ async function bootstrap(): Promise<void> {
 
   applyPreset(currentPreset);
 
-  // PHASES 2–4: Progressive non-blocking background streaming (priority: VFR infra -> landcover -> adaptive 3D buildings)
+  // PHASE 2: Lightweight nationwide overview (~135 KB gzip) for distant horizon, 2D chart & offline fallback
   void (async () => {
     try {
-      // Phase 2: High-priority VFR orientation (water, rivers, highways, roads, railways + airspaces)
-      loadPill.textContent = 'Načítám silnice, železnice & vodu…';
-      const [infraRes, airspacesRes] = await Promise.all([
-        fetch('./data/prague/infra.json'),
+      loadPill.textContent = 'Načítám přehled ČR & prostory…';
+      const [overviewRes, airspacesRes] = await Promise.all([
+        fetch('./data/prague/overview.json'),
         fetch('./data/prague/airspaces.json'),
       ]);
-      const [infra, airspacesJson] = await Promise.all([
-        infraRes.json() as Promise<InfraData>,
+      const [overview, airspacesJson] = await Promise.all([
+        overviewRes.json() as Promise<OverviewData>,
         airspacesRes.json() as Promise<{ airspaces: AirspaceData[] }>,
       ]);
-      navMap.setInfraData(infra);
+      baseTerrain.appendOverview(overview);
+      navMap.setOverviewData(overview);
       navMap.setAirspaces(airspacesJson.airspaces);
-      nightWorld.setInfraData(infra);
-      await appendInfraWorldAsync(worldGroup, terrain, infra, fdm.position.x, fdm.position.z);
-
-      // Phase 3: Forests & urban silhouettes + nationwide settlement street lighting
-      loadPill.textContent = 'Načítám lesy, obce & noční osvětlení…';
-      const coverRes = await fetch('./data/prague/cover.json');
-      const cover = (await coverRes.json()) as CoverData;
-      navMap.setCoverData(cover);
-      nightWorld.setCoverData(cover);
-      await appendCoverWorldAsync(worldGroup, terrain, cover, fdm.position.x, fdm.position.z);
-
-      // Phase 4: Lazy FPS-adaptive 3D buildings
-      loadPill.textContent = 'Připravuji 3D budovy…';
-      const bldgRes = await fetch('./data/prague/buildings.bin');
-      const bldgBuf = await bldgRes.arrayBuffer();
-      buildingsManager.loadBuffer(bldgBuf);
+      nightWorld.setOverviewData(overview);
     } catch (err) {
-      console.warn('Background world streaming warning:', err);
+      console.warn('Overview streaming warning:', err);
     } finally {
       loadPill.classList.add('done');
       setTimeout(() => loadPill.remove(), 400);
@@ -697,12 +680,13 @@ async function bootstrap(): Promise<void> {
     skyDome.position.copy(eyePos);
 
     weather.update(paused ? 0 : frameDt, eyePos, fdm.velocity);
+    const nightFactor = weather.getNightFactor();
     airportsWorld.updatePapi(fdm.position);
     airportsWorld.updateWindsocks(fdm.position, wind.fromDeg, wind.speedKt, now * 0.001);
+    landmarks.update(nightFactor, now * 0.001);
     const effVisM = weather.getEffectiveVisibilityM();
-    buildingsManager.update(rawDt, eyePos, effVisM);
-    dynamicBuildings.update(rawDt, eyePos, aglM, buildingsManager.getAdaptiveDensity(), effVisM);
-    nightWorld.update(paused ? 0 : frameDt, eyePos, weather.getNightFactor(), weather.getFogDensity());
+    dynamicBuildings.update(rawDt, eyePos, aglM, effVisM);
+    nightWorld.update(paused ? 0 : frameDt, eyePos, nightFactor, weather.getFogDensity());
     roadStreamer.update(fdm.position.x, fdm.position.z);
 
     const telemetry = fdm.getTelemetry(terrain, controls.state, wind);
@@ -723,7 +707,7 @@ async function bootstrap(): Promise<void> {
     if (uiClockAccum >= 0.5) {
       uiClockAccum = 0;
       syncCameraFar();
-      topBarHandle.updateWeatherLabel(weather.state, buildingsManager.getStats());
+      topBarHandle.updateWeatherLabel(weather.state, dynamicBuildings.getStats());
     }
 
     syncApUi();
