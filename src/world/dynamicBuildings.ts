@@ -7,8 +7,8 @@ import type { PerformanceStats } from './terrainMesh';
 import { maybeGunzip } from './roadStreamer';
 
 const BLDG_TILE_ZOOM = 14;
-const MAX_CONCURRENT_BLDG_FETCHES = 4;
-const MAX_STREAM_AGL_M = 2800;
+const MAX_CONCURRENT_BLDG_FETCHES = 8;
+const MAX_STREAM_AGL_M = 4200;
 
 interface LoadedBldgTile {
   key: string;
@@ -50,7 +50,7 @@ function tilePixelToLatLon(tx: number, ty: number, px: number, py: number, exten
  * Unified nationwide z=14 3D OSM building streamer for EVERY Czech city, town & village
  * (including Prague, Brno, Ostrava and every regional town), draped on the live 50 m DEM.
  * - Includes built-in EMA FPS controller to dynamically adjust density & draw radius in O(1).
- * - Automatically pauses above 2,800 m AGL or when building mode is 'off'.
+ * - Uses forward velocity lookahead & ahead-first queue priority so buildings appear well ahead of the nose.
  */
 export class DynamicCzechBuildingsStreamer {
   readonly group = new THREE.Group();
@@ -62,6 +62,7 @@ export class DynamicCzechBuildingsStreamer {
   private readonly radiusTiles: number;
   private readonly maxCachedTiles: number;
   private readonly capPerTile: number;
+  private readonly maxDrawRadiusM: number;
 
   private readonly boxGeo = new THREE.BoxGeometry(1, 1, 1);
   private readonly mat = new THREE.MeshLambertMaterial({ flatShading: true });
@@ -78,7 +79,7 @@ export class DynamicCzechBuildingsStreamer {
   private readonly loaded = new Map<string, LoadedBldgTile>();
   private readonly pending = new Set<string>();
   private readonly failed = new Set<string>();
-  private readonly queue: { tx: number; ty: number; key: string; cx: number; cz: number }[] = [];
+  private readonly queue: { tx: number; ty: number; key: string; cx: number; cz: number; score: number }[] = [];
 
   private tileTemplate: string | null = null;
   private activeFetches = 0;
@@ -87,17 +88,20 @@ export class DynamicCzechBuildingsStreamer {
   // Built-in EMA FPS adaptive LOD controller
   private emaDt = 1 / 60;
   private evalAccum = 0;
-  private adaptiveDensity = 0.78;
-  private adaptiveRadiusM = 9000;
+  private adaptiveDensity = 0.92;
+  private adaptiveRadiusM = 14000;
   private activeBuildings = 0;
   private totalCachedBuildings = 0;
 
   constructor(terrain: TerrainQuery, isTouch: boolean) {
     this.terrain = terrain;
     this.mPerLon = 111320 * Math.cos((terrain.meta.originLat * Math.PI) / 180);
-    this.radiusTiles = isTouch ? 1 : 2;
-    this.maxCachedTiles = isTouch ? 20 : 54;
-    this.capPerTile = isTouch ? 150 : 300;
+    // Aggressive ahead-loading: 7×7 (~10.5 km) on mobile, 9×9 (~13.5 km) on desktop
+    this.radiusTiles = isTouch ? 3 : 4;
+    this.maxCachedTiles = isTouch ? 72 : 145;
+    this.capPerTile = isTouch ? 180 : 320;
+    this.maxDrawRadiusM = isTouch ? 13500 : 18500;
+    this.adaptiveRadiusM = isTouch ? 11500 : 15500;
   }
 
   setTileTemplate(template: string): void {
@@ -112,10 +116,10 @@ export class DynamicCzechBuildingsStreamer {
       this.activeBuildings = 0;
     } else if (mode === 'high') {
       this.adaptiveDensity = 1.0;
-      this.adaptiveRadiusM = 12000;
+      this.adaptiveRadiusM = this.maxDrawRadiusM;
     } else {
-      this.adaptiveDensity = Math.max(0.45, this.adaptiveDensity);
-      this.adaptiveRadiusM = Math.max(7500, this.adaptiveRadiusM);
+      this.adaptiveDensity = Math.max(0.55, this.adaptiveDensity);
+      this.adaptiveRadiusM = Math.max(10000, this.adaptiveRadiusM);
     }
   }
 
@@ -143,12 +147,19 @@ export class DynamicCzechBuildingsStreamer {
     ];
   }
 
-  update(frameDt: number, camPos: THREE.Vector3, aglM: number, effectiveVisibilityM: number): void {
+  update(
+    frameDt: number,
+    camPos: THREE.Vector3,
+    aglM: number,
+    effectiveVisibilityM: number,
+    velX = 0,
+    velZ = 0,
+  ): void {
     if (frameDt > 0.002 && frameDt < 0.25) {
       this.emaDt = this.emaDt * 0.92 + frameDt * 0.08;
     }
 
-    if (this.mode === 'off' || aglM > MAX_STREAM_AGL_M + 800) {
+    if (this.mode === 'off' || aglM > MAX_STREAM_AGL_M + 1000) {
       this.group.visible = false;
       this.activeBuildings = 0;
       return;
@@ -161,19 +172,19 @@ export class DynamicCzechBuildingsStreamer {
       const fps = 1 / Math.max(0.004, this.emaDt);
 
       if (this.mode === 'auto') {
-        if (fps >= 50) {
+        if (fps >= 48) {
           this.adaptiveDensity = Math.min(1.0, this.adaptiveDensity + 0.08);
-          this.adaptiveRadiusM = Math.min(11500, this.adaptiveRadiusM + 600);
+          this.adaptiveRadiusM = Math.min(this.maxDrawRadiusM, this.adaptiveRadiusM + 800);
         } else if (fps < 26) {
-          this.adaptiveDensity = Math.max(0.0, this.adaptiveDensity - 0.25);
-          this.adaptiveRadiusM = Math.max(4500, this.adaptiveRadiusM - 1200);
-        } else if (fps < 40) {
-          this.adaptiveDensity = Math.max(0.18, this.adaptiveDensity - 0.12);
-          this.adaptiveRadiusM = Math.max(5500, this.adaptiveRadiusM - 800);
+          this.adaptiveDensity = Math.max(0.0, this.adaptiveDensity - 0.22);
+          this.adaptiveRadiusM = Math.max(5500, this.adaptiveRadiusM - 1400);
+        } else if (fps < 38) {
+          this.adaptiveDensity = Math.max(0.25, this.adaptiveDensity - 0.1);
+          this.adaptiveRadiusM = Math.max(7500, this.adaptiveRadiusM - 900);
         }
       } else {
         this.adaptiveDensity = 1.0;
-        this.adaptiveRadiusM = 12000;
+        this.adaptiveRadiusM = this.maxDrawRadiusM;
       }
 
       if (this.adaptiveDensity <= 0.02) {
@@ -183,7 +194,7 @@ export class DynamicCzechBuildingsStreamer {
       }
       this.group.visible = true;
 
-      const maxDist = Math.min(this.adaptiveRadiusM, Math.max(4500, effectiveVisibilityM * 0.95));
+      const maxDist = Math.min(this.adaptiveRadiusM, Math.max(6000, effectiveVisibilityM * 1.05));
       let shown = 0;
       let total = 0;
       for (const tile of this.loaded.values()) {
@@ -193,7 +204,7 @@ export class DynamicCzechBuildingsStreamer {
         if (dist > maxDist) {
           tile.mesh.visible = false;
         } else {
-          const distFactor = Math.max(0.25, Math.min(1.0, 1.15 - dist / (maxDist + 1000)));
+          const distFactor = Math.max(0.3, Math.min(1.0, 1.2 - dist / (maxDist + 1500)));
           const count = Math.max(1, Math.floor(tile.totalCount * this.adaptiveDensity * distFactor));
           tile.mesh.count = count;
           tile.mesh.visible = true;
@@ -204,10 +215,18 @@ export class DynamicCzechBuildingsStreamer {
       this.totalCachedBuildings = total;
     }
 
-    // 2. Queue surrounding z=14 tiles when low enough
+    // 2. Queue surrounding z=14 tiles biased ahead of the flight path
     if (!this.tileTemplate || aglM > MAX_STREAM_AGL_M) return;
 
-    const [lat, lon] = this.xzToLatLon(camPos.x, camPos.z);
+    const spd = Math.hypot(velX, velZ);
+    const dirX = spd > 5 ? velX / spd : 0;
+    const dirZ = spd > 5 ? velZ / spd : 0;
+    // Shift streaming center up to 2.6 km ahead of nose (~25s lead at cruise)
+    const leadM = Math.min(2600, spd * 24);
+    const focusX = camPos.x + dirX * leadM;
+    const focusZ = camPos.z + dirZ * leadM;
+
+    const [lat, lon] = this.xzToLatLon(focusX, focusZ);
     const [ctx, cty] = latLonToTile(lat, lon, BLDG_TILE_ZOOM);
     const centerKey = `${ctx}_${cty}`;
     if (centerKey === this.lastCenterKey) return;
@@ -215,7 +234,14 @@ export class DynamicCzechBuildingsStreamer {
 
     const now = performance.now();
     const { halfSizeX, halfSizeZ } = this.terrain.meta;
-    const toQueue: { tx: number; ty: number; key: string; cx: number; cz: number; dist: number }[] = [];
+    const scoreTile = (cx: number, cz: number) => {
+      const dx = cx - camPos.x;
+      const dz = cz - camPos.z;
+      const dist = Math.hypot(dx, dz);
+      // Strongly prioritize tiles directly ahead of the aircraft over tiles behind the tail
+      const ahead = dx * dirX + dz * dirZ;
+      return dist - Math.max(-1500, ahead) * 0.45;
+    };
 
     for (let dy = -this.radiusTiles; dy <= this.radiusTiles; dy++) {
       for (let dx = -this.radiusTiles; dx <= this.radiusTiles; dx++) {
@@ -234,15 +260,22 @@ export class DynamicCzechBuildingsStreamer {
         const [cx, cz] = this.latLonToXZ(tLat, tLon);
         if (Math.abs(cx) > halfSizeX || Math.abs(cz) > halfSizeZ) continue;
 
-        toQueue.push({ tx, ty, key, cx, cz, dist: Math.hypot(cx - camPos.x, cz - camPos.z) });
+        this.pending.add(key);
+        this.queue.push({ tx, ty, key, cx, cz, score: scoreTile(cx, cz) });
       }
     }
 
-    toQueue.sort((a, b) => a.dist - b.dist);
-    for (const item of toQueue) {
-      this.pending.add(item.key);
-      this.queue.push(item);
+    // Re-score & prune stale queued tiles (e.g. after teleporting across Czechia)
+    for (let i = this.queue.length - 1; i >= 0; i--) {
+      const q = this.queue[i];
+      if (Math.hypot(q.cx - focusX, q.cz - focusZ) > (this.radiusTiles + 2) * 2000) {
+        this.pending.delete(q.key);
+        this.queue.splice(i, 1);
+      } else {
+        q.score = scoreTile(q.cx, q.cz);
+      }
     }
+    this.queue.sort((a, b) => a.score - b.score);
 
     this.evictFarTiles(camPos.x, camPos.z);
     this.pumpQueue();
@@ -257,7 +290,7 @@ export class DynamicCzechBuildingsStreamer {
     );
     while (this.loaded.size > this.maxCachedTiles && entries.length > 0) {
       const victim = entries.shift()!;
-      if (Math.hypot(victim.cx - camX, victim.cz - camZ) < 6500) break;
+      if (Math.hypot(victim.cx - camX, victim.cz - camZ) < 11000) break;
       this.loaded.delete(victim.key);
       if (victim.mesh) {
         this.group.remove(victim.mesh);

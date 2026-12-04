@@ -695,9 +695,9 @@ async function bootstrap(): Promise<void> {
     airportsWorld.updateWindsocks(fdm.position, wind.fromDeg, wind.speedKt, now * 0.001);
     landmarks.update(nightFactor, now * 0.001);
     const effVisM = weather.getEffectiveVisibilityM();
-    dynamicBuildings.update(rawDt, eyePos, aglM, effVisM);
+    dynamicBuildings.update(rawDt, eyePos, aglM, effVisM, fdm.velocity.x, fdm.velocity.z);
     nightWorld.update(paused ? 0 : frameDt, eyePos, nightFactor, weather.getFogDensity());
-    roadStreamer.update(fdm.position.x, fdm.position.z);
+    roadStreamer.update(fdm.position.x, fdm.position.z, fdm.velocity.x, fdm.velocity.z);
 
     const telemetry = fdm.getTelemetry(terrain, controls.state, wind);
     const ilsReading = activeIls

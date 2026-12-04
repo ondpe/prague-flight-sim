@@ -12,7 +12,7 @@ const TILE_N = 2 ** TILE_ZOOM;
 const DEM_RES = 256;
 const MESH_DIVS = 64; // 64x64 grid per tile = ~195 m triangles (25x denser than 1 km base terrain!)
 const SKIRT_DROP_M = 48;
-const MAX_CONCURRENT_FETCHES = 4;
+const MAX_CONCURRENT_FETCHES = 6;
 
 export interface RoadStreamerCallbacks {
   onTileLoaded?: (payload: DynamicTilePayload) => void;
@@ -153,7 +153,7 @@ export class CzechRoadStreamer {
   private readonly loaded = new Map<string, LoadedWorldTile>();
   private readonly pending = new Set<string>();
   private readonly failed = new Set<string>();
-  private readonly queue: { tx: number; ty: number; key: string; cx: number; cz: number }[] = [];
+  private readonly queue: { tx: number; ty: number; key: string; cx: number; cz: number; score: number }[] = [];
 
   private tileTemplate: string | null = null;
   private templateRequested = false;
@@ -164,9 +164,9 @@ export class CzechRoadStreamer {
     this.terrain = terrain;
     this.callbacks = callbacks;
     this.mPerLon = 111320 * Math.cos((terrain.meta.originLat * Math.PI) / 180);
-    // Radius 2 (5×5 = ~63×63 km) on desktop, Radius 2 on modern phones too (25 light tiles) or 1 for tight RAM
-    this.radiusTiles = isTouch ? 1 : 2;
-    this.maxCachedTiles = isTouch ? 24 : 56;
+    // Aggressive ahead-streaming: 5×5 (~63 km) on mobile, 7×7 (~88 km) on desktop
+    this.radiusTiles = isTouch ? 2 : 3;
+    this.maxCachedTiles = isTouch ? 45 : 96;
 
     this.demCanvas = document.createElement('canvas');
     this.demCanvas.width = DEM_RES;
@@ -481,15 +481,23 @@ export class CzechRoadStreamer {
     return new THREE.Mesh(geom, this.terrainMat);
   }
 
-  /** Call periodically with aircraft position to stream surrounding z=11 terrain & vector tiles */
-  update(aircraftX: number, aircraftZ: number): void {
+  /** Call periodically with aircraft position & velocity to stream surrounding z=11 terrain & vector tiles */
+  update(aircraftX: number, aircraftZ: number, velX = 0, velZ = 0): void {
     if (!this.templateRequested) {
       void this.ensureTemplate();
       return;
     }
     if (!this.tileTemplate) return;
 
-    const [lat, lon] = this.xzToLatLon(aircraftX, aircraftZ);
+    const spd = Math.hypot(velX, velZ);
+    const dirX = spd > 5 ? velX / spd : 0;
+    const dirZ = spd > 5 ? velZ / spd : 0;
+    // Shift z=11 center up to 9 km ahead of flight path so distant hills/roads load well before arrival
+    const leadM = Math.min(9000, spd * 65);
+    const focusX = aircraftX + dirX * leadM;
+    const focusZ = aircraftZ + dirZ * leadM;
+
+    const [lat, lon] = this.xzToLatLon(focusX, focusZ);
     const [ctx, cty] = latLonToTile(lat, lon, TILE_ZOOM);
     const centerKey = `${ctx}_${cty}`;
     if (centerKey === this.lastCenterTileKey) return;
@@ -497,7 +505,13 @@ export class CzechRoadStreamer {
 
     const now = performance.now();
     const { halfSizeX, halfSizeZ } = this.terrain.meta;
-    const toQueue: { tx: number; ty: number; key: string; cx: number; cz: number; dist: number }[] = [];
+    const scoreTile = (cx: number, cz: number) => {
+      const dx = cx - aircraftX;
+      const dz = cz - aircraftZ;
+      const dist = Math.hypot(dx, dz);
+      const ahead = dx * dirX + dz * dirZ;
+      return dist - Math.max(-8000, ahead) * 0.38;
+    };
 
     for (let dy = -this.radiusTiles; dy <= this.radiusTiles; dy++) {
       for (let dx = -this.radiusTiles; dx <= this.radiusTiles; dx++) {
@@ -516,15 +530,23 @@ export class CzechRoadStreamer {
         const [cx, cz] = this.latLonToXZ(tLat, tLon);
         if (Math.abs(cx) > halfSizeX + 12000 || Math.abs(cz) > halfSizeZ + 12000) continue;
 
-        toQueue.push({ tx, ty, key, cx, cz, dist: Math.hypot(cx - aircraftX, cz - aircraftZ) });
+        this.pending.add(key);
+        this.queue.push({ tx, ty, key, cx, cz, score: scoreTile(cx, cz) });
       }
     }
 
-    toQueue.sort((a, b) => a.dist - b.dist);
-    for (const item of toQueue) {
-      this.pending.add(item.key);
-      this.queue.push(item);
+    // Re-score & prune stale queued tiles (e.g. after teleporting across Czechia)
+    const maxQueueDist = (this.radiusTiles + 2) * 14500;
+    for (let i = this.queue.length - 1; i >= 0; i--) {
+      const q = this.queue[i];
+      if (Math.hypot(q.cx - focusX, q.cz - focusZ) > maxQueueDist) {
+        this.pending.delete(q.key);
+        this.queue.splice(i, 1);
+      } else {
+        q.score = scoreTile(q.cx, q.cz);
+      }
     }
+    this.queue.sort((a, b) => a.score - b.score);
 
     this.evictFarTiles(aircraftX, aircraftZ);
     this.pumpQueue();
@@ -537,9 +559,10 @@ export class CzechRoadStreamer {
         Math.hypot(b.cx - aircraftX, b.cz - aircraftZ) -
         Math.hypot(a.cx - aircraftX, a.cz - aircraftZ),
     );
+    const keepRadius = (this.radiusTiles + 1) * 14000;
     while (this.loaded.size > this.maxCachedTiles && entries.length > 0) {
       const victim = entries.shift()!;
-      if (Math.hypot(victim.cx - aircraftX, victim.cz - aircraftZ) < 34000) break;
+      if (Math.hypot(victim.cx - aircraftX, victim.cz - aircraftZ) < keepRadius) break;
       this.loaded.delete(victim.key);
       if (victim.hasDem) {
         this.terrain.unregisterDemTile(victim.tx, victim.ty);
