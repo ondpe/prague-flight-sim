@@ -17,6 +17,7 @@ function el<K extends keyof SVGElementTagNameMap>(
 export class FlightHud {
   private readonly svg: SVGSVGElement;
   visible = true;
+  private lookFade = 1;
 
   private pitchGroup!: SVGGElement;
   private bankPointer!: SVGPolygonElement;
@@ -48,9 +49,20 @@ export class FlightHud {
     this.build();
   }
 
+  private applyOpacity(): void {
+    this.svg.style.opacity = this.visible ? this.lookFade.toFixed(2) : '0';
+  }
+
   setVisible(v: boolean): void {
     this.visible = v;
-    this.svg.style.opacity = v ? '1' : '0';
+    this.applyOpacity();
+  }
+
+  setLookFade(factor: number): void {
+    const clamped = Math.max(0, Math.min(1, factor));
+    if (Math.abs(clamped - this.lookFade) < 0.01) return;
+    this.lookFade = clamped;
+    this.applyOpacity();
   }
 
   private build(): void {

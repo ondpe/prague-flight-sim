@@ -6,6 +6,7 @@ export interface ControlCallbacks {
   onNavMapToggle: () => void;
   onPointerLockChange: (locked: boolean) => void;
   onApToggle?: () => void;
+  isAutopilotEngaged?: () => boolean;
 }
 
 export class FlightControls {
@@ -34,6 +35,11 @@ export class FlightControls {
   hasSpeedBrakes = false;
   hasSpeedBrakeArmed = false;
 
+  /** Right-mouse-button cockpit free-look angles in radians (relative to aircraft) */
+  lookYawRad = 0;
+  lookPitchRad = 0;
+  freeLookActive = false;
+
   /** Mobile PWA / gyroscope inputs (driven by MobileFlightController) */
   mobileActive = false;
   gyroActive = false;
@@ -45,11 +51,23 @@ export class FlightControls {
   private readonly keys = new Set<string>();
   private readonly targetEl: HTMLElement;
   private readonly callbacks: ControlCallbacks;
+  private lastLookX = 0;
+  private lastLookY = 0;
 
   constructor(targetEl: HTMLElement, callbacks: ControlCallbacks) {
     this.targetEl = targetEl;
     this.callbacks = callbacks;
     this.bindEvents();
+  }
+
+  private canFreeLook(): boolean {
+    return !this.pointerLocked || Boolean(this.callbacks.isAutopilotEngaged?.());
+  }
+
+  private stopFreeLook(): void {
+    if (!this.freeLookActive) return;
+    this.freeLookActive = false;
+    this.targetEl.style.cursor = '';
   }
 
   setAircraftCapabilities(
@@ -82,6 +100,9 @@ export class FlightControls {
   resetForFlight(airborne: boolean, initialThrottle = 0, initialTrim = 0): void {
     this.stickPitch = 0;
     this.stickRoll = 0;
+    this.stopFreeLook();
+    this.lookYawRad = 0;
+    this.lookPitchRad = 0;
     this.state.pitch = 0;
     this.state.roll = 0;
     this.state.yaw = 0;
@@ -114,11 +135,45 @@ export class FlightControls {
   private bindEvents(): void {
     document.addEventListener('pointerlockchange', () => {
       this.pointerLocked = document.pointerLockElement === this.targetEl;
+      if (!this.canFreeLook()) this.stopFreeLook();
       this.callbacks.onPointerLockChange(this.pointerLocked);
     });
 
-    // Mouse movement updates virtual joystick (pull mouse down -> pitch UP, move right -> roll RIGHT)
+    // Suppress default right-click menu on 3D viewport so RMB can be held for free-look
+    this.targetEl.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+    });
+
+    this.targetEl.addEventListener('mousedown', (e) => {
+      if (e.button !== 2) return;
+      if (!this.canFreeLook()) return;
+      e.preventDefault();
+      this.freeLookActive = true;
+      this.lastLookX = e.clientX;
+      this.lastLookY = e.clientY;
+      if (!this.pointerLocked) this.targetEl.style.cursor = 'grabbing';
+    });
+
+    window.addEventListener('mouseup', (e) => {
+      if (e.button === 2) this.stopFreeLook();
+    });
+
+    // Mouse movement updates either RMB free-look or virtual joystick (pull down -> pitch UP, right -> roll RIGHT)
     window.addEventListener('mousemove', (e) => {
+      if (this.freeLookActive) {
+        if (!this.canFreeLook() || (e.buttons & 2) === 0) {
+          this.stopFreeLook();
+        } else {
+          const dx = this.pointerLocked ? e.movementX : e.clientX - this.lastLookX;
+          const dy = this.pointerLocked ? e.movementY : e.clientY - this.lastLookY;
+          this.lastLookX = e.clientX;
+          this.lastLookY = e.clientY;
+          const lookSens = 0.0042;
+          this.lookYawRad = Math.max(-2.7, Math.min(2.7, this.lookYawRad - dx * lookSens));
+          this.lookPitchRad = Math.max(-1.15, Math.min(1.3, this.lookPitchRad - dy * lookSens));
+          return;
+        }
+      }
       if (!this.pointerLocked) return;
       const sensX = 0.0024;
       const sensY = 0.0024;
@@ -214,7 +269,22 @@ export class FlightControls {
 
     window.addEventListener('blur', () => {
       this.keys.clear();
+      this.stopFreeLook();
     });
+  }
+
+  /** Smoothly returns cockpit free-look to straight ahead once RMB is released or mode changes */
+  updateLook(dt: number): void {
+    if (this.freeLookActive && !this.canFreeLook()) {
+      this.stopFreeLook();
+    }
+    if (!this.freeLookActive && (this.lookYawRad !== 0 || this.lookPitchRad !== 0)) {
+      const k = Math.min(1, dt * 11);
+      this.lookYawRad += (0 - this.lookYawRad) * k;
+      this.lookPitchRad += (0 - this.lookPitchRad) * k;
+      if (Math.abs(this.lookYawRad) < 0.001) this.lookYawRad = 0;
+      if (Math.abs(this.lookPitchRad) < 0.001) this.lookPitchRad = 0;
+    }
   }
 
   /** Called every render/sim tick to apply continuous keyboard, mouse, or mobile gyroscope inputs */

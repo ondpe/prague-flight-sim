@@ -427,6 +427,7 @@ async function bootstrap(): Promise<void> {
     onPointerLockChange: (locked) => {
       pointerHintEl.classList.toggle('locked', locked);
     },
+    isAutopilotEngaged: () => autopilot.state.engaged,
   });
   controls.setAircraftCapabilities(
     currentSpec.flapDetentsDeg.length,
@@ -683,12 +684,16 @@ async function bootstrap(): Promise<void> {
   let lastTime = performance.now();
   let uiClockAccum = 0;
   const eyePos = new THREE.Vector3();
+  const lookEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  const lookQuat = new THREE.Quaternion();
 
   function frame(now: number): void {
     requestAnimationFrame(frame);
     const rawDt = Math.max(0.001, (now - lastTime) / 1000);
     const frameDt = Math.min(0.05, rawDt);
     lastTime = now;
+
+    controls.updateLook(frameDt);
 
     const groundAtAc = terrain.sampleRawHeight(fdm.position.x, fdm.position.z);
     const aglM = Math.max(0, fdm.position.y - groundAtAc);
@@ -743,6 +748,13 @@ async function bootstrap(): Promise<void> {
     }
     camera.position.copy(eyePos);
     camera.quaternion.copy(fdm.orientation);
+    if (controls.lookYawRad !== 0 || controls.lookPitchRad !== 0) {
+      lookEuler.set(controls.lookPitchRad, controls.lookYawRad, 0, 'YXZ');
+      lookQuat.setFromEuler(lookEuler);
+      camera.quaternion.multiply(lookQuat);
+    }
+    const lookOffRad = Math.hypot(controls.lookYawRad, controls.lookPitchRad);
+    hud.setLookFade(1 - Math.max(0, Math.min(1, (lookOffRad - 0.1) / 0.28)));
     skyDome.position.copy(eyePos);
 
     weather.update(paused ? 0 : frameDt, eyePos, fdm.velocity);

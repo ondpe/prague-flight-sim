@@ -127,6 +127,7 @@ export function buildTopBar(
       <div class="help-grid">
         <div><b>N</b></div><div>Mapa ČR (klik na letiště: start/cíl • pravý klik: přesun)</div>
         <div><b>M</b></div><div>Myš jako knipl (Pointer Lock; Esc uvolní)</div>
+        <div><b>Pravé tlačítko</b></div><div>Rozhlížení (mimo řízení myší nebo se zapnutým AP)</div>
         <div><b>↑ ↓ ← →</b></div><div>Knipl klávesnicí (↓ přitáhnout, ↑ potlačit)</div>
         <div><b>C</b></div><div>Vycentrování kniplu</div>
         <div><b>0</b></div><div>Motor zap / vyp</div>
