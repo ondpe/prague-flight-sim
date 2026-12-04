@@ -87,7 +87,8 @@ export interface DynamicTilePayload {
   tileKey: string;
   tx: number;
   ty: number;
-  roads: { c: 'm' | 't' | 'p' | 's' | 'r'; p: number[] }[];
+  /** m=motorway, t=trunk, p=primary, s=secondary, e=tertiary, l=minor/local, r=rail, tr=transit/tram */
+  roads: { c: 'm' | 't' | 'p' | 's' | 'e' | 'l' | 'r' | 'tr'; p: number[] }[];
   urbanPolys: number[][];
   waterPolys: number[][];
   waterways: number[][];

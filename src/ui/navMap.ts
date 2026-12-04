@@ -398,8 +398,8 @@ export class NavMapPanel {
     for (const r of payload.roads) {
       if (r.c === 'm' || r.c === 't') hw.push(r.p);
       else if (r.c === 'p') primary.push(r.p);
-      else if (r.c === 's') secondary.push(r.p);
-      else if (r.c === 'r') rails.push(r.p);
+      else if (r.c === 's' || r.c === 'e') secondary.push(r.p);
+      else if (r.c === 'r' || r.c === 'tr') rails.push(r.p);
     }
     this.dynamicTiles.set(payload.tileKey, {
       highways: indexLines(hw, 0),

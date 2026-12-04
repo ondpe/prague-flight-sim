@@ -268,6 +268,7 @@ async function bootstrap(): Promise<void> {
     onTileLoaded: (payload) => {
       baseTerrain.setDetailTileLoaded(payload.tx, payload.ty, true);
       landmarks.resnapElevations();
+      dynamicBuildings.refreshTilesForDem(payload.tx, payload.ty);
       nightWorld.registerDynamicTile(payload);
       navMap?.addDynamicTileData(payload);
     },
@@ -653,10 +654,11 @@ async function bootstrap(): Promise<void> {
 
   applyPreset(currentPreset);
 
-  // PHASE 2: Lightweight nationwide overview (~135 KB gzip) for distant horizon, 2D chart & offline fallback
+  // PHASE 2: Lightweight nationwide overview for 2D VFR chart & Czech airspaces
+  // (3D cities, roads, railways & night lights are 100% live-streamed via z=12/z=14 + airports + landmarks)
   void (async () => {
     try {
-      loadPill.textContent = 'Načítám přehled ČR & prostory…';
+      loadPill.textContent = 'Načítám 2D mapu ČR & prostory…';
       const [overviewRes, airspacesRes] = await Promise.all([
         fetch('./data/prague/overview.json'),
         fetch('./data/prague/airspaces.json'),
@@ -665,10 +667,8 @@ async function bootstrap(): Promise<void> {
         overviewRes.json() as Promise<OverviewData>,
         airspacesRes.json() as Promise<{ airspaces: AirspaceData[] }>,
       ]);
-      baseTerrain.appendOverview(overview);
       navMap.setOverviewData(overview);
       navMap.setAirspaces(airspacesJson.airspaces);
-      nightWorld.setOverviewData(overview);
     } catch (err) {
       console.warn('Overview streaming warning:', err);
     } finally {

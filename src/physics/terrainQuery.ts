@@ -29,7 +29,7 @@ interface AirportGroundPlateau {
   elevationM: number;
 }
 
-export const DETAIL_DEM_ZOOM = 11;
+export const DETAIL_DEM_ZOOM = 12;
 const DEM_N = 2 ** DETAIL_DEM_ZOOM;
 const DEM_RES = 256;
 
@@ -41,7 +41,7 @@ export class TerrainQuery {
   private readonly runwayBoxes: RunwayBox[] = [];
   private readonly airportPlateaus: AirportGroundPlateau[] = [];
 
-  /** High-resolution (~49 m) streamed z=11 Terrarium DEM tiles keyed by `${tx}_${ty}` */
+  /** High-resolution (~24.5 m) streamed z=12 Terrarium DEM tiles keyed by `${tx}_${ty}` */
   private readonly demTiles = new Map<string, Float32Array>();
 
   constructor(
@@ -113,7 +113,7 @@ export class TerrainQuery {
   }
 
   /**
-   * Register a streamed z=11 Terrarium DEM tile (256x256 floats, ~49 m spacing).
+   * Register a streamed z=12 Terrarium DEM tile (256x256 floats, ~24.5 m spacing).
    * Smoothly flattens nearby runways & airport aprons directly inside the tile grid so
    * high-res valley/hill relief never clips through runways or taxiways.
    */
@@ -201,6 +201,37 @@ export class TerrainQuery {
 
   unregisterDemTile(tx: number, ty: number): void {
     this.demTiles.delete(`${tx}_${ty}`);
+  }
+
+  /** Check whether a high-res streamed z=12 DEM tile is currently registered at world (x, z) */
+  hasDetailDemAt(x: number, z: number): boolean {
+    if (this.demTiles.size === 0) return false;
+    const lon = this.meta.originLon + x / this.mPerLon;
+    const lat = this.meta.originLat - z / this.mPerLat;
+    const tx = Math.floor(((lon + 180) / 360) * DEM_N);
+    const latRad = (lat * Math.PI) / 180;
+    const ty = Math.floor(((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * DEM_N);
+    return this.demTiles.has(`${tx}_${ty}`);
+  }
+
+  /** Fast check to keep streamed z=14 service/minor OSM roads from drawing across runways & aprons */
+  isInsideAirportFootprint(x: number, z: number, padM = 30): boolean {
+    for (let i = 0; i < this.runwayBoxes.length; i++) {
+      const b = this.runwayBoxes[i];
+      const vx = x - b.cx;
+      const vz = z - b.cz;
+      if (Math.abs(vx) > b.halfLen + padM + 40 || Math.abs(vz) > b.halfLen + padM + 40) continue;
+      const along = Math.abs(vx * b.ux + vz * b.uz);
+      const across = Math.abs(vx * b.rx + vz * b.rz);
+      if (along <= b.halfLen + padM && across <= b.halfWid + padM) return true;
+    }
+    for (let i = 0; i < this.airportPlateaus.length; i++) {
+      const p = this.airportPlateaus[i];
+      if (x >= p.minX - padM && x <= p.maxX + padM && z >= p.minZ - padM && z <= p.maxZ + padM) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /** Sample the nationwide 1 km static elevation grid (elevation.bin) */

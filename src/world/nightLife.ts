@@ -6,7 +6,7 @@ const CHUNK_SIZE_M = 64000;
 const ROAD_CELL_M = 8000;
 const URBAN_GRID_CELL_M = 400;
 
-export type VehicleRoadClass = 'm' | 't' | 'p' | 's';
+export type VehicleRoadClass = 'm' | 't' | 'p' | 's' | 'e';
 
 interface RoadPath {
   cls: VehicleRoadClass;
@@ -272,7 +272,7 @@ export class NightWorldSystem {
 
     const cx = sx / n;
     const cz = sz / n;
-    const weight = cls === 'm' ? 3.2 : cls === 't' ? 2.4 : cls === 'p' ? 1.65 : 0.85;
+    const weight = cls === 'm' ? 3.2 : cls === 't' ? 2.4 : cls === 'p' ? 1.65 : cls === 's' ? 0.85 : 0.42;
     const path: RoadPath = { cls, pts: flat, cumLen, totalLen: total, cx, cz, weight, tileKey };
 
     const cellKey = `${Math.floor(cx / ROAD_CELL_M)}_${Math.floor(cz / ROAD_CELL_M)}`;
@@ -558,13 +558,15 @@ export class NightWorldSystem {
       }
     }
 
-    // 2. All road classes (m/t/p/s): index for night cars + illuminate inside settlements
+    // 2. All road classes (m/t/p/s/e/l): index m..e for night cars + illuminate inside settlements
     for (let i = 0; i < roads.length; i++) {
       const rd = roads[i];
-      if (rd.c === 'r') continue;
-      this.indexRoadPath(rd.c, rd.p, tileKey);
-      const spacing = rd.c === 'm' || rd.c === 't' ? 115 : rd.c === 'p' ? 105 : 95;
-      const sideOffset = rd.c === 'm' ? 15 : rd.c === 't' ? 12 : rd.c === 'p' ? 9 : 7;
+      if (rd.c === 'r' || rd.c === 'tr') continue;
+      if (rd.c !== 'l') {
+        this.indexRoadPath(rd.c, rd.p, tileKey);
+      }
+      const spacing = rd.c === 'm' || rd.c === 't' ? 115 : rd.c === 'p' ? 105 : rd.c === 's' ? 95 : 88;
+      const sideOffset = rd.c === 'm' ? 15 : rd.c === 't' ? 12 : rd.c === 'p' ? 9 : rd.c === 's' ? 7 : 5.5;
       this.appendRoadLampsToBucket(rd.p, spacing, sideOffset, (x, z) => this.isNearUrban(x, z), (x, y, z, r, g, b, sz) => {
         pos.push(x, y, z);
         col.push(r, g, b);
@@ -651,9 +653,12 @@ export class NightWorldSystem {
     } else if (road.cls === 'p') {
       car.speedMps = 19 + Math.random() * 7; // 68–94 km/h
       car.laneOffsetM = 3.2;
-    } else {
-      car.speedMps = 14 + Math.random() * 7; // 50–76 km/h
+    } else if (road.cls === 's') {
+      car.speedMps = 15 + Math.random() * 6; // 54–76 km/h
       car.laneOffsetM = 2.4;
+    } else {
+      car.speedMps = 12 + Math.random() * 5; // 43–61 km/h (silnice III. třídy)
+      car.laneOffsetM = 1.9;
     }
   }
 

@@ -1,12 +1,11 @@
 import * as THREE from 'three';
-import earcut from 'earcut';
-import type { BuildingMode, OverviewData } from './types';
+import type { BuildingMode } from './types';
 import type { TerrainQuery } from '../physics/terrainQuery';
-import { appendSmoothRibbon } from './ribbon';
 
-const MASK_TX_MIN = 1084;
-const MASK_TY_MIN = 676;
-const MASK_SIZE = 64;
+// z=12 tile mask covering all of Czechia (tx: 2184..2264, ty: 1362..1408) with generous border
+const MASK_TX_MIN = 2168;
+const MASK_TY_MIN = 1352;
+const MASK_SIZE = 128;
 
 const C_VALLEY = new THREE.Color('#6f9452');
 const C_FIELD = new THREE.Color('#869f5c');
@@ -25,8 +24,8 @@ export interface PerformanceStats {
 }
 
 /**
- * Shared terrain vertex coloring used by BOTH the nationwide 1 km base mesh
- * and streamed high-res (~195 m) z=11 terrain tiles so boundaries blend seamlessly.
+ * Shared terrain vertex coloring used by BOTH the nationwide 1 km distant horizon mesh
+ * and streamed high-res (~65 m / ~98 m) z=12 terrain tiles so boundaries blend seamlessly.
  */
 export function computeTerrainVertexColor(
   heightM: number,
@@ -106,62 +105,22 @@ varying vec2 vCutoutWorldXZ;`,
         `void main() {
   float cLon = uOriginLon + vCutoutWorldXZ.x / uMPerLon;
   float cLat = clamp(uOriginLat - vCutoutWorldXZ.y / uMPerLat, -80.0, 80.0);
-  float cTx = floor(((cLon + 180.0) / 360.0) * 2048.0);
+  float cTx = floor(((cLon + 180.0) / 360.0) * 4096.0);
   float cLatRad = cLat * 0.017453292519943295;
-  float cTy = floor((1.0 - log(tan(cLatRad) + 1.0 / cos(cLatRad)) / 3.141592653589793) * 1024.0);
+  float cTy = floor((1.0 - log(tan(cLatRad) + 1.0 / cos(cLatRad)) / 3.141592653589793) * 2048.0);
   vec2 cUv = (vec2(cTx, cTy) - uMaskMin + vec2(0.5)) / ${MASK_SIZE.toFixed(1)};
   if (cUv.x >= 0.0 && cUv.x <= 1.0 && cUv.y >= 0.0 && cUv.y <= 1.0) {
     if (texture2D(uTileMask, cUv).r > 0.5) discard;
   }`,
       );
   };
-  material.customProgramCacheKey = () => 'cz-tile-mask-cutout-v1';
-}
-
-function appendTriangulatedPolygon(
-  flat: number[],
-  terrain: TerrainQuery,
-  yOffsetM: number,
-  outPositions: number[],
-): void {
-  if (flat.length < 6) return;
-  const tris = earcut(flat);
-  for (let i = 0; i < tris.length; i += 3) {
-    const i0 = tris[i] * 2;
-    const i1 = tris[i + 1] * 2;
-    const i2 = tris[i + 2] * 2;
-
-    const x0 = flat[i0], z0 = flat[i0 + 1];
-    const x1 = flat[i1], z1 = flat[i1 + 1];
-    const x2 = flat[i2], z2 = flat[i2 + 1];
-
-    const y0 = terrain.sampleBaseHeight(x0, z0) + yOffsetM;
-    const y1 = terrain.sampleBaseHeight(x1, z1) + yOffsetM;
-    const y2 = terrain.sampleBaseHeight(x2, z2) + yOffsetM;
-
-    const crossY = (x1 - x0) * (z2 - z0) - (z1 - z0) * (x2 - x0);
-    if (crossY < 0) {
-      outPositions.push(x0, y0, z0, x1, y1, z1, x2, y2, z2);
-    } else {
-      outPositions.push(x0, y0, z0, x2, y2, z2, x1, y1, z1);
-    }
-  }
-}
-
-function makeSimpleMesh(positions: number[], mat: THREE.Material): THREE.Mesh | null {
-  if (positions.length === 0) return null;
-  const geom = new THREE.BufferGeometry();
-  geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geom.computeVertexNormals();
-  geom.computeBoundingSphere();
-  return new THREE.Mesh(geom, mat);
+  material.customProgramCacheKey = () => 'cz-tile-mask-cutout-z12-v2';
 }
 
 /**
- * Nationwide 1 km base terrain + lightweight overview horizon layer.
- * Uses a 64x64 GPU tile mask to cleanly cut out any z=11 tile that has streamed
- * its high-res (~49 m DEM / ~195 m mesh) terrain & vector layers — guaranteeing
- * zero overdraw, zero z-fighting, and deep river valleys never occluded by the 1 km mesh.
+ * Pure nationwide 1 km distant horizon terrain fallback (no pregenerated Prague/city overlays).
+ * Uses a 128x128 GPU tile mask to cleanly cut out every streamed z=12 tile (~24.5 m DEM / ~65 m mesh)
+ * so all cities, towns, forests, water, roads, and railways are 100% live-streamed with zero overdraw.
  */
 export class BaseTerrainWorld {
   readonly group = new THREE.Group();
@@ -195,7 +154,7 @@ export class BaseTerrainWorld {
     this.group.add(this.buildBaseMesh());
   }
 
-  /** Toggle cutout for a z=11 tile once its high-res terrain & vector layers are ready/evicted */
+  /** Toggle cutout for a z=12 tile once its high-res terrain & vector layers are ready/evicted */
   setDetailTileLoaded(tx: number, ty: number, loaded: boolean): void {
     const mx = tx - MASK_TX_MIN;
     const my = ty - MASK_TY_MIN;
@@ -265,76 +224,5 @@ export class BaseTerrainWorld {
     attachTileMaskCutout(mat, this.maskUniforms);
 
     return new THREE.Mesh(geom, mat);
-  }
-
-  /**
-   * Append ultra-light nationwide overview geometry (major cities, lakes, main rivers & motorways)
-   * visible on the distant horizon (35–140 km) and as instant offline fallback.
-   * Automatically cut out wherever high-res z=11 streamed tiles are loaded.
-   */
-  appendOverview(overview: OverviewData): void {
-    const urbanMat = new THREE.MeshLambertMaterial({
-      color: '#b39580',
-      flatShading: true,
-      polygonOffset: true,
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -2,
-    });
-    const waterMat = new THREE.MeshPhongMaterial({
-      color: '#2e74ad',
-      flatShading: true,
-      shininess: 36,
-      specular: new THREE.Color('#75a8cc'),
-      polygonOffset: true,
-      polygonOffsetFactor: -3,
-      polygonOffsetUnits: -3,
-    });
-    const riverMat = new THREE.MeshPhongMaterial({
-      color: '#347ab3',
-      flatShading: true,
-      shininess: 30,
-      specular: new THREE.Color('#75a8cc'),
-      side: THREE.DoubleSide,
-      polygonOffset: true,
-      polygonOffsetFactor: -3,
-      polygonOffsetUnits: -3,
-    });
-    const hwyMat = new THREE.MeshLambertMaterial({
-      color: '#4a515b',
-      flatShading: true,
-      side: THREE.DoubleSide,
-      polygonOffset: true,
-      polygonOffsetFactor: -4,
-      polygonOffsetUnits: -4,
-    });
-
-    attachTileMaskCutout(urbanMat, this.maskUniforms);
-    attachTileMaskCutout(waterMat, this.maskUniforms);
-    attachTileMaskCutout(riverMat, this.maskUniforms);
-    attachTileMaskCutout(hwyMat, this.maskUniforms);
-
-    const urbanPos: number[] = [];
-    for (const poly of overview.urban) appendTriangulatedPolygon(poly, this.terrain, 0.35, urbanPos);
-    const urbanMesh = makeSimpleMesh(urbanPos, urbanMat);
-    if (urbanMesh) this.group.add(urbanMesh);
-
-    const waterPos: number[] = [];
-    for (const poly of overview.water) appendTriangulatedPolygon(poly, this.terrain, 0.45, waterPos);
-    const waterMesh = makeSimpleMesh(waterPos, waterMat);
-    if (waterMesh) this.group.add(waterMesh);
-
-    const riverPos: number[] = [];
-    for (const ww of overview.waterways) {
-      appendSmoothRibbon(ww, 18, (x, z) => this.terrain.sampleBaseHeight(x, z) + 0.44, riverPos, 0, 24, 500);
-    }
-    const riverMesh = makeSimpleMesh(riverPos, riverMat);
-    if (riverMesh) this.group.add(riverMesh);
-
-    const hwyPos: number[] = [];
-    for (const rd of overview.roads) {
-      appendSmoothRibbon(rd.p, 15, (x, z) => this.terrain.sampleBaseHeight(x, z) + 0.8, hwyPos, 0, 24, 500);
-    }
-    const hwyMesh = makeSimpleMesh(hwyPos, hwyMat);
-    if (hwyMesh) this.group.add(hwyMesh);
   }
 }

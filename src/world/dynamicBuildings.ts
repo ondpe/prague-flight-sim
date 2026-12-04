@@ -4,6 +4,7 @@ import { VectorTile } from '@mapbox/vector-tile';
 import type { TerrainQuery } from '../physics/terrainQuery';
 import type { BuildingMode } from './types';
 import type { PerformanceStats } from './terrainMesh';
+import { appendSmoothRibbon } from './ribbon';
 import { maybeGunzip } from './roadStreamer';
 
 const BLDG_TILE_ZOOM = 14;
@@ -12,10 +13,14 @@ const MAX_STREAM_AGL_M = 4200;
 
 interface LoadedBldgTile {
   key: string;
+  tx: number;
+  ty: number;
   cx: number;
   cz: number;
   mesh: THREE.InstancedMesh | null;
+  infraGroup: THREE.Group | null;
   totalCount: number;
+  hasDetailDem: boolean;
   lastUsedMs: number;
 }
 
@@ -46,14 +51,34 @@ function tilePixelToLatLon(tx: number, ty: number, px: number, py: number, exten
   return [lat, lon];
 }
 
+function makeSimpleRibbonMesh(positions: number[], mat: THREE.Material): THREE.Mesh | null {
+  if (positions.length === 0) return null;
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geom.computeVertexNormals();
+  geom.computeBoundingSphere();
+  return new THREE.Mesh(geom, mat);
+}
+
+function polylineLengthM(flat: number[]): number {
+  let len = 0;
+  for (let i = 0; i < flat.length - 2; i += 2) {
+    len += Math.hypot(flat[i + 2] - flat[i], flat[i + 3] - flat[i + 1]);
+  }
+  return len;
+}
+
 /**
- * Unified nationwide z=14 3D OSM building streamer for EVERY Czech city, town & village
- * (including Prague, Brno, Ostrava and every regional town), draped on the live 50 m DEM.
- * - Includes built-in EMA FPS controller to dynamically adjust density & draw radius in O(1).
- * - Uses forward velocity lookahead & ahead-first queue priority so buildings appear well ahead of the nose.
+ * Unified nationwide z=14 3D OSM building + local street/rail-yard streamer for EVERY Czech city,
+ * town & village (including Prague, Brno, Ostrava and every regional town), draped on the live ~24.5 m DEM.
+ * - Reuses the exact same z=14 MVT tile fetch for BOTH 3D buildings AND complete local streets
+ *   (minor/residential, service access roads, tramways, and railway station yards/sidings).
+ * - Automatically re-snaps tiles when their parent z=12 DEM arrives so nothing floats or clips.
  */
 export class DynamicCzechBuildingsStreamer {
   readonly group = new THREE.Group();
+  private readonly buildingGroup = new THREE.Group();
+  private readonly infraGroup = new THREE.Group();
   mode: BuildingMode = 'auto';
 
   private readonly terrain: TerrainQuery;
@@ -63,9 +88,42 @@ export class DynamicCzechBuildingsStreamer {
   private readonly maxCachedTiles: number;
   private readonly capPerTile: number;
   private readonly maxDrawRadiusM: number;
+  private readonly maxInfraRadiusM: number;
 
   private readonly boxGeo = new THREE.BoxGeometry(1, 1, 1);
   private readonly mat = new THREE.MeshLambertMaterial({ flatShading: true });
+  private readonly minorRoadMat = new THREE.MeshLambertMaterial({
+    color: '#9399a2',
+    flatShading: true,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -3.5,
+    polygonOffsetUnits: -3.5,
+  });
+  private readonly serviceRoadMat = new THREE.MeshLambertMaterial({
+    color: '#a1a6ae',
+    flatShading: true,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -3.2,
+    polygonOffsetUnits: -3.2,
+  });
+  private readonly railYardMat = new THREE.MeshLambertMaterial({
+    color: '#524740',
+    flatShading: true,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -4.5,
+    polygonOffsetUnits: -4.5,
+  });
+  private readonly railSteelMat = new THREE.MeshBasicMaterial({
+    color: '#9fb0c4',
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -5.3,
+    polygonOffsetUnits: -5.3,
+  });
+
   private readonly dummy = new THREE.Object3D();
   private readonly color = new THREE.Color();
 
@@ -101,7 +159,11 @@ export class DynamicCzechBuildingsStreamer {
     this.maxCachedTiles = isTouch ? 72 : 145;
     this.capPerTile = isTouch ? 180 : 320;
     this.maxDrawRadiusM = isTouch ? 13500 : 18500;
+    this.maxInfraRadiusM = isTouch ? 10500 : 14500;
     this.adaptiveRadiusM = isTouch ? 11500 : 15500;
+
+    this.group.add(this.infraGroup);
+    this.group.add(this.buildingGroup);
   }
 
   setTileTemplate(template: string): void {
@@ -109,15 +171,46 @@ export class DynamicCzechBuildingsStreamer {
     this.lastCenterKey = '';
   }
 
+  /**
+   * When a z=12 DEM tile (~24.5 m) finishes loading, re-queue any overlapping z=14 tiles
+   * (4×4 block inside that z=12 tile) that were built before the detail DEM arrived so
+   * every building & local street re-snaps flush onto the sharp elevation surface (from local cache!).
+   */
+  refreshTilesForDem(demTx: number, demTy: number): void {
+    const minX = demTx * 4;
+    const minY = demTy * 4;
+    let refreshed = false;
+    for (let dy = 0; dy < 4; dy++) {
+      for (let dx = 0; dx < 4; dx++) {
+        const tx = minX + dx;
+        const ty = minY + dy;
+        const key = `${BLDG_TILE_ZOOM}_${tx}_${ty}`;
+        const existing = this.loaded.get(key);
+        if (!existing || existing.hasDetailDem) continue;
+
+        this.disposeTile(existing);
+        this.loaded.delete(key);
+        if (!this.pending.has(key)) {
+          this.pending.add(key);
+          this.queue.push({ tx, ty, key, cx: existing.cx, cz: existing.cz, score: 0 });
+          refreshed = true;
+        }
+      }
+    }
+    if (refreshed) this.pumpQueue();
+  }
+
   setMode(mode: BuildingMode): void {
     this.mode = mode;
     if (mode === 'off') {
-      this.group.visible = false;
+      this.buildingGroup.visible = false;
       this.activeBuildings = 0;
     } else if (mode === 'high') {
+      this.buildingGroup.visible = true;
       this.adaptiveDensity = 1.0;
       this.adaptiveRadiusM = this.maxDrawRadiusM;
     } else {
+      this.buildingGroup.visible = true;
       this.adaptiveDensity = Math.max(0.55, this.adaptiveDensity);
       this.adaptiveRadiusM = Math.max(10000, this.adaptiveRadiusM);
     }
@@ -131,6 +224,21 @@ export class DynamicCzechBuildingsStreamer {
       mode: this.mode,
       buildingRadiusKm: Math.round(this.adaptiveRadiusM / 1000),
     };
+  }
+
+  private disposeTile(tile: LoadedBldgTile): void {
+    if (tile.mesh) {
+      this.buildingGroup.remove(tile.mesh);
+      tile.mesh.dispose();
+    }
+    if (tile.infraGroup) {
+      this.infraGroup.remove(tile.infraGroup);
+      tile.infraGroup.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          (obj as THREE.Mesh).geometry.dispose();
+        }
+      });
+    }
   }
 
   private latLonToXZ(lat: number, lon: number): [number, number] {
@@ -159,11 +267,12 @@ export class DynamicCzechBuildingsStreamer {
       this.emaDt = this.emaDt * 0.92 + frameDt * 0.08;
     }
 
-    if (this.mode === 'off' || aglM > MAX_STREAM_AGL_M + 1000) {
+    if (aglM > MAX_STREAM_AGL_M + 1000) {
       this.group.visible = false;
       this.activeBuildings = 0;
       return;
     }
+    this.group.visible = true;
 
     // 1. Update EMA adaptive density & distance culling ~3x/sec
     this.evalAccum += frameDt;
@@ -182,29 +291,31 @@ export class DynamicCzechBuildingsStreamer {
           this.adaptiveDensity = Math.max(0.25, this.adaptiveDensity - 0.1);
           this.adaptiveRadiusM = Math.max(7500, this.adaptiveRadiusM - 900);
         }
-      } else {
+      } else if (this.mode === 'high') {
         this.adaptiveDensity = 1.0;
         this.adaptiveRadiusM = this.maxDrawRadiusM;
       }
 
-      if (this.adaptiveDensity <= 0.02) {
-        this.group.visible = false;
-        this.activeBuildings = 0;
-        return;
-      }
-      this.group.visible = true;
+      const showBuildings = this.mode !== 'off' && this.adaptiveDensity > 0.02;
+      this.buildingGroup.visible = showBuildings;
+      const maxBldgDist = Math.min(this.adaptiveRadiusM, Math.max(6000, effectiveVisibilityM * 1.05));
+      const maxInfraDist = Math.min(this.maxInfraRadiusM, Math.max(6000, effectiveVisibilityM * 1.05));
 
-      const maxDist = Math.min(this.adaptiveRadiusM, Math.max(6000, effectiveVisibilityM * 1.05));
       let shown = 0;
       let total = 0;
       for (const tile of this.loaded.values()) {
         total += tile.totalCount;
-        if (!tile.mesh) continue;
         const dist = Math.hypot(tile.cx - camPos.x, tile.cz - camPos.z);
-        if (dist > maxDist) {
+
+        if (tile.infraGroup) {
+          tile.infraGroup.visible = dist <= maxInfraDist;
+        }
+
+        if (!tile.mesh) continue;
+        if (!showBuildings || dist > maxBldgDist) {
           tile.mesh.visible = false;
         } else {
-          const distFactor = Math.max(0.3, Math.min(1.0, 1.2 - dist / (maxDist + 1500)));
+          const distFactor = Math.max(0.3, Math.min(1.0, 1.2 - dist / (maxBldgDist + 1500)));
           const count = Math.max(1, Math.floor(tile.totalCount * this.adaptiveDensity * distFactor));
           tile.mesh.count = count;
           tile.mesh.visible = true;
@@ -292,10 +403,7 @@ export class DynamicCzechBuildingsStreamer {
       const victim = entries.shift()!;
       if (Math.hypot(victim.cx - camX, victim.cz - camZ) < 11000) break;
       this.loaded.delete(victim.key);
-      if (victim.mesh) {
-        this.group.remove(victim.mesh);
-        victim.mesh.dispose();
-      }
+      this.disposeTile(victim);
     }
   }
 
@@ -329,6 +437,9 @@ export class DynamicCzechBuildingsStreamer {
       const bytes = await maybeGunzip(raw);
       const tile = new VectorTile(new PbfReader(bytes));
 
+      const hasDetailDem = this.terrain.hasDetailDemAt(item.cx, item.cz);
+
+      // 1. 3D Buildings
       const layer = tile.layers.building;
       const rawBuildings: RawBldg[] = [];
 
@@ -453,15 +564,86 @@ export class DynamicCzechBuildingsStreamer {
           1400,
         );
         mesh.frustumCulled = true;
-        this.group.add(mesh);
+        this.buildingGroup.add(mesh);
+      }
+
+      // 2. COMPLETE local streets (minor/residential, service), tramways & rail station yards/sidings
+      let tileInfraGroup: THREE.Group | null = null;
+      const trLayer = tile.layers.transportation;
+      if (trLayer) {
+        const minorPos: number[] = [];
+        const servicePos: number[] = [];
+        const railYardPos: number[] = [];
+        const railSteelPos: number[] = [];
+
+        for (let i = 0; i < trLayer.length; i++) {
+          const feat = trLayer.feature(i);
+          if (feat.type !== 2) continue;
+          const cls = feat.properties.class;
+          const serviceTag = feat.properties.service;
+          // Higher tiers (motorway..tertiary, main rail) are already rendered across 57 km at z=12.
+          // Here at z=14 we add EVERY residential/village street, industrial access road, tram & rail yard track!
+          const isMinor = cls === 'minor';
+          const isServiceRoad =
+            cls === 'service' && serviceTag !== 'parking_aisle' && serviceTag !== 'driveway';
+          const isTram = cls === 'transit';
+          const isRailYard = cls === 'rail' && Boolean(serviceTag);
+          if (!isMinor && !isServiceRoad && !isTram && !isRailYard) continue;
+
+          const geom = feat.loadGeometry();
+          for (const line of geom) {
+            if (!line || line.length < 2) continue;
+            const flat: number[] = [];
+            let onAirport = false;
+            for (let k = 0; k < line.length; k++) {
+              const [lat, lon] = tilePixelToLatLon(item.tx, item.ty, line[k].x, line[k].y, feat.extent, BLDG_TILE_ZOOM);
+              const [x, z] = this.latLonToXZ(lat, lon);
+              if (!onAirport && this.terrain.isInsideAirportFootprint(x, z, 22)) {
+                onAirport = true;
+              }
+              flat.push(x, z);
+            }
+            if (onAirport || flat.length < 4) continue;
+            if (isServiceRoad && polylineLengthM(flat) < 48) continue;
+
+            if (isMinor) {
+              appendSmoothRibbon(flat, 3.1, (x, z) => this.terrain.sampleRawHeight(x, z) + 0.54, minorPos, 0, 10, 95);
+            } else if (isServiceRoad) {
+              appendSmoothRibbon(flat, 2.2, (x, z) => this.terrain.sampleRawHeight(x, z) + 0.50, servicePos, 0, 12, 95);
+            } else if (isRailYard) {
+              appendSmoothRibbon(flat, 3.2, (x, z) => this.terrain.sampleRawHeight(x, z) + 0.64, railYardPos, 0, 10, 95);
+              appendSmoothRibbon(flat, 0.9, (x, z) => this.terrain.sampleRawHeight(x, z) + 0.69, railSteelPos, 0, 10, 95);
+            } else if (isTram) {
+              appendSmoothRibbon(flat, 2.2, (x, z) => this.terrain.sampleRawHeight(x, z) + 0.62, railYardPos, 0, 10, 95);
+              appendSmoothRibbon(flat, 0.85, (x, z) => this.terrain.sampleRawHeight(x, z) + 0.67, railSteelPos, 0, 10, 95);
+            }
+          }
+        }
+
+        const mMinor = makeSimpleRibbonMesh(minorPos, this.minorRoadMat);
+        const mService = makeSimpleRibbonMesh(servicePos, this.serviceRoadMat);
+        const mYard = makeSimpleRibbonMesh(railYardPos, this.railYardMat);
+        const mSteel = makeSimpleRibbonMesh(railSteelPos, this.railSteelMat);
+        if (mMinor || mService || mYard || mSteel) {
+          tileInfraGroup = new THREE.Group();
+          if (mMinor) tileInfraGroup.add(mMinor);
+          if (mService) tileInfraGroup.add(mService);
+          if (mYard) tileInfraGroup.add(mYard);
+          if (mSteel) tileInfraGroup.add(mSteel);
+          this.infraGroup.add(tileInfraGroup);
+        }
       }
 
       this.loaded.set(item.key, {
         key: item.key,
+        tx: item.tx,
+        ty: item.ty,
         cx: item.cx,
         cz: item.cz,
         mesh,
+        infraGroup: tileInfraGroup,
         totalCount: keptCount,
+        hasDetailDem,
         lastUsedMs: performance.now(),
       });
     } catch {

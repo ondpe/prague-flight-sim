@@ -7,12 +7,13 @@ import type { DynamicTilePayload, MapPeakLabel, MapPlaceLabel } from './types';
 import { appendSmoothRibbon } from './ribbon';
 import { computeTerrainVertexColor } from './terrainMesh';
 
-const TILE_ZOOM = DETAIL_DEM_ZOOM; // 11 (~12.6 km per tile across Czechia)
+const TILE_ZOOM = DETAIL_DEM_ZOOM; // 12 (~6.3 km per tile across Czechia, ~24.5 m DEM)
 const TILE_N = 2 ** TILE_ZOOM;
 const DEM_RES = 256;
-const MESH_DIVS = 64; // 64x64 grid per tile = ~195 m triangles (25x denser than 1 km base terrain!)
 const SKIRT_DROP_M = 48;
-const MAX_CONCURRENT_FETCHES = 6;
+const MAX_CONCURRENT_FETCHES = 8;
+
+type StreamRoadCode = 'm' | 't' | 'p' | 's' | 'e' | 'l' | 'r' | 'tr';
 
 export interface RoadStreamerCallbacks {
   onTileLoaded?: (payload: DynamicTilePayload) => void;
@@ -114,14 +115,14 @@ export async function maybeGunzip(bytes: Uint8Array): Promise<Uint8Array> {
 }
 
 /**
- * Unified Czech procedural landscape streamer (z=11):
- * For each ~12.6×12.6 km tile around the aircraft, fetches in parallel:
- *  1. AWS Terrarium DEM PNG (z=11, ~49 m elevation resolution) -> registers into TerrainQuery
- *     (with automatic airport plateau flattening) and builds a sharp 64×64 (~195 m) terrain mesh
- *     with perimeter skirts for seamless transitions.
- *  2. OpenFreeMap MVT vector tile (z=11) -> generates ALL roads (motorway, trunk, primary, secondary),
- *     railways, forests, settlements/industrial zones, lakes/ponds/rivers/streams, plus VFR place &
- *     mountain peak labels — all draped directly on the fresh ~49 m elevation surface!
+ * Unified Czech procedural landscape streamer (z=12):
+ * For each ~6.3×6.3 km tile around the aircraft, fetches in parallel:
+ *  1. AWS Terrarium DEM PNG (z=12, ~24.5 m elevation resolution) -> registers into TerrainQuery
+ *     (with automatic airport plateau flattening) and builds a sharp 96×96 (~65 m) desktop /
+ *     64×64 (~98 m) mobile terrain mesh with perimeter skirts.
+ *  2. OpenFreeMap MVT vector tile (z=12) -> generates ALL regional roads (motorway, trunk,
+ *     primary, secondary, tertiary, local), ALL railways & transit lines, forests, towns/villages,
+ *     lakes/ponds/rivers/streams, plus VFR place & mountain peak labels — draped on the ~24.5 m DEM!
  */
 export class CzechRoadStreamer {
   readonly group = new THREE.Group();
@@ -132,12 +133,13 @@ export class CzechRoadStreamer {
   private readonly mPerLon: number;
   private readonly radiusTiles: number;
   private readonly maxCachedTiles: number;
+  private readonly meshDivs: number;
 
   // Shared canvas for fast browser-native PNG DEM decoding
   private readonly demCanvas: HTMLCanvasElement;
   private readonly demCtx: CanvasRenderingContext2D;
 
-  // Shared materials across all streamed z=11 tiles
+  // Shared materials across all streamed z=12 tiles
   private readonly terrainMat: THREE.MeshLambertMaterial;
   private readonly forestMat: THREE.MeshLambertMaterial;
   private readonly urbanMat: THREE.MeshLambertMaterial;
@@ -145,7 +147,7 @@ export class CzechRoadStreamer {
   private readonly waterMat: THREE.MeshPhongMaterial;
   private readonly riverMat: THREE.MeshPhongMaterial;
   private readonly roadTiers: Record<
-    'm' | 't' | 'p' | 's' | 'r',
+    StreamRoadCode,
     { halfW: number; yOff: number; smoothIters: number; minSegM: number; mat: THREE.Material }
   >;
   private readonly railTrackMat: THREE.MeshBasicMaterial;
@@ -164,9 +166,11 @@ export class CzechRoadStreamer {
     this.terrain = terrain;
     this.callbacks = callbacks;
     this.mPerLon = 111320 * Math.cos((terrain.meta.originLat * Math.PI) / 180);
-    // Aggressive ahead-streaming: 5×5 (~63 km) on mobile, 7×7 (~88 km) on desktop
-    this.radiusTiles = isTouch ? 2 : 3;
-    this.maxCachedTiles = isTouch ? 45 : 96;
+    // High-res z=12 (~6.3 km/tile): 7×7 (~44 km) on mobile, 9×9 (~57 km) on desktop
+    this.radiusTiles = isTouch ? 3 : 4;
+    this.maxCachedTiles = isTouch ? 72 : 144;
+    // 96×96 (~65 m triangles) on desktop, 64×64 (~98 m) on mobile
+    this.meshDivs = isTouch ? 64 : 96;
 
     this.demCanvas = document.createElement('canvas');
     this.demCanvas.width = DEM_RES;
@@ -218,13 +222,41 @@ export class CzechRoadStreamer {
       polygonOffsetUnits: -3,
     });
     this.roadTiers = {
-      s: {
-        halfW: 5.5,
-        yOff: 0.65,
+      l: {
+        halfW: 3.1,
+        yOff: 0.56,
+        smoothIters: 0,
+        minSegM: 12,
+        mat: new THREE.MeshLambertMaterial({
+          color: '#959ba3',
+          flatShading: true,
+          side: THREE.DoubleSide,
+          polygonOffset: true,
+          polygonOffsetFactor: -3.6,
+          polygonOffsetUnits: -3.6,
+        }),
+      },
+      e: {
+        halfW: 4.2,
+        yOff: 0.61,
         smoothIters: 1,
         minSegM: 12,
         mat: new THREE.MeshLambertMaterial({
-          color: '#80858e',
+          color: '#8b919a',
+          flatShading: true,
+          side: THREE.DoubleSide,
+          polygonOffset: true,
+          polygonOffsetFactor: -3.8,
+          polygonOffsetUnits: -3.8,
+        }),
+      },
+      s: {
+        halfW: 5.5,
+        yOff: 0.66,
+        smoothIters: 1,
+        minSegM: 12,
+        mat: new THREE.MeshLambertMaterial({
+          color: '#7d838d',
           flatShading: true,
           side: THREE.DoubleSide,
           polygonOffset: true,
@@ -233,7 +265,7 @@ export class CzechRoadStreamer {
         }),
       },
       p: {
-        halfW: 8.0,
+        halfW: 7.8,
         yOff: 0.72,
         smoothIters: 1,
         minSegM: 12,
@@ -242,12 +274,12 @@ export class CzechRoadStreamer {
           flatShading: true,
           side: THREE.DoubleSide,
           polygonOffset: true,
-          polygonOffsetFactor: -4,
-          polygonOffsetUnits: -4,
+          polygonOffsetFactor: -4.4,
+          polygonOffsetUnits: -4.4,
         }),
       },
       t: {
-        halfW: 11.5,
+        halfW: 11.0,
         yOff: 0.78,
         smoothIters: 2,
         minSegM: 12,
@@ -261,7 +293,7 @@ export class CzechRoadStreamer {
         }),
       },
       m: {
-        halfW: 15.0,
+        halfW: 14.5,
         yOff: 0.85,
         smoothIters: 2,
         minSegM: 12,
@@ -270,15 +302,29 @@ export class CzechRoadStreamer {
           flatShading: true,
           side: THREE.DoubleSide,
           polygonOffset: true,
-          polygonOffsetFactor: -5,
-          polygonOffsetUnits: -5,
+          polygonOffsetFactor: -5.4,
+          polygonOffsetUnits: -5.4,
+        }),
+      },
+      tr: {
+        halfW: 2.8,
+        yOff: 0.74,
+        smoothIters: 0,
+        minSegM: 12,
+        mat: new THREE.MeshLambertMaterial({
+          color: '#5d5752',
+          flatShading: true,
+          side: THREE.DoubleSide,
+          polygonOffset: true,
+          polygonOffsetFactor: -4.6,
+          polygonOffsetUnits: -4.6,
         }),
       },
       r: {
-        halfW: 5.2,
+        halfW: 5.0,
         yOff: 0.80,
         smoothIters: 1,
-        minSegM: 14,
+        minSegM: 12,
         mat: new THREE.MeshLambertMaterial({
           color: '#4e433c',
           flatShading: true,
@@ -293,8 +339,8 @@ export class CzechRoadStreamer {
       color: '#a3b1c2',
       side: THREE.DoubleSide,
       polygonOffset: true,
-      polygonOffsetFactor: -5.2,
-      polygonOffsetUnits: -5.2,
+      polygonOffsetFactor: -5.6,
+      polygonOffsetUnits: -5.6,
     });
   }
 
@@ -363,9 +409,9 @@ export class CzechRoadStreamer {
     }
   }
 
-  /** Build a high-res 64×64 (~195 m) terrain mesh for tile (tx, ty) with 48 m perimeter skirts */
+  /** Build a high-res 96×96 (~65 m) desktop / 64×64 (~98 m) mobile terrain mesh for z=12 tile (tx, ty) */
   private buildTileTerrainMesh(tx: number, ty: number): THREE.Mesh {
-    const N = MESH_DIVS;
+    const N = this.meshDivs;
     const cols = N + 1;
     const mainVerts = cols * cols;
     const skirtVerts = cols * 4;
@@ -414,7 +460,7 @@ export class CzechRoadStreamer {
       }
     }
 
-    // Perimeter skirts (top, bottom, left, right) hide any minor LOD step at 25+ km tile borders
+    // Perimeter skirts (top, bottom, left, right) hide any minor LOD step at distant tile borders
     const skirtBase = mainVerts;
     const setSkirtVert = (dstIdx: number, srcIdx: number) => {
       positions[dstIdx * 3] = positions[srcIdx * 3];
@@ -481,7 +527,7 @@ export class CzechRoadStreamer {
     return new THREE.Mesh(geom, this.terrainMat);
   }
 
-  /** Call periodically with aircraft position & velocity to stream surrounding z=11 terrain & vector tiles */
+  /** Call periodically with aircraft position & velocity to stream surrounding z=12 terrain & vector tiles */
   update(aircraftX: number, aircraftZ: number, velX = 0, velZ = 0): void {
     if (!this.templateRequested) {
       void this.ensureTemplate();
@@ -492,8 +538,8 @@ export class CzechRoadStreamer {
     const spd = Math.hypot(velX, velZ);
     const dirX = spd > 5 ? velX / spd : 0;
     const dirZ = spd > 5 ? velZ / spd : 0;
-    // Shift z=11 center up to 9 km ahead of flight path so distant hills/roads load well before arrival
-    const leadM = Math.min(9000, spd * 65);
+    // Shift z=12 center up to 8 km ahead of flight path so distant hills/roads load well before arrival
+    const leadM = Math.min(8000, spd * 60);
     const focusX = aircraftX + dirX * leadM;
     const focusZ = aircraftZ + dirZ * leadM;
 
@@ -510,7 +556,7 @@ export class CzechRoadStreamer {
       const dz = cz - aircraftZ;
       const dist = Math.hypot(dx, dz);
       const ahead = dx * dirX + dz * dirZ;
-      return dist - Math.max(-8000, ahead) * 0.38;
+      return dist - Math.max(-5000, ahead) * 0.42;
     };
 
     for (let dy = -this.radiusTiles; dy <= this.radiusTiles; dy++) {
@@ -528,7 +574,7 @@ export class CzechRoadStreamer {
 
         const [tLat, tLon] = tilePixelToLatLon(tx, ty, 2048, 2048, 4096, TILE_ZOOM);
         const [cx, cz] = this.latLonToXZ(tLat, tLon);
-        if (Math.abs(cx) > halfSizeX + 12000 || Math.abs(cz) > halfSizeZ + 12000) continue;
+        if (Math.abs(cx) > halfSizeX + 8000 || Math.abs(cz) > halfSizeZ + 8000) continue;
 
         this.pending.add(key);
         this.queue.push({ tx, ty, key, cx, cz, score: scoreTile(cx, cz) });
@@ -536,7 +582,7 @@ export class CzechRoadStreamer {
     }
 
     // Re-score & prune stale queued tiles (e.g. after teleporting across Czechia)
-    const maxQueueDist = (this.radiusTiles + 2) * 14500;
+    const maxQueueDist = (this.radiusTiles + 2) * 7600;
     for (let i = this.queue.length - 1; i >= 0; i--) {
       const q = this.queue[i];
       if (Math.hypot(q.cx - focusX, q.cz - focusZ) > maxQueueDist) {
@@ -559,7 +605,7 @@ export class CzechRoadStreamer {
         Math.hypot(b.cx - aircraftX, b.cz - aircraftZ) -
         Math.hypot(a.cx - aircraftX, a.cz - aircraftZ),
     );
-    const keepRadius = (this.radiusTiles + 1) * 14000;
+    const keepRadius = (this.radiusTiles + 1) * 7400;
     while (this.loaded.size > this.maxCachedTiles && entries.length > 0) {
       const victim = entries.shift()!;
       if (Math.hypot(victim.cx - aircraftX, victim.cz - aircraftZ) < keepRadius) break;
@@ -596,7 +642,7 @@ export class CzechRoadStreamer {
       .replace('{y}', String(item.ty));
 
     try {
-      // Fetch ~49 m Terrarium DEM & OpenFreeMap MVT vector tile in parallel!
+      // Fetch ~24.5 m Terrarium DEM & OpenFreeMap MVT vector tile in parallel!
       const [demGrid, mvtRes] = await Promise.all([
         this.fetchDemTile(item.tx, item.ty),
         fetch(mvtUrl, { signal: AbortSignal.timeout ? AbortSignal.timeout(10000) : undefined }),
@@ -617,7 +663,7 @@ export class CzechRoadStreamer {
       const tile = new VectorTile(new PbfReader(bytes));
 
       const { halfSizeX, halfSizeZ } = this.terrain.meta;
-      const roads: { c: 'm' | 't' | 'p' | 's' | 'r'; p: number[] }[] = [];
+      const roads: { c: StreamRoadCode; p: number[] }[] = [];
       const urbanPolys: number[][] = [];
       const resPolys3d: number[][] = [];
       const indPolys3d: number[][] = [];
@@ -631,19 +677,22 @@ export class CzechRoadStreamer {
       const clampX = (x: number) => Math.max(-halfSizeX, Math.min(halfSizeX, Math.round(x)));
       const clampZ = (z: number) => Math.max(-halfSizeZ, Math.min(halfSizeZ, Math.round(z)));
 
-      // 1. ALL roads (motorway, trunk, primary, secondary) & railways
+      // 1. COMPLETE regional road & rail infrastructure (motorway..tertiary, minor/service, ALL railways & trams)
       const tr = tile.layers.transportation;
       if (tr) {
         for (let i = 0; i < tr.length; i++) {
           const feat = tr.feature(i);
           if (feat.type !== 2) continue;
           const cls = feat.properties.class;
-          let code: 'm' | 't' | 'p' | 's' | 'r' | null = null;
+          let code: StreamRoadCode | null = null;
           if (cls === 'motorway') code = 'm';
           else if (cls === 'trunk') code = 't';
           else if (cls === 'primary') code = 'p';
           else if (cls === 'secondary') code = 's';
+          else if (cls === 'tertiary') code = 'e';
+          else if (cls === 'minor' || cls === 'service') code = 'l';
           else if (cls === 'rail') code = 'r';
+          else if (cls === 'transit') code = 'tr';
           if (!code) continue;
 
           const geom = feat.loadGeometry();
@@ -651,13 +700,17 @@ export class CzechRoadStreamer {
             if (!line || line.length < 2) continue;
             const flat: number[] = [];
             let inBounds = false;
+            let onAirport = false;
             for (let k = 0; k < line.length; k++) {
               const [lat, lon] = tilePixelToLatLon(item.tx, item.ty, line[k].x, line[k].y, feat.extent, TILE_ZOOM);
               const [x, z] = this.latLonToXZ(lat, lon);
               if (Math.abs(x) <= halfSizeX && Math.abs(z) <= halfSizeZ) inBounds = true;
+              if (code === 'l' && !onAirport && this.terrain.isInsideAirportFootprint(x, z, 20)) {
+                onAirport = true;
+              }
               flat.push(clampX(x), clampZ(z));
             }
-            if (!inBounds || flat.length < 4) continue;
+            if (!inBounds || onAirport || flat.length < 4) continue;
             roads.push({ c: code, p: flat });
           }
         }
@@ -690,7 +743,7 @@ export class CzechRoadStreamer {
               flat.push(clampX(x), clampZ(z));
             }
             if (!inBounds || flat.length < 6) continue;
-            if (flatPolygonArea(flat) < 8000) continue;
+            if (flatPolygonArea(flat) < 3500) continue;
 
             urbanPolys.push(flat);
             if (cls === 'industrial' || cls === 'commercial') indPolys3d.push(flat);
@@ -723,7 +776,7 @@ export class CzechRoadStreamer {
               flat.push(clampX(x), clampZ(z));
             }
             if (!inBounds || flat.length < 6) continue;
-            if (flatPolygonArea(flat) >= 16000) woodPolys.push(flat);
+            if (flatPolygonArea(flat) >= 6500) woodPolys.push(flat);
           }
         }
       }
@@ -752,7 +805,7 @@ export class CzechRoadStreamer {
               flat.push(clampX(x), clampZ(z));
             }
             if (!inBounds || flat.length < 6) continue;
-            if (flatPolygonArea(flat) >= 3200) waterPolys.push(flat);
+            if (flatPolygonArea(flat) >= 1400) waterPolys.push(flat);
           }
         }
       }
@@ -778,7 +831,7 @@ export class CzechRoadStreamer {
             }
             if (!inBounds || flat.length < 4) continue;
             if (cls === 'stream') {
-              if (flatPolylineLength(flat) >= 420) streams.push(flat);
+              if (flatPolylineLength(flat) >= 220) streams.push(flat);
             } else {
               rivers.push(flat);
             }
@@ -823,7 +876,7 @@ export class CzechRoadStreamer {
         }
       }
 
-      // Build unified 3D group for this z=11 tile (high-res terrain + all draped layers!)
+      // Build unified 3D group for this z=12 tile (high-res terrain + all draped layers!)
       const tileGroup = new THREE.Group();
       tileGroup.add(this.buildTileTerrainMesh(item.tx, item.ty));
 
@@ -858,17 +911,26 @@ export class CzechRoadStreamer {
       if (rivers.length > 0 || streams.length > 0) {
         const pos: number[] = [];
         for (let i = 0; i < rivers.length; i++) {
-          appendSmoothRibbon(rivers[i], 13, (x, z) => this.terrain.sampleRawHeight(x, z) + 0.44, pos, 1, 14, 280);
+          appendSmoothRibbon(rivers[i], 13, (x, z) => this.terrain.sampleRawHeight(x, z) + 0.44, pos, 1, 14, 150);
         }
         for (let i = 0; i < streams.length; i++) {
-          appendSmoothRibbon(streams[i], 5.5, (x, z) => this.terrain.sampleRawHeight(x, z) + 0.43, pos, 1, 16, 280);
+          appendSmoothRibbon(streams[i], 5.5, (x, z) => this.terrain.sampleRawHeight(x, z) + 0.43, pos, 1, 16, 150);
         }
         const m = makeLayerMesh(pos, this.riverMat);
         if (m) tileGroup.add(m);
       }
 
       if (roads.length > 0) {
-        const rdPos: Record<'m' | 't' | 'p' | 's' | 'r', number[]> = { m: [], t: [], p: [], s: [], r: [] };
+        const rdPos: Record<StreamRoadCode, number[]> = {
+          m: [],
+          t: [],
+          p: [],
+          s: [],
+          e: [],
+          l: [],
+          r: [],
+          tr: [],
+        };
         const hwyMedianPos: number[] = [];
         const railAxisPos: number[] = [];
 
@@ -882,7 +944,7 @@ export class CzechRoadStreamer {
             rdPos[rd.c],
             tier.smoothIters,
             tier.minSegM,
-            280,
+            140,
           );
           if (rd.c === 'm') {
             appendSmoothRibbon(
@@ -892,7 +954,7 @@ export class CzechRoadStreamer {
               hwyMedianPos,
               tier.smoothIters,
               tier.minSegM,
-              280,
+              140,
             );
           } else if (rd.c === 'r') {
             appendSmoothRibbon(
@@ -901,13 +963,23 @@ export class CzechRoadStreamer {
               (x, z) => this.terrain.sampleRawHeight(x, z) + tier.yOff + 0.06,
               railAxisPos,
               0,
-              14,
-              280,
+              12,
+              140,
+            );
+          } else if (rd.c === 'tr') {
+            appendSmoothRibbon(
+              rd.p,
+              0.9,
+              (x, z) => this.terrain.sampleRawHeight(x, z) + tier.yOff + 0.05,
+              railAxisPos,
+              0,
+              12,
+              140,
             );
           }
         }
 
-        for (const key of ['s', 'p', 't', 'm', 'r'] as const) {
+        for (const key of ['l', 'e', 's', 'p', 't', 'm', 'tr', 'r'] as const) {
           const m = makeLayerMesh(rdPos[key], this.roadTiers[key].mat);
           if (m) tileGroup.add(m);
         }
