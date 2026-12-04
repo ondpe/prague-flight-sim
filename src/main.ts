@@ -424,6 +424,10 @@ async function bootstrap(): Promise<void> {
       autopilot.toggle(fdm.getTelemetry(terrain, controls.state));
       syncApUi();
     },
+    onHudToggle: () => {
+      hud.setVisible(!hud.visible);
+      topBarHandle?.setHudActive(hud.visible);
+    },
     onPointerLockChange: (locked) => {
       pointerHintEl.classList.toggle('locked', locked);
     },

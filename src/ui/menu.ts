@@ -67,6 +67,7 @@ export function buildTopBar(
   setIlsValue: (id: string | null) => void;
   setPauseBanner: (paused: boolean) => void;
   setNavMapActive: (open: boolean) => void;
+  setHudActive: (on: boolean) => void;
   setMobileActive: (on: boolean) => void;
   setAudioActive: (on: boolean) => void;
   setApStatus: (available: boolean, engaged: boolean) => void;
@@ -93,7 +94,7 @@ export function buildTopBar(
       <button id="btn-ap" class="bar-btn ap-top-btn" title="Autopilot (HDG / ALT / ILS) [Z]">AP</button>
       <button id="btn-weather" class="bar-btn wx-btn" title="Počasí, dohled, výkon a čas dne">${ICO_WX}<span id="btn-weather-txt">${initialWeather.level} · ${formatTime(initialWeather.timeHours)}</span></button>
       <button id="btn-mobile" class="bar-btn icon-btn" title="Mobilní / gyroskopický kokpit">${ICO_MOBILE}</button>
-      <button id="btn-hud" class="bar-btn icon-btn active" title="HUD displej">${ICO_HUD}</button>
+      <button id="btn-hud" class="bar-btn icon-btn active" title="HUD displej [H]">${ICO_HUD}</button>
       <button id="btn-autoyaw" class="bar-btn icon-btn active" title="Auto-koordinace směrovky">${ICO_YAW}</button>
       <button id="btn-audio" class="bar-btn icon-btn" title="Zvuk motoru">${ICO_VOL_OFF}</button>
       <button id="btn-reset" class="bar-btn icon-btn" title="Reset pozice [Backspace]">${ICO_RESET}</button>
@@ -126,6 +127,7 @@ export function buildTopBar(
       </div>
       <div class="help-grid">
         <div><b>N</b></div><div>Mapa ČR (klik na letiště: start/cíl • pravý klik: přesun)</div>
+        <div><b>H</b></div><div>HUD displej zap / vyp</div>
         <div><b>M</b></div><div>Myš jako knipl (Pointer Lock; Esc uvolní)</div>
         <div><b>Pravé tlačítko</b></div><div>Rozhlížení (mimo řízení myší nebo se zapnutým AP)</div>
         <div><b>↑ ↓ ← →</b></div><div>Knipl klávesnicí (↓ přitáhnout, ↑ potlačit)</div>
@@ -501,6 +503,10 @@ export function buildTopBar(
     },
     setNavMapActive(open: boolean) {
       btnNav.classList.toggle('active', open);
+    },
+    setHudActive(on: boolean) {
+      hudOn = on;
+      btnHud.classList.toggle('active', on);
     },
     setMobileActive(on: boolean) {
       btnMobile.classList.toggle('active', on);

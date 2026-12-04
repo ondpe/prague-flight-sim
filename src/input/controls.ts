@@ -6,6 +6,7 @@ export interface ControlCallbacks {
   onNavMapToggle: () => void;
   onPointerLockChange: (locked: boolean) => void;
   onApToggle?: () => void;
+  onHudToggle?: () => void;
   isAutopilotEngaged?: () => boolean;
 }
 
@@ -256,6 +257,8 @@ export class FlightControls {
         this.stickRoll = 0;
       } else if (code === 'KeyZ') {
         this.callbacks.onApToggle?.();
+      } else if (code === 'KeyH') {
+        this.callbacks.onHudToggle?.();
       } else if (code === 'KeyP') {
         this.callbacks.onPauseToggle();
       } else if (code === 'Backspace') {
