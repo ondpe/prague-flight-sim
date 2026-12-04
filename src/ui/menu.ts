@@ -135,6 +135,8 @@ export function buildTopBar(
         <div><b>W / S / kolečko</b></div><div>Trim výškovky</div>
         <div><b>F / R</b></div><div>Klapky +1 / −1</div>
         <div><b>G</b></div><div>Podvozek</div>
+        <div><b>B</b></div><div>Speed brakes / spoilery (RET → ARM → EXT)</div>
+        <div><b>Z</b></div><div>Autopilot zap / vyp</div>
         <div><b>, / .</b></div><div>Levá / pravá brzda</div>
         <div><b>Mezerník</b></div><div>Parkovací brzda</div>
         <div><b>P / Backspace</b></div><div>Pauza / Reset</div>

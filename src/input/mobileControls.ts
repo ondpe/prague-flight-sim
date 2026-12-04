@@ -48,6 +48,7 @@ export class MobileFlightController {
   private readonly btnFlapDn: HTMLButtonElement;
   private readonly flapVal: HTMLElement;
   private readonly btnGear: HTMLButtonElement;
+  private readonly btnSpeedBrake: HTMLButtonElement;
   private readonly btnPark: HTMLButtonElement;
   private readonly btnBrake: HTMLButtonElement;
   private readonly startStatusEl: HTMLElement;
@@ -112,6 +113,7 @@ export class MobileFlightController {
           <button id="mob-flap-up" class="mob-btn mob-mini" title="Klapky +">+</button>
         </div>
         <button id="mob-gear" class="mob-btn mob-gear hidden" title="Podvozek">◎ DN</button>
+        <button id="mob-spdb" class="mob-btn mob-spdb hidden" title="Speed brakes / spoilery (RET / ARM / EXT)">⇕ RET</button>
         <button id="mob-park" class="mob-btn mob-park" title="Parkovací brzda">🅿</button>
         <button id="mob-brake" class="mob-btn mob-brake" title="Podržet pro brzdění">${ICO_BRAKE}<span>BRZDA</span></button>
       </div>
@@ -160,6 +162,7 @@ export class MobileFlightController {
     this.btnFlapDn = this.rootEl.querySelector('#mob-flap-dn') as HTMLButtonElement;
     this.flapVal = this.rootEl.querySelector('#mob-flap-val') as HTMLElement;
     this.btnGear = this.rootEl.querySelector('#mob-gear') as HTMLButtonElement;
+    this.btnSpeedBrake = this.rootEl.querySelector('#mob-spdb') as HTMLButtonElement;
     this.btnPark = this.rootEl.querySelector('#mob-park') as HTMLButtonElement;
     this.btnBrake = this.rootEl.querySelector('#mob-brake') as HTMLButtonElement;
     this.startStatusEl = this.startOverlay.querySelector('#mob-start-status') as HTMLElement;
@@ -519,6 +522,11 @@ export class MobileFlightController {
       }
     });
 
+    this.btnSpeedBrake.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      this.controls.cycleSpeedBrakes();
+    });
+
     // Parking brake toggle
     this.btnPark.addEventListener('pointerdown', (e) => {
       e.preventDefault();
@@ -572,7 +580,7 @@ export class MobileFlightController {
   }
 
   /** Sync visual state of mobile side controls (diffed so DOM stays cheap at 60 FPS) */
-  syncUi(flapDeg: number, gearPos: number): void {
+  syncUi(flapDeg: number, gearPos: number, speedBrakePos = 0, speedBrakeGroundActive = false): void {
     if (!this.enabled) return;
     const thrPct = Math.round(this.controls.state.throttle * 100);
     const pFlag = this.paused ? 1 : 0;
@@ -581,7 +589,19 @@ export class MobileFlightController {
     const gearVis = this.controls.retractableGear ? 1 : 0;
     const gearTxt = gearPos > 0.9 ? 'DN' : gearPos < 0.1 ? 'UP' : '…';
 
-    const key = `${thrPct}_${pFlag}_${park}_${flapR}_${gearVis}_${gearTxt}`;
+    const sbVis = this.controls.hasSpeedBrakes ? 1 : 0;
+    const sbMode = this.controls.state.speedBrakeMode;
+    const sbPct = Math.round(speedBrakePos * 100);
+    const sbState =
+      speedBrakeGroundActive && sbPct > 20
+        ? 'GND'
+        : sbMode === 'extended'
+          ? 'EXT'
+          : sbMode === 'armed'
+            ? 'ARM'
+            : 'RET';
+
+    const key = `${thrPct}_${pFlag}_${park}_${flapR}_${gearVis}_${gearTxt}_${sbVis}_${sbState}`;
     if (key === this.lastUiSync) return;
     this.lastUiSync = key;
 
@@ -598,6 +618,13 @@ export class MobileFlightController {
     if (gearVis === 1) {
       this.btnGear.textContent = `◎ ${gearTxt}`;
       this.btnGear.classList.toggle('ok', gearTxt === 'DN');
+    }
+
+    this.btnSpeedBrake.classList.toggle('hidden', sbVis === 0);
+    if (sbVis === 1) {
+      this.btnSpeedBrake.textContent = `⇕ ${sbState}`;
+      this.btnSpeedBrake.classList.toggle('active', sbState === 'ARM');
+      this.btnSpeedBrake.classList.toggle('warn', sbState === 'EXT' || sbState === 'GND');
     }
   }
 }

@@ -129,5 +129,12 @@
     "maxBankDeg": 25,
     "maxClimbFpm": 2600,
     "maxDescentFpm": 2000
+  },
+  "speedBrakes": {
+    "hasArmedMode": true,
+    "dragCd": 0.13,
+    "liftDumpCl": -0.45,
+    "flightDeployFraction": 0.62,
+    "pitchMoment": 3500
   }
 }

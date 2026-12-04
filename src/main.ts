@@ -414,7 +414,12 @@ async function bootstrap(): Promise<void> {
       pointerHintEl.classList.toggle('locked', locked);
     },
   });
-  controls.setAircraftCapabilities(currentSpec.flapDetentsDeg.length, currentSpec.retractableGear);
+  controls.setAircraftCapabilities(
+    currentSpec.flapDetentsDeg.length,
+    currentSpec.retractableGear,
+    Boolean(currentSpec.speedBrakes),
+    Boolean(currentSpec.speedBrakes?.hasArmedMode),
+  );
 
   navMap = new NavMapPanel(meta, terrain, airports, airportGround, {
     onTeleportAir: (x, z) => {
@@ -466,7 +471,12 @@ async function bootstrap(): Promise<void> {
       currentSpec = next;
       fdm.setAircraft(next);
       autopilot.setAircraft(next);
-      controls.setAircraftCapabilities(next.flapDetentsDeg.length, next.retractableGear);
+      controls.setAircraftCapabilities(
+        next.flapDetentsDeg.length,
+        next.retractableGear,
+        Boolean(next.speedBrakes),
+        Boolean(next.speedBrakes?.hasArmedMode),
+      );
       instruments.setAircraft(next);
       applyPreset(currentPreset);
     },
@@ -712,7 +722,12 @@ async function bootstrap(): Promise<void> {
 
     syncApUi();
     instruments.update(telemetry, controls.state);
-    mobileCtrl.syncUi(telemetry.flapDeg, telemetry.gearPos);
+    mobileCtrl.syncUi(
+      telemetry.flapDeg,
+      telemetry.gearPos,
+      telemetry.speedBrakePos,
+      telemetry.speedBrakeGroundActive,
+    );
     hud.update(
       telemetry,
       controls.stickRoll,

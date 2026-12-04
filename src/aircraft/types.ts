@@ -43,6 +43,8 @@ export interface GearWheelSpec {
   maxSteerDeg?: number;
 }
 
+export type SpeedBrakeMode = 'retracted' | 'armed' | 'extended';
+
 export interface AircraftSpec {
   id: string;
   name: string;
@@ -115,5 +117,18 @@ export interface AircraftSpec {
     maxBankDeg: number;
     maxClimbFpm: number;
     maxDescentFpm: number;
+  };
+  /** Optional aerodynamic speedbrakes / ground spoilers (undefined = none) */
+  speedBrakes?: {
+    /** Supports 3-position RET / ARM / EXT with auto ground-spoiler deployment on touchdown */
+    hasArmedMode: boolean;
+    /** Extra wing Cd at full deployment */
+    dragCd: number;
+    /** Wing lift reduction (negative Cl delta) at full deployment */
+    liftDumpCl: number;
+    /** Max deployment fraction in flight (e.g. 0.55 on airliners, 1.0 on GA airbrakes); 1.0 on ground */
+    flightDeployFraction: number;
+    /** Subtle pitching moment shift at full deployment */
+    pitchMoment: number;
   };
 }

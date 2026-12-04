@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { AeroSurfaceSpec, AircraftSpec } from '../aircraft/types';
+import type { AeroSurfaceSpec, AircraftSpec, SpeedBrakeMode } from '../aircraft/types';
 import {
   DEG_TO_RAD,
   G,
@@ -32,6 +32,8 @@ export interface ControlInputs {
   flapNotch: number;
   /** Desired gear down state (G key if retractable) */
   gearDown: boolean;
+  /** Speed brakes / ground spoilers mode (B key if equipped) */
+  speedBrakeMode: SpeedBrakeMode;
   /** Left toe brake [0..1] (comma key) */
   brakeLeft: number;
   /** Right toe brake [0..1] (period key) */
@@ -62,6 +64,9 @@ export interface AircraftTelemetry {
   engineOn: boolean;
   flapDeg: number;
   gearPos: number; // 1 = down, 0 = up
+  speedBrakePos: number; // 0 = retracted, 1 = full ground spoiler / extended
+  speedBrakeMode: SpeedBrakeMode;
+  speedBrakeGroundActive: boolean;
   onGround: boolean;
   stallWarning: boolean;
   gLoad: number;
@@ -111,6 +116,8 @@ export class FlightDynamicsModel {
   /** Smoothed physical state variables */
   flapNormalized = 0; // 0..1
   gearPosition = 1;   // 0=up, 1=down
+  speedBrakePos = 0;  // 0=retracted, 1=full extended / ground spoilers
+  groundSpoilersDeployed = false;
   rpm = 650;
   private smoothSlipBall = 0;
   private smoothGLoad = 1;
@@ -132,6 +139,8 @@ export class FlightDynamicsModel {
     this.spec = spec;
     this.gearPosition = 1;
     this.flapNormalized = 0;
+    this.speedBrakePos = 0;
+    this.groundSpoilersDeployed = false;
     this.rpm = spec.engine.idleRpm;
   }
 
@@ -157,6 +166,8 @@ export class FlightDynamicsModel {
     this.onGround = onGround;
     this.gearPosition = 1;
     this.flapNormalized = 0;
+    this.speedBrakePos = 0;
+    this.groundSpoilersDeployed = false;
     this.rpm = speedMps > 5 ? this.spec.engine.maxRpm * 0.72 : this.spec.engine.idleRpm;
     this.smoothSlipBall = 0;
     this.smoothGLoad = 1;
@@ -179,7 +190,7 @@ export class FlightDynamicsModel {
     const spec = this.spec;
     const atm = sampleISA(this.position.y);
 
-    // Smooth actuator dynamics (flaps ~4s full travel, gear ~6s)
+    // Smooth actuator dynamics (flaps ~4s full travel, gear ~6s, speedbrakes ~0.85s)
     const maxFlap = spec.flapDetentsDeg[spec.flapDetentsDeg.length - 1] || 1;
     const targetFlapDeg = spec.flapDetentsDeg[Math.min(inputs.flapNotch, spec.flapDetentsDeg.length - 1)] ?? 0;
     const targetFlapNorm = targetFlapDeg / maxFlap;
@@ -187,6 +198,45 @@ export class FlightDynamicsModel {
 
     const targetGear = spec.retractableGear ? (inputs.gearDown ? 1 : 0) : 1;
     this.gearPosition += Math.max(-dt * 0.22, Math.min(dt * 0.22, targetGear - this.gearPosition));
+
+    // Speed brakes / Ground spoilers state machine (RET / ARM / EXT)
+    const sb = spec.speedBrakes;
+    let targetSpeedBrake = 0;
+    if (!sb) {
+      this.groundSpoilersDeployed = false;
+      this.speedBrakePos = 0;
+    } else {
+      const groundSpdKt = Math.hypot(this.velocity.x, this.velocity.z) * MPS_TO_KT;
+      // Auto-retract spoilers on go-around / takeoff throttle advancement (like real Airbus/Citation logic)
+      if (inputs.throttle >= 0.48) {
+        if (this.groundSpoilersDeployed) {
+          this.groundSpoilersDeployed = false;
+          inputs.speedBrakeMode = 'retracted';
+        } else if (this.onGround && inputs.speedBrakeMode === 'extended') {
+          inputs.speedBrakeMode = 'retracted';
+        }
+      }
+
+      if (inputs.speedBrakeMode === 'retracted') {
+        this.groundSpoilersDeployed = false;
+        targetSpeedBrake = 0;
+      } else if (inputs.speedBrakeMode === 'armed' && sb.hasArmedMode) {
+        if (this.onGround && inputs.throttle < 0.35 && groundSpdKt > 14) {
+          this.groundSpoilersDeployed = true;
+        } else if (!this.onGround) {
+          this.groundSpoilersDeployed = false;
+        }
+        targetSpeedBrake = this.groundSpoilersDeployed ? 1.0 : 0;
+      } else {
+        // Extended: capped at flightDeployFraction in the air, full 100% ground spoilers on touchdown
+        this.groundSpoilersDeployed = this.onGround && sb.hasArmedMode && inputs.throttle < 0.35;
+        targetSpeedBrake = this.onGround ? 1.0 : sb.flightDeployFraction;
+      }
+
+      // Ground spoilers pop up rapidly (~0.6s); normal flight speedbrakes travel in ~1.0s
+      const rate = this.groundSpoilersDeployed ? 1.85 : 1.05;
+      this.speedBrakePos += Math.max(-dt * rate, Math.min(dt * rate, targetSpeedBrake - this.speedBrakePos));
+    }
 
     _qInv.copy(this.orientation).invert();
 
@@ -200,9 +250,10 @@ export class FlightDynamicsModel {
     const groundAtCg = terrain.sample(this.position.x, this.position.z);
     const aglM = Math.max(0.5, this.position.y - groundAtCg.heightM);
 
-    // Ground effect factor (reduces induced drag & increases lift near ground)
+    // Ground effect factor (reduced when ground spoilers spoil wing circulation)
     const hOverB = aglM / spec.wingspanM;
-    const groundEffect = hOverB < 1.0 ? Math.max(0, 1 - hOverB) ** 2 : 0;
+    const rawGroundEffect = hOverB < 1.0 ? Math.max(0, 1 - hOverB) ** 2 : 0;
+    const groundEffect = rawGroundEffect * (1 - this.speedBrakePos * 0.72);
 
     // Optional Auto-Yaw coordination helper (active in flight; gentle on ground)
     let yawCmd = inputs.yaw;
@@ -217,15 +268,15 @@ export class FlightDynamicsModel {
     _vTorque.set(0, 0, 0);
 
     // 1. Aerodynamic surfaces (driven by air-relative velocity including wind & gusts)
-    const flapCl = this.flapNormalized * spec.flapClMax;
-    const flapCd = this.flapNormalized * spec.flapCdMax;
+    const wingClDelta = this.flapNormalized * spec.flapClMax + (sb ? this.speedBrakePos * sb.liftDumpCl : 0);
+    const wingCdDelta = this.flapNormalized * spec.flapCdMax + (sb ? this.speedBrakePos * sb.dragCd : 0);
     this.accumulateSurface(
       spec.surfaces.leftWing,
       vAirBody,
       atm.density,
       inputs.roll,
-      flapCl,
-      flapCd,
+      wingClDelta,
+      wingCdDelta,
       groundEffect,
     );
     this.accumulateSurface(
@@ -233,14 +284,17 @@ export class FlightDynamicsModel {
       vAirBody,
       atm.density,
       -inputs.roll,
-      flapCl,
-      flapCd,
+      wingClDelta,
+      wingCdDelta,
       groundEffect,
     );
-    // Flap pitching moment
+    // Flap & speedbrake pitching moments
     const speedSq = vAirBody.lengthSq();
     const qDyn = 0.5 * atm.density * speedSq;
     _vTorque.x += this.flapNormalized * spec.flapPitchMoment * (qDyn / 900);
+    if (sb && this.speedBrakePos > 0.001) {
+      _vTorque.x += this.speedBrakePos * sb.pitchMoment * (qDyn / 900);
+    }
 
     // Horizontal tail (elevator + trim)
     const elevCmd = Math.max(-1.25, Math.min(1.25, inputs.pitch + inputs.trim * 0.45));
@@ -674,6 +728,9 @@ export class FlightDynamicsModel {
       engineOn: inputs.engineOn,
       flapDeg: this.flapNormalized * maxFlap,
       gearPos: this.gearPosition,
+      speedBrakePos: this.speedBrakePos,
+      speedBrakeMode: this.spec.speedBrakes ? inputs.speedBrakeMode : 'retracted',
+      speedBrakeGroundActive: this.groundSpoilersDeployed,
       onGround: this.onGround,
       stallWarning,
       gLoad: this.smoothGLoad,

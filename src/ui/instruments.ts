@@ -309,6 +309,19 @@ export class InstrumentPanel {
     const gearBadge = this.spec.retractableGear
       ? `<span class="badge ${gearCls}" title="Podvozek [G]">◎ ${gearState}</span>`
       : '';
+    let sbBadge = '';
+    if (this.spec.speedBrakes) {
+      const sbPct = Math.round(t.speedBrakePos * 100);
+      if (t.speedBrakeGroundActive && sbPct > 20) {
+        sbBadge = `<span class="badge warn" title="Ground spoilery vysunuty [B]">⇕ GND</span>`;
+      } else if (t.speedBrakeMode === 'extended' || sbPct > 8) {
+        sbBadge = `<span class="badge warn" title="Speed brakes vysunuty [B]">⇕ ${sbPct}%</span>`;
+      } else if (t.speedBrakeMode === 'armed') {
+        sbBadge = `<span class="badge info" title="Speed brakes ARMED — vysunou se po dosednutí [B]">⇕ ARM</span>`;
+      } else {
+        sbBadge = `<span class="badge muted" title="Speed brakes zataženy [B]">⇕ RET</span>`;
+      }
+    }
     const brakeActive = inputs.brakeLeft > 0.1 || inputs.brakeRight > 0.1;
     const brakeSides = `${inputs.brakeLeft > 0.1 ? 'L' : ''}${inputs.brakeRight > 0.1 ? 'P' : ''}`;
 
@@ -323,6 +336,7 @@ export class InstrumentPanel {
       <span class="badge ${flapDeg > 1 ? 'info' : ''}" title="Klapky [F/R]">◿ ${flapDeg}°</span>
       <span class="badge" title="Trim výškovky [W/S / kolečko]">↕ ${trimPct >= 0 ? '+' : ''}${trimPct}%</span>
       ${gearBadge}
+      ${sbBadge}
       ${inputs.parkingBrake ? '<span class="badge warn" title="Parkovací brzda [Mezerník]">🅿</span>' : ''}
       ${brakeActive ? `<span class="badge warn" title="Brzdy [, / .]">B ${brakeSides}</span>` : ''}
       ${t.stallWarning ? '<span class="badge danger blink" title="Varování před pádem">⚠ STALL</span>' : ''}

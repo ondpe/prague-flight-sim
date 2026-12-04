@@ -18,6 +18,7 @@ export class FlightControls {
     throttle: 0,
     flapNotch: 0,
     gearDown: true,
+    speedBrakeMode: 'retracted',
     brakeLeft: 0,
     brakeRight: 0,
     parkingBrake: false,
@@ -30,6 +31,8 @@ export class FlightControls {
   pointerLocked = false;
   maxFlapNotch = 4;
   retractableGear = false;
+  hasSpeedBrakes = false;
+  hasSpeedBrakeArmed = false;
 
   /** Mobile PWA / gyroscope inputs (driven by MobileFlightController) */
   mobileActive = false;
@@ -49,11 +52,31 @@ export class FlightControls {
     this.bindEvents();
   }
 
-  setAircraftCapabilities(flapDetentsCount: number, retractableGear: boolean): void {
+  setAircraftCapabilities(
+    flapDetentsCount: number,
+    retractableGear: boolean,
+    hasSpeedBrakes = false,
+    hasSpeedBrakeArmed = false,
+  ): void {
     this.maxFlapNotch = Math.max(0, flapDetentsCount - 1);
     this.retractableGear = retractableGear;
+    this.hasSpeedBrakes = hasSpeedBrakes;
+    this.hasSpeedBrakeArmed = hasSpeedBrakeArmed;
     this.state.flapNotch = Math.min(this.state.flapNotch, this.maxFlapNotch);
     this.state.gearDown = true;
+    this.state.speedBrakeMode = 'retracted';
+  }
+
+  cycleSpeedBrakes(reverse = false): void {
+    if (!this.hasSpeedBrakes) return;
+    if (!this.hasSpeedBrakeArmed) {
+      this.state.speedBrakeMode = this.state.speedBrakeMode === 'extended' ? 'retracted' : 'extended';
+      return;
+    }
+    const order = ['retracted', 'armed', 'extended'] as const;
+    const idx = order.indexOf(this.state.speedBrakeMode);
+    const nextIdx = (idx + (reverse ? -1 : 1) + order.length) % order.length;
+    this.state.speedBrakeMode = order[nextIdx];
   }
 
   resetForFlight(airborne: boolean, initialThrottle = 0, initialTrim = 0): void {
@@ -67,6 +90,7 @@ export class FlightControls {
     this.state.throttle = initialThrottle;
     this.state.flapNotch = 0;
     this.state.gearDown = true;
+    this.state.speedBrakeMode = 'retracted';
     this.state.brakeLeft = 0;
     this.state.brakeRight = 0;
     this.state.parkingBrake = !airborne;
@@ -167,6 +191,8 @@ export class FlightControls {
         this.state.flapNotch = Math.max(0, this.state.flapNotch - 1);
       } else if (code === 'KeyG' && this.retractableGear) {
         this.state.gearDown = !this.state.gearDown;
+      } else if (code === 'KeyB' && this.hasSpeedBrakes) {
+        this.cycleSpeedBrakes(e.shiftKey);
       } else if (code === 'Space') {
         this.state.parkingBrake = !this.state.parkingBrake;
       } else if (code === 'KeyC') {

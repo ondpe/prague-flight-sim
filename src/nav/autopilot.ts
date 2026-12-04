@@ -368,6 +368,9 @@ export class AutopilotController {
         if (this.state.hasAutothrottle) {
           targetSpeedOverrideKt = distBeforeTdz < 5500 ? appKt * 1.03 : appKt * 1.12;
           if (distBeforeTdz < 8000 && this.spec.retractableGear) inputs.gearDown = true;
+          if (distBeforeTdz < 8000 && this.spec.speedBrakes?.hasArmedMode && inputs.speedBrakeMode === 'retracted') {
+            inputs.speedBrakeMode = 'armed';
+          }
           const maxNotch = this.spec.flapDetentsDeg.length - 1;
           if (maxNotch > 0 && telemetry.iasKt < this.spec.speedsKt.vfe * 0.95) {
             if (distBeforeTdz < 4800) inputs.flapNotch = maxNotch;
