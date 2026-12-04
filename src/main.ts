@@ -13,6 +13,7 @@ import { EngineAudio } from './audio/engineSound';
 import { FlightControls } from './input/controls';
 import { detectTouchDevice, MobileFlightController } from './input/mobileControls';
 import { AutopilotController } from './nav/autopilot';
+import { FlightPlanManager } from './nav/flightPlan';
 import { buildIlsStations, computeIlsReading } from './nav/ils';
 import { DEG_TO_RAD, FT_TO_M, KT_TO_MPS, M_TO_NM, RAD_TO_DEG } from './physics/atmosphere';
 import { FlightDynamicsModel } from './physics/fdm';
@@ -301,6 +302,7 @@ async function bootstrap(): Promise<void> {
 
   const fdm = new FlightDynamicsModel(currentSpec);
   const autopilot = new AutopilotController(currentSpec);
+  const flightPlan = new FlightPlanManager();
   const audio = new EngineAudio();
   const instruments = new InstrumentPanel(instrumentsEl, currentSpec);
   const hud = new FlightHud(hudSvg);
@@ -312,6 +314,11 @@ async function bootstrap(): Promise<void> {
   const syncApUi = () => {
     topBarHandle?.setApStatus(autopilot.state.available, autopilot.state.engaged);
     apPanel?.sync();
+  };
+
+  const syncFlightPlanUi = () => {
+    navMap?.setFlightPlan(flightPlan.getSnapshot());
+    syncApUi();
   };
 
   const togglePause = () => {
@@ -339,7 +346,8 @@ async function bootstrap(): Promise<void> {
     activeIls = station;
     topBarHandle?.setIlsValue(station?.id ?? null);
     navMap?.setDestination(activeDestination);
-    apPanel?.sync();
+    flightPlan.setDestination(activeDestination);
+    syncFlightPlanUi();
   };
 
   const groundSpawnOffset = () => Math.abs(currentSpec.gear[1]?.pos[1] ?? 1.22) + 0.14;
@@ -364,7 +372,9 @@ async function bootstrap(): Promise<void> {
     fdm.reset(startX, startY, startZ, end.headingDeg, 0, 0.5, true);
     controls.resetForFlight(false, 0, 0);
     autopilot.disengage();
-    syncApUi();
+    flightPlan.setOrigin(`${airport.icao} ${end.ident}`, startX, startZ);
+    flightPlan.resetProgress();
+    syncFlightPlanUi();
     navMap?.clearTrail();
   };
 
@@ -393,7 +403,11 @@ async function bootstrap(): Promise<void> {
       activeIls = ilsStations.find((s) => s.id === preset.defaultIlsId) ?? activeIls;
       topBarHandle?.setIlsValue(activeIls?.id ?? null);
     }
-    syncApUi();
+
+    const originLabel = preset.label.split('•')[0].split('—')[0].trim();
+    flightPlan.setOrigin(originLabel, preset.x, preset.z);
+    flightPlan.resetProgress();
+    syncFlightPlanUi();
   };
 
   const toggleNavMap = () => {
@@ -426,14 +440,20 @@ async function bootstrap(): Promise<void> {
       const groundH = terrain.sampleRawHeight(x, z);
       const targetY = Math.max(fdm.position.y, groundH + 650);
       let hdg = fdm.getTelemetry(terrain, controls.state).headingDeg;
-      if (activeDestination) {
+      const nextWp = flightPlan.getActiveWaypoint();
+      if (nextWp) {
+        hdg = ((Math.atan2(nextWp.x - x, -(nextWp.z - z)) * RAD_TO_DEG) + 360) % 360;
+      } else if (activeDestination) {
         hdg = ((Math.atan2(activeDestination.x - x, -(activeDestination.z - z)) * RAD_TO_DEG) + 360) % 360;
       }
       const cruiseKt = currentSpec.speedsKt.cruise * 0.92;
       fdm.reset(x, targetY, z, hdg, cruiseKt * KT_TO_MPS, 0, false);
       controls.resetForFlight(true, 0.72, 0);
       autopilot.disengage();
-      syncApUi();
+      if (flightPlan.waypoints.length === 0) {
+        flightPlan.setOrigin('Pozice (vzduch)', x, z);
+      }
+      syncFlightPlanUi();
       navMap.clearTrail();
     },
     onSetStartThreshold: (airport, runway, end) => {
@@ -459,8 +479,34 @@ async function bootstrap(): Promise<void> {
       fdm.reset(fx, altM, fz, end.headingDeg, appKt * KT_TO_MPS, -2.0, false);
       controls.resetForFlight(true, 0.45, 0.08);
       autopilot.disengage();
-      syncApUi();
+      flightPlan.setOrigin(`${airport.icao} Finále`, fx, fz);
+      syncFlightPlanUi();
       navMap.clearTrail();
+    },
+    onAddWaypoint: (x, z, suggestedName, kind) => {
+      flightPlan.addWaypoint(x, z, suggestedName, kind ?? 'waypoint');
+      syncFlightPlanUi();
+    },
+    onSkipWaypoint: () => {
+      if (flightPlan.skipActive()) {
+        syncFlightPlanUi();
+      }
+    },
+    onRemoveWaypoint: (id) => {
+      if (flightPlan.removeWaypoint(id)) {
+        const nextDest = flightPlan.getDestination();
+        if (nextDest !== activeDestination) {
+          activeDestination = nextDest;
+          navMap.setDestination(activeDestination);
+        }
+        syncFlightPlanUi();
+      }
+    },
+    onClearFlightPlan: () => {
+      flightPlan.clear();
+      activeDestination = null;
+      navMap.setDestination(null);
+      syncFlightPlanUi();
     },
   });
 
@@ -526,6 +572,12 @@ async function bootstrap(): Promise<void> {
   apPanel = new AutopilotPanel(autopilot, {
     getTelemetry: () => fdm.getTelemetry(terrain, controls.state),
     getActiveIls: () => activeIls,
+    getActiveNavLeg: () => flightPlan.getActiveLeg(fdm.position.x, fdm.position.z),
+    onSkipWaypoint: () => {
+      if (flightPlan.skipActive()) {
+        syncFlightPlanUi();
+      }
+    },
     onStateChanged: syncApUi,
   });
 
@@ -646,9 +698,13 @@ async function bootstrap(): Promise<void> {
       controls.update(frameDt, fdm.onGround);
       accumulator += frameDt;
       while (accumulator >= FIXED_DT) {
+        if (flightPlan.updatePosition(fdm.position.x, fdm.position.z)) {
+          syncFlightPlanUi();
+        }
         if (autopilot.state.engaged) {
           const stepTel = fdm.getTelemetry(terrain, controls.state, wind);
-          autopilot.update(FIXED_DT, fdm, stepTel, controls.state, activeIls);
+          const activeNavLeg = flightPlan.getActiveLeg(fdm.position.x, fdm.position.z);
+          autopilot.update(FIXED_DT, fdm, stepTel, controls.state, activeIls, activeNavLeg);
           controls.stickRoll = controls.state.roll;
           controls.stickPitch = controls.state.pitch;
         }
@@ -704,8 +760,8 @@ async function bootstrap(): Promise<void> {
       ? computeIlsReading(activeIls, fdm.position.x, fdm.position.y, fdm.position.z)
       : null;
 
-    let destSummary: string | null = null;
-    if (activeDestination) {
+    let destSummary: string | null = flightPlan.getHudSummary(fdm.position.x, fdm.position.z);
+    if (!destSummary && activeDestination) {
       const dx = activeDestination.x - fdm.position.x;
       const dz = activeDestination.z - fdm.position.z;
       const distNm = Math.hypot(dx, dz) * M_TO_NM;

@@ -2,8 +2,9 @@ import type { AircraftSpec } from '../aircraft/types';
 import { DEG_TO_RAD, G, M_TO_FT, MPS_TO_FPM, RAD_TO_DEG } from '../physics/atmosphere';
 import type { AircraftTelemetry, ControlInputs, FlightDynamicsModel } from '../physics/fdm';
 import type { IlsStation } from '../world/types';
+import type { ActiveNavLeg } from './flightPlan';
 
-export type ApLateralMode = 'HDG' | 'ILS';
+export type ApLateralMode = 'HDG' | 'NAV' | 'ILS';
 export type ApAprPhase = 'OFF' | 'OUTBOUND' | 'INTERCEPT' | 'LOC' | 'GS' | 'FLARE' | 'ROLLOUT';
 
 export interface AutopilotState {
@@ -123,7 +124,7 @@ export class AutopilotController {
 
   setHeadingBug(deg: number): void {
     this.state.hdgBugDeg = Math.round(wrap360(deg));
-    if (this.state.engaged && this.state.lateralMode === 'ILS') {
+    if (this.state.engaged && (this.state.lateralMode === 'ILS' || this.state.lateralMode === 'NAV')) {
       this.state.lateralMode = 'HDG';
       this.state.aprPhase = 'OFF';
     }
@@ -165,9 +166,15 @@ export class AutopilotController {
     return this.state.atEngaged;
   }
 
-  setLateralMode(mode: ApLateralMode, telemetry: AircraftTelemetry, ilsStation: IlsStation | null): void {
+  setLateralMode(
+    mode: ApLateralMode,
+    telemetry: AircraftTelemetry,
+    ilsStation: IlsStation | null,
+    activeLeg: ActiveNavLeg | null = null,
+  ): void {
     if (!this.state.available) return;
     if (mode === 'ILS' && (!this.state.hasIls || !ilsStation)) return;
+    if (mode === 'NAV' && !activeLeg) return;
 
     if (!this.state.engaged) {
       if (!this.engage(telemetry)) return;
@@ -190,6 +197,7 @@ export class AutopilotController {
     telemetry: AircraftTelemetry,
     inputs: ControlInputs,
     ilsStation: IlsStation | null,
+    activeLeg: ActiveNavLeg | null = null,
   ): void {
     const ap = this.spec.autopilot;
     if (!ap || !this.state.engaged) {
@@ -203,8 +211,13 @@ export class AutopilotController {
       return;
     }
 
-    // If ILS mode was armed but user turned off ILS station, fall back to HDG+ALT
+    // Fall back cleanly to HDG+ALT if ILS or Flight Plan is no longer active
     if (this.state.lateralMode === 'ILS' && !ilsStation) {
+      this.state.lateralMode = 'HDG';
+      this.state.aprPhase = 'OFF';
+    }
+    if (this.state.lateralMode === 'NAV' && !activeLeg) {
+      this.state.hdgBugDeg = Math.round(wrap360(telemetry.headingDeg));
       this.state.lateralMode = 'HDG';
       this.state.aprPhase = 'OFF';
     }
@@ -232,6 +245,46 @@ export class AutopilotController {
       const hdgErr = wrap180(this.state.hdgBugDeg - telemetry.headingDeg);
       targetBankDeg = clamp(hdgErr * 1.35, -maxBank, maxBank);
       this.state.fmaText = `AP · HDG ${String(this.state.hdgBugDeg).padStart(3, '0')}° · ALT ${this.state.altBugFt}`;
+    } else if (this.state.lateralMode === 'NAV' && activeLeg) {
+      const wp = activeLeg.waypoint;
+      if (activeLeg.isFinalDestination && activeLeg.distM < 1800) {
+        // Hold runway/current heading once overhead the destination airport instead of circling
+        this.state.hdgBugDeg = Math.round(wrap360(telemetry.headingDeg));
+        this.state.lateralMode = 'HDG';
+        this.state.fmaText = `AP · HDG ${String(this.state.hdgBugDeg).padStart(3, '0')}° · ALT ${this.state.altBugFt}`;
+        this.state.cueText = `Nad cílem ${wp.label}`;
+      } else {
+        // Track direct bearing + gentle cross-track intercept onto the flight-plan leg
+        const legDx = wp.x - activeLeg.fromX;
+        const legDz = wp.z - activeLeg.fromZ;
+        const legLen = Math.hypot(legDx, legDz);
+        let desiredTrack = activeLeg.bearingDeg;
+
+        if (legLen > 1500 && activeLeg.distM > 2500) {
+          const ux = legDx / legLen;
+          const uz = legDz / legLen;
+          // Right-hand normal in XZ plane (+X East, -Z North)
+          const rx = -uz;
+          const rz = ux;
+          const xtkM = (fdm.position.x - activeLeg.fromX) * rx + (fdm.position.z - activeLeg.fromZ) * rz;
+          const legCourseDeg = wrap360(Math.atan2(legDx, -legDz) * RAD_TO_DEG);
+          // Blend toward the leg centerline when reasonably close; otherwise fly direct-to
+          if (Math.abs(xtkM) < 6000) {
+            const xtkCorr = clamp(-xtkM / 110, -28, 28);
+            desiredTrack = wrap360(legCourseDeg + xtkCorr);
+          }
+        }
+
+        const hdgErr = wrap180(desiredTrack - windDriftDeg * 0.9 - telemetry.headingDeg);
+        targetBankDeg = clamp(hdgErr * 1.35, -maxBank, maxBank);
+        const brgStr = String(Math.round(activeLeg.bearingDeg) % 360).padStart(3, '0');
+        const distKm = (activeLeg.distM / 1000).toFixed(1);
+        this.state.fmaText = `AP · NAV ${wp.label} ${brgStr}° · ALT ${this.state.altBugFt}`;
+        this.state.cueText =
+          activeLeg.isFinalDestination && ilsStation && activeLeg.distM < 22000
+            ? `Cíl ${wp.label} (${distKm} km) · můžeš zapnout ILS`
+            : `NAV → ${wp.label} (${distKm} km) [${activeLeg.index + 1}/${activeLeg.total}]`;
+      }
     } else if (this.state.lateralMode === 'ILS' && ilsStation) {
       // Runway-aligned coordinates relative to touchdown point (TDZ)
       const rx = fdm.position.x - ilsStation.tdzX;

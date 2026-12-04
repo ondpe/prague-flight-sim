@@ -1,3 +1,4 @@
+import { WAYPOINT_PASS_RADIUS_M } from '../nav/flightPlan';
 import { DEG_TO_RAD, M_TO_FT, M_TO_NM, RAD_TO_DEG } from '../physics/atmosphere';
 import type { TerrainQuery } from '../physics/terrainQuery';
 import type {
@@ -7,6 +8,7 @@ import type {
   CoverData,
   DynamicTilePayload,
   FlightDestination,
+  FlightPlanSnapshot,
   InfraData,
   MapPeakLabel,
   MapPlaceLabel,
@@ -21,6 +23,10 @@ export interface NavMapCallbacks {
   onSetStartThreshold: (airport: AirportData, runway: RunwayData, end: RunwayEndData) => void;
   onSetDestinationThreshold: (airport: AirportData, runway: RunwayData, end: RunwayEndData) => void;
   onTeleportFinal: (airport: AirportData, runway: RunwayData, end: RunwayEndData) => void;
+  onAddWaypoint: (x: number, z: number, suggestedName?: string, kind?: 'waypoint' | 'airport') => void;
+  onSkipWaypoint: () => void;
+  onRemoveWaypoint: (id: string) => void;
+  onClearFlightPlan: () => void;
 }
 
 interface ThresholdCandidate {
@@ -97,7 +103,11 @@ export class NavMapPanel {
   private readonly baseCtx: CanvasRenderingContext2D;
   private readonly ctxMenu: HTMLElement;
   private readonly footerEl: HTMLElement;
+  private readonly fplEl: HTMLElement;
   private readonly btnFollow: HTMLButtonElement;
+  private readonly btnAddWp: HTMLButtonElement;
+  private readonly btnZoomIn: HTMLButtonElement;
+  private readonly btnZoomOut: HTMLButtonElement;
 
   private readonly meta: RegionMetadata;
   private readonly terrain: TerrainQuery;
@@ -132,6 +142,7 @@ export class NavMapPanel {
   private showAirspaces = true;
   private showRoads = true;
   private followAircraft = false;
+  private addWpMode = false;
   private baseDirty = true;
   private hasInitialCenter = false;
 
@@ -155,6 +166,7 @@ export class NavMapPanel {
   private lastDynamicDrawMs = 0;
   private readonly trail: [number, number][] = [];
   private destination: FlightDestination | null = null;
+  private flightPlan: FlightPlanSnapshot = { origin: null, waypoints: [], activeIndex: -1 };
   private hoveredHit: ThresholdCandidate | null = null;
   private cursorInfo = '';
 
@@ -185,9 +197,10 @@ export class NavMapPanel {
       <div class="nav-header">
         <div class="nav-title">
           <strong>ČR</strong>
-          <span class="nav-sub" title="Klik na letiště/práh: start nebo cíl • Pravý klik: přesun kamkoliv">510×310 km • ${airports.length} letišť</span>
+          <span class="nav-sub" title="Klik na letiště: start/cíl • Pravý klik nebo +WP: waypoint">510×310 km • ${airports.length} letišť</span>
         </div>
         <div class="nav-actions">
+          <button id="nav-btn-wp" class="bar-btn nav-wp-btn" title="Přidávat waypointy kliknutím na mapu">+WP</button>
           <button id="nav-btn-asp" class="bar-btn icon-btn active" title="Vzdušné prostory ČR">${ICO_AIRSPACE}</button>
           <button id="nav-btn-rds" class="bar-btn icon-btn active" title="Dálnice a hlavní silnice">${ICO_ROAD}</button>
           <button id="nav-btn-flw" class="bar-btn icon-btn" title="Sledovat polohu letadla">${ICO_FOLLOW}</button>
@@ -198,8 +211,13 @@ export class NavMapPanel {
       </div>
       <div class="nav-canvas-wrap">
         <canvas id="nav-canvas"></canvas>
+        <div class="nav-zoom-stack">
+          <button id="nav-zoom-in" class="nav-zoom-btn" type="button" title="Přiblížit">+</button>
+          <button id="nav-zoom-out" class="nav-zoom-btn" type="button" title="Oddálit">−</button>
+        </div>
       </div>
-      <div id="nav-footer" class="nav-footer" title="Klik na letiště nebo práh dráhy vybere start/cíl • Pravý klik kdekoli přesune letadlo"></div>
+      <div id="nav-fpl" class="nav-fpl hidden"></div>
+      <div id="nav-footer" class="nav-footer" title="Klik na letiště vybere start/cíl • Pravý klik nebo +WP přidá waypoint"></div>
     `;
     document.body.appendChild(this.drawer);
 
@@ -212,8 +230,12 @@ export class NavMapPanel {
     this.ctx = this.canvas.getContext('2d')!;
     this.baseCanvas = document.createElement('canvas');
     this.baseCtx = this.baseCanvas.getContext('2d')!;
+    this.fplEl = this.drawer.querySelector('#nav-fpl') as HTMLElement;
     this.footerEl = this.drawer.querySelector('#nav-footer') as HTMLElement;
     this.btnFollow = this.drawer.querySelector('#nav-btn-flw') as HTMLButtonElement;
+    this.btnAddWp = this.drawer.querySelector('#nav-btn-wp') as HTMLButtonElement;
+    this.btnZoomIn = this.drawer.querySelector('#nav-zoom-in') as HTMLButtonElement;
+    this.btnZoomOut = this.drawer.querySelector('#nav-zoom-out') as HTMLButtonElement;
 
     this.bindUi();
     this.resizeCanvas();
@@ -244,6 +266,98 @@ export class NavMapPanel {
       this.renderFrame(true);
       this.updateFooter();
     }
+  }
+
+  setFlightPlan(plan: FlightPlanSnapshot): void {
+    this.flightPlan = plan;
+    this.renderFlightPlanBar();
+    if (this.open) {
+      this.resizeCanvas();
+      this.renderFrame(true);
+      this.updateFooter();
+    }
+  }
+
+  private zoomBy(factor: number): void {
+    this.hideContextMenu();
+    this.pxPerM = Math.max(0.00055, Math.min(0.22, this.pxPerM * factor));
+    this.baseDirty = true;
+    this.renderFrame(true);
+  }
+
+  private suggestPlaceName(wx: number, wz: number): string | undefined {
+    let bestName: string | undefined;
+    let bestDist = 6500;
+    for (const t of this.dynamicTiles.values()) {
+      for (let i = 0; i < t.places.length; i++) {
+        const p = t.places[i];
+        const d = Math.hypot(p.x - wx, p.z - wz);
+        if (d < bestDist) {
+          bestDist = d;
+          bestName = p.name;
+        }
+      }
+      for (let i = 0; i < t.peaks.length; i++) {
+        const pk = t.peaks[i];
+        const d = Math.hypot(pk.x - wx, pk.z - wz);
+        if (d < bestDist * 0.75) {
+          bestDist = d;
+          bestName = pk.name;
+        }
+      }
+    }
+    return bestName;
+  }
+
+  private renderFlightPlanBar(): void {
+    const wps = this.flightPlan.waypoints;
+    if (wps.length === 0) {
+      this.fplEl.classList.add('hidden');
+      this.fplEl.innerHTML = '';
+      return;
+    }
+
+    this.fplEl.classList.remove('hidden');
+    const originTxt = this.flightPlan.origin ? `<span class="fpl-chip origin">${this.flightPlan.origin.label}</span>` : '';
+    const chipsHtml = wps
+      .map((w, idx) => {
+        const isActive = idx === this.flightPlan.activeIndex;
+        const cls = isActive
+          ? 'active'
+          : w.passed
+            ? 'passed'
+            : w.skipped
+              ? 'skipped'
+              : '';
+        const icon = isActive ? '▶ ' : w.passed ? '✓ ' : w.skipped ? '↷ ' : w.destination ? '🎯 ' : '◆ ';
+        return `<span class="fpl-chip ${cls}" title="${w.label}">${icon}${w.label}<button class="fpl-rm" data-id="${w.id}" type="button" title="Odebrat bod">×</button></span>`;
+      })
+      .join('<span class="fpl-arrow">→</span>');
+
+    const hasActive = this.flightPlan.activeIndex >= 0;
+    this.fplEl.innerHTML = `
+      <div class="fpl-legs">
+        ${originTxt}${originTxt ? '<span class="fpl-arrow">→</span>' : ''}${chipsHtml}
+      </div>
+      <div class="fpl-actions">
+        <button id="fpl-skip-btn" class="bar-btn fpl-btn" type="button" ${hasActive ? '' : 'disabled'} title="Přeskočit aktuální waypoint">⏭ Skip</button>
+        <button id="fpl-clear-btn" class="bar-btn fpl-btn" type="button" title="Smazat letový plán">✕</button>
+      </div>
+    `;
+
+    this.fplEl.querySelector('#fpl-skip-btn')?.addEventListener('click', () => {
+      this.callbacks.onSkipWaypoint();
+    });
+    this.fplEl.querySelector('#fpl-clear-btn')?.addEventListener('click', () => {
+      this.callbacks.onClearFlightPlan();
+    });
+    this.fplEl.querySelectorAll('.fpl-rm').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = (btn as HTMLElement).dataset.id;
+        if (id) this.callbacks.onRemoveWaypoint(id);
+      });
+    });
   }
 
   clearTrail(): void {
@@ -422,6 +536,22 @@ export class NavMapPanel {
       this.baseDirty = true;
       this.renderFrame(true);
     });
+    this.btnAddWp.addEventListener('click', () => {
+      this.addWpMode = !this.addWpMode;
+      this.btnAddWp.classList.toggle('active', this.addWpMode);
+      this.btnAddWp.blur();
+      this.canvas.style.cursor = this.addWpMode ? 'crosshair' : 'grab';
+    });
+    this.btnZoomIn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.btnZoomIn.blur();
+      this.zoomBy(1.48);
+    });
+    this.btnZoomOut.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.btnZoomOut.blur();
+      this.zoomBy(1 / 1.48);
+    });
 
     window.addEventListener('resize', () => {
       if (this.open) {
@@ -487,14 +617,21 @@ export class NavMapPanel {
       this.dragging = false;
 
       if (wasClick) {
+        const [wx, wz] = this.clientToWorld(e.clientX, e.clientY);
         const hits = this.findNearbyThresholds(e.clientX, e.clientY, 18);
-        if (hits.length > 0) {
-          const [wx, wz] = this.clientToWorld(e.clientX, e.clientY);
+        if (this.addWpMode) {
+          const clampedX = Math.max(-this.meta.halfSizeX + 1000, Math.min(this.meta.halfSizeX - 1000, wx));
+          const clampedZ = Math.max(-this.meta.halfSizeZ + 1000, Math.min(this.meta.halfSizeZ - 1000, wz));
+          if (hits.length > 0) {
+            this.callbacks.onAddWaypoint(hits[0].airport.x, hits[0].airport.z, hits[0].airport.icao, 'airport');
+          } else {
+            this.callbacks.onAddWaypoint(clampedX, clampedZ, this.suggestPlaceName(clampedX, clampedZ), 'waypoint');
+          }
+        } else if (hits.length > 0) {
           this.openContextMenu(e.clientX, e.clientY, wx, wz, false, hits);
         }
-        // Empty space left-click intentionally does nothing
       }
-      this.canvas.style.cursor = this.hoveredHit ? 'pointer' : 'grab';
+      this.canvas.style.cursor = this.addWpMode ? 'crosshair' : this.hoveredHit ? 'pointer' : 'grab';
     });
 
     this.canvas.addEventListener('mouseleave', () => {
@@ -623,9 +760,17 @@ export class NavMapPanel {
       clearLongPress();
       if (touchMode === 'pan' && !touchMoved && !longPressFired && e.changedTouches.length > 0) {
         const t = e.changedTouches[0];
+        const [wx, wz] = this.clientToWorld(t.clientX, t.clientY);
         const hits = this.findNearbyThresholds(t.clientX, t.clientY, 26);
-        if (hits.length > 0) {
-          const [wx, wz] = this.clientToWorld(t.clientX, t.clientY);
+        if (this.addWpMode) {
+          const clampedX = Math.max(-this.meta.halfSizeX + 1000, Math.min(this.meta.halfSizeX - 1000, wx));
+          const clampedZ = Math.max(-this.meta.halfSizeZ + 1000, Math.min(this.meta.halfSizeZ - 1000, wz));
+          if (hits.length > 0) {
+            this.callbacks.onAddWaypoint(hits[0].airport.x, hits[0].airport.z, hits[0].airport.icao, 'airport');
+          } else {
+            this.callbacks.onAddWaypoint(clampedX, clampedZ, this.suggestPlaceName(clampedX, clampedZ), 'waypoint');
+          }
+        } else if (hits.length > 0) {
           this.openContextMenu(t.clientX, t.clientY, wx, wz, false, hits);
         }
       }
@@ -733,6 +878,10 @@ export class NavMapPanel {
     };
 
     if (includeTeleportAir) {
+      const suggested = this.suggestPlaceName(clampedX, clampedZ);
+      addItem('➕ Přidat waypoint sem', suggested ?? 'Bod letového plánu', () => {
+        this.callbacks.onAddWaypoint(clampedX, clampedZ, suggested, 'waypoint');
+      });
       addItem('✈ Přesunout sem (ve vzduchu)', null, () => {
         this.callbacks.onTeleportAir(clampedX, clampedZ);
       });
@@ -740,6 +889,10 @@ export class NavMapPanel {
 
     if (nearby.length > 0) {
       addHeader(`${nearby[0].airport.icao} • ${nearby[0].airport.name}`);
+      const best = nearby[0];
+      addItem(`➕ Waypoint přes: ${best.airport.icao}`, 'Průlet v okruhu 5 km', () => {
+        this.callbacks.onAddWaypoint(best.airport.x, best.airport.z, best.airport.icao, 'airport');
+      });
       for (const hit of nearby) {
         const tag = `RWY ${hit.end.ident}`;
         const ilsTxt = hit.end.ils
@@ -753,7 +906,6 @@ export class NavMapPanel {
         });
       }
 
-      const best = nearby[0];
       addItem(`🛬 Finále 5 NM: RWY ${best.end.ident}`, '3° sestup + cíl', () => {
         this.callbacks.onTeleportFinal(best.airport, best.runway, best.end);
       });
@@ -775,8 +927,23 @@ export class NavMapPanel {
   }
 
   private updateFooter(): void {
-    let destHtml = '<span class="nav-dest-none">Bez cíle</span>';
-    if (this.destination) {
+    let destHtml = '<span class="nav-dest-none">Bez letového plánu • klik na letiště nebo +WP</span>';
+    const activeWp =
+      this.flightPlan.activeIndex >= 0 ? this.flightPlan.waypoints[this.flightPlan.activeIndex] : null;
+    if (activeWp) {
+      const dx = activeWp.x - this.aircraftX;
+      const dz = activeWp.z - this.aircraftZ;
+      const distM = Math.hypot(dx, dz);
+      const distNm = distM * M_TO_NM;
+      const distKm = distM / 1000;
+      const brg = ((Math.atan2(dx, -dz) * RAD_TO_DEG) + 360) % 360;
+      const extra = activeWp.destination?.ilsFreqMhz
+        ? ` • ILS ${activeWp.destination.ilsFreqMhz.toFixed(2)}`
+        : this.flightPlan.waypoints.length > 1
+          ? ` • [${this.flightPlan.activeIndex + 1}/${this.flightPlan.waypoints.length}]`
+          : '';
+      destHtml = `<span class="nav-dest-ok">▸ <b>${activeWp.label}</b> • ${distKm.toFixed(1)} km (${distNm.toFixed(1)} NM) / ${String(Math.round(brg) % 360).padStart(3, '0')}°${extra}</span>`;
+    } else if (this.destination) {
       const dx = this.destination.x - this.aircraftX;
       const dz = this.destination.z - this.aircraftZ;
       const distNm = Math.hypot(dx, dz) * M_TO_NM;
@@ -1222,8 +1389,123 @@ export class NavMapPanel {
       ctx.restore();
     }
 
-    // 3. Active destination direct-to route line
-    if (this.destination) {
+    // 3. Flight Plan route (origin -> waypoints -> destination) + 5 km pass zone around active waypoint
+    const wps = this.flightPlan.waypoints;
+    if (wps.length > 0) {
+      const activeIdx = this.flightPlan.activeIndex;
+      const pts: { x: number; z: number; passed: boolean; skipped: boolean }[] = [];
+      if (this.flightPlan.origin) {
+        pts.push({ x: this.flightPlan.origin.x, z: this.flightPlan.origin.z, passed: true, skipped: false });
+      }
+      for (let i = 0; i < wps.length; i++) {
+        pts.push({ x: wps[i].x, z: wps[i].z, passed: wps[i].passed, skipped: wps[i].skipped });
+      }
+
+      // Planned route polyline segments
+      ctx.save();
+      for (let i = 0; i < pts.length - 1; i++) {
+        const p0 = pts[i];
+        const p1 = pts[i + 1];
+        if (p1.skipped) continue;
+        const [x0, y0] = this.worldToScreen(p0.x, p0.z);
+        const [x1, y1] = this.worldToScreen(p1.x, p1.z);
+        ctx.beginPath();
+        ctx.moveTo(x0, y0);
+        ctx.lineTo(x1, y1);
+        if (p1.passed) {
+          ctx.setLineDash([4, 4]);
+          ctx.strokeStyle = 'rgba(148, 163, 184, 0.36)';
+          ctx.lineWidth = 1.4;
+        } else {
+          ctx.setLineDash([]);
+          ctx.strokeStyle = 'rgba(255, 82, 229, 0.55)';
+          ctx.lineWidth = 2.0;
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // Active direct-to line from aircraft to active waypoint + 5 km capture zone ring
+      if (activeIdx >= 0 && activeIdx < wps.length) {
+        const awp = wps[activeIdx];
+        const [acSx, acSy] = this.worldToScreen(this.aircraftX, this.aircraftZ);
+        const [wpSx, wpSy] = this.worldToScreen(awp.x, awp.z);
+
+        ctx.save();
+        ctx.setLineDash([7, 5]);
+        ctx.strokeStyle = '#ff52e5';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.moveTo(acSx, acSy);
+        ctx.lineTo(wpSx, wpSy);
+        ctx.stroke();
+        ctx.restore();
+
+        // Draw 5 km pass zone circle around intermediate/non-final waypoints
+        const isFinalDest = activeIdx === wps.length - 1 && awp.destination !== undefined;
+        if (!isFinalDest) {
+          const rPx = WAYPOINT_PASS_RADIUS_M * this.pxPerM;
+          if (rPx >= 4) {
+            ctx.save();
+            ctx.setLineDash([4, 4]);
+            ctx.strokeStyle = 'rgba(255, 82, 229, 0.62)';
+            ctx.fillStyle = 'rgba(255, 82, 229, 0.08)';
+            ctx.lineWidth = 1.3;
+            ctx.beginPath();
+            ctx.arc(wpSx, wpSy, rPx, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+      }
+
+      // Draw waypoint markers (diamonds for waypoints, target rings for final airport) & labels
+      ctx.save();
+      ctx.font = '700 9.5px monospace';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      for (let i = 0; i < wps.length; i++) {
+        const wp = wps[i];
+        const [wx, wy] = this.worldToScreen(wp.x, wp.z);
+        const isActive = i === activeIdx;
+        const color = isActive
+          ? '#ff52e5'
+          : wp.passed
+            ? '#4ade80'
+            : wp.skipped
+              ? '#64748b'
+              : '#f0abfc';
+
+        if (wp.destination) {
+          ctx.strokeStyle = color;
+          ctx.lineWidth = isActive ? 2.4 : 1.8;
+          ctx.beginPath();
+          ctx.arc(wx, wy, isActive ? 8.5 : 7, 0, Math.PI * 2);
+          ctx.stroke();
+        } else {
+          const r = isActive ? 6.5 : 5;
+          ctx.fillStyle = isActive ? '#ff52e5' : 'rgba(15, 23, 34, 0.85)';
+          ctx.strokeStyle = color;
+          ctx.lineWidth = isActive ? 2.2 : 1.6;
+          ctx.beginPath();
+          ctx.moveTo(wx, wy - r);
+          ctx.lineTo(wx + r, wy);
+          ctx.lineTo(wx, wy + r);
+          ctx.lineTo(wx - r, wy);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+        }
+
+        ctx.strokeStyle = 'rgba(7, 11, 18, 0.88)';
+        ctx.lineWidth = 2.6;
+        ctx.strokeText(wp.label, wx + 9, wy - 7);
+        ctx.fillStyle = color;
+        ctx.fillText(wp.label, wx + 9, wy - 7);
+      }
+      ctx.restore();
+    } else if (this.destination) {
       const [px, py] = this.worldToScreen(this.aircraftX, this.aircraftZ);
       const [dx, dy] = this.worldToScreen(this.destination.x, this.destination.z);
       ctx.save();

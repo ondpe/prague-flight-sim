@@ -1,16 +1,19 @@
 import type { AutopilotController } from '../nav/autopilot';
+import type { ActiveNavLeg } from '../nav/flightPlan';
 import type { AircraftTelemetry } from '../physics/fdm';
 import type { IlsStation } from '../world/types';
 
 export interface AutopilotUiCallbacks {
   getTelemetry: () => AircraftTelemetry;
   getActiveIls: () => IlsStation | null;
+  getActiveNavLeg: () => ActiveNavLeg | null;
+  onSkipWaypoint?: () => void;
   onStateChanged?: () => void;
 }
 
 /**
  * Compact floating Autopilot control panel (desktop & touch-friendly).
- * Automatically adapts to each aircraft's onboard AP capabilities (HDG, ALT, ILS APR, A/T).
+ * Automatically adapts to each aircraft's onboard AP capabilities (HDG, ALT, NAV, ILS APR, A/T).
  */
 export class AutopilotPanel {
   private readonly el: HTMLElement;
@@ -21,6 +24,8 @@ export class AutopilotPanel {
   private readonly btnHdg: HTMLButtonElement;
   private readonly valHdg: HTMLButtonElement;
   private readonly valAlt: HTMLButtonElement;
+  private readonly btnNav: HTMLButtonElement;
+  private readonly btnSkipWp: HTMLButtonElement;
   private readonly btnIls: HTMLButtonElement;
   private readonly atWrap: HTMLElement;
   private readonly btnAt: HTMLButtonElement;
@@ -55,7 +60,12 @@ export class AutopilotPanel {
           <button id="ap-alt-p5" class="bar-btn ap-step" title="Výška +500 ft">+500</button>
         </div>
 
-        <button id="ap-ils-mode" class="bar-btn ap-btn" title="ILS NAV: natočí na průsečík osy v hladině a přistane">ILS</button>
+        <div class="ap-group">
+          <button id="ap-nav-mode" class="bar-btn ap-btn" title="NAV: sleduje waypointy a cíl letového plánu">NAV</button>
+          <button id="ap-wp-skip" class="bar-btn ap-step hidden" title="Přeskočit aktivní waypoint">⏭</button>
+        </div>
+
+        <button id="ap-ils-mode" class="bar-btn ap-btn" title="ILS APR: natočí na průsečík osy v hladině a přistane">ILS</button>
 
         <div id="ap-at-wrap" class="ap-group hidden">
           <button id="ap-at-btn" class="bar-btn ap-btn" title="Autothrottle (automatický plyn)">A/T</button>
@@ -74,6 +84,8 @@ export class AutopilotPanel {
     this.btnHdg = this.el.querySelector('#ap-hdg-mode') as HTMLButtonElement;
     this.valHdg = this.el.querySelector('#ap-hdg-val') as HTMLButtonElement;
     this.valAlt = this.el.querySelector('#ap-alt-val') as HTMLButtonElement;
+    this.btnNav = this.el.querySelector('#ap-nav-mode') as HTMLButtonElement;
+    this.btnSkipWp = this.el.querySelector('#ap-wp-skip') as HTMLButtonElement;
     this.btnIls = this.el.querySelector('#ap-ils-mode') as HTMLButtonElement;
     this.atWrap = this.el.querySelector('#ap-at-wrap') as HTMLElement;
     this.btnAt = this.el.querySelector('#ap-at-btn') as HTMLButtonElement;
@@ -110,7 +122,7 @@ export class AutopilotPanel {
 
     this.btnHdg.addEventListener('click', () => {
       this.btnHdg.blur();
-      this.ap.setLateralMode('HDG', this.cb.getTelemetry(), this.cb.getActiveIls());
+      this.ap.setLateralMode('HDG', this.cb.getTelemetry(), this.cb.getActiveIls(), this.cb.getActiveNavLeg());
       notify();
     });
 
@@ -146,14 +158,32 @@ export class AutopilotPanel {
       notify();
     });
 
+    this.btnNav.addEventListener('click', () => {
+      this.btnNav.blur();
+      const leg = this.cb.getActiveNavLeg();
+      if (!leg) return;
+      if (this.ap.state.engaged && this.ap.state.lateralMode === 'NAV') {
+        this.ap.setLateralMode('HDG', this.cb.getTelemetry(), this.cb.getActiveIls(), leg);
+      } else {
+        this.ap.setLateralMode('NAV', this.cb.getTelemetry(), this.cb.getActiveIls(), leg);
+      }
+      notify();
+    });
+
+    this.btnSkipWp.addEventListener('click', () => {
+      this.btnSkipWp.blur();
+      this.cb.onSkipWaypoint?.();
+      notify();
+    });
+
     this.btnIls.addEventListener('click', () => {
       this.btnIls.blur();
       const ils = this.cb.getActiveIls();
       if (!ils) return;
       if (this.ap.state.engaged && this.ap.state.lateralMode === 'ILS') {
-        this.ap.setLateralMode('HDG', this.cb.getTelemetry(), ils);
+        this.ap.setLateralMode('HDG', this.cb.getTelemetry(), ils, this.cb.getActiveNavLeg());
       } else {
-        this.ap.setLateralMode('ILS', this.cb.getTelemetry(), ils);
+        this.ap.setLateralMode('ILS', this.cb.getTelemetry(), ils, this.cb.getActiveNavLeg());
       }
       notify();
     });
@@ -187,7 +217,8 @@ export class AutopilotPanel {
   sync(): void {
     const s = this.ap.state;
     const ils = this.cb.getActiveIls();
-    const key = `${s.available}_${s.engaged}_${s.lateralMode}_${s.aprPhase}_${s.hdgBugDeg}_${s.altBugFt}_${s.hasAutothrottle}_${s.atEngaged}_${s.spdBugKt}_${ils?.id ?? ''}_${s.cueText}`;
+    const leg = this.cb.getActiveNavLeg();
+    const key = `${s.available}_${s.engaged}_${s.lateralMode}_${s.aprPhase}_${s.hdgBugDeg}_${s.altBugFt}_${s.hasAutothrottle}_${s.atEngaged}_${s.spdBugKt}_${ils?.id ?? ''}_${leg?.waypoint.id ?? ''}_${s.cueText}`;
     if (key === this.lastKey) return;
     this.lastKey = key;
 
@@ -200,6 +231,15 @@ export class AutopilotPanel {
     this.btnHdg.classList.toggle('active', s.engaged && s.lateralMode === 'HDG');
     this.valHdg.textContent = `${String(s.hdgBugDeg).padStart(3, '0')}°`;
     this.valAlt.textContent = `${s.altBugFt} ft`;
+
+    this.btnNav.disabled = !leg;
+    this.btnNav.classList.toggle('active', s.engaged && s.lateralMode === 'NAV');
+    this.btnNav.title = leg
+      ? `NAV: letět na ${leg.waypoint.label} (${(leg.distM / 1000).toFixed(1)} km)`
+      : 'Nejdřív vyber cíl nebo přidej waypoint v mapě [N]';
+
+    const canSkip = leg !== null && (leg.index < leg.total - 1 || !leg.isFinalDestination);
+    this.btnSkipWp.classList.toggle('hidden', !canSkip);
 
     this.btnIls.disabled = !ils || !s.hasIls;
     this.btnIls.classList.toggle('active', s.engaged && s.lateralMode === 'ILS');
@@ -215,7 +255,7 @@ export class AutopilotPanel {
       this.statusEl.textContent = s.cueText;
       this.statusEl.classList.remove('hidden');
     } else if (!s.engaged) {
-      this.statusEl.textContent = 'Zapni AP ve vzduchu (HDG/ALT nebo ILS přiblížení)';
+      this.statusEl.textContent = 'Zapni AP ve vzduchu (HDG, NAV po trase nebo ILS)';
       this.statusEl.classList.remove('hidden');
     } else {
       this.statusEl.classList.add('hidden');

@@ -138,6 +138,23 @@ export interface FlightDestination {
   ilsFreqMhz: number | null;
 }
 
+export interface FlightPlanWaypoint {
+  id: string;
+  label: string;
+  kind: 'waypoint' | 'airport';
+  x: number;
+  z: number;
+  passed: boolean;
+  skipped: boolean;
+  destination?: FlightDestination;
+}
+
+export interface FlightPlanSnapshot {
+  origin: { label: string; x: number; z: number } | null;
+  waypoints: FlightPlanWaypoint[];
+  activeIndex: number; // -1 if no active waypoint remains
+}
+
 export interface IlsStation {
   id: string;
   label: string;
