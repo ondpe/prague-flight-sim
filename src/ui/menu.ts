@@ -2,6 +2,7 @@ import type { AircraftSpec } from '../aircraft/types';
 import type { AirportData, BuildingMode, IlsStation, RunwayData, RunwayEndData } from '../world/types';
 import type { ParsedMetar } from '../world/metar';
 import type { PerformanceStats } from '../world/terrainMesh';
+import type { SeasonId } from '../world/terrainShader';
 import { WEATHER_PRESETS, type WeatherState } from '../world/weather';
 
 export interface StartPreset {
@@ -28,6 +29,7 @@ export interface TopBarCallbacks {
   onAudioToggle: () => boolean;
   onReset: () => void;
   onWeatherChange: (patch: Partial<WeatherState>) => void;
+  onSeasonChange: (season: SeasonId) => void;
   onLoadLiveMetar: () => Promise<ParsedMetar>;
   onBuildingModeChange: (mode: BuildingMode) => void;
   onMobileToggle: () => boolean;
@@ -179,6 +181,18 @@ export function buildTopBar(
           <span id="wx-live-status" class="wx-sub">Ruční</span>
         </div>
         <div id="wx-metar-raw" class="wx-metar-raw hidden"></div>
+      </div>
+
+      <div class="wx-section">
+        <div class="wx-row">
+          <span><b>Roční období</b></span>
+          <div class="wx-chips">
+            <button class="bar-btn" data-season="spring">Jaro</button>
+            <button class="bar-btn active" data-season="summer">Léto</button>
+            <button class="bar-btn" data-season="autumn">Podzim</button>
+            <button class="bar-btn" data-season="winter">Zima</button>
+          </div>
+        </div>
       </div>
 
       <div class="wx-section">
@@ -563,6 +577,15 @@ export function buildTopBar(
       const mode = b.dataset.bldg as BuildingMode;
       bldgBtns.forEach((x) => x.classList.toggle('active', x === b));
       callbacks.onBuildingModeChange(mode);
+    });
+  });
+
+  const seasonBtns = Array.from(weatherModal.querySelectorAll<HTMLButtonElement>('[data-season]'));
+  seasonBtns.forEach((b) => {
+    b.addEventListener('click', () => {
+      const season = (b.dataset.season as SeasonId) || 'summer';
+      seasonBtns.forEach((x) => x.classList.toggle('active', x === b));
+      callbacks.onSeasonChange(season);
     });
   });
 

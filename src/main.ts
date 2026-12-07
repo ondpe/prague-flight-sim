@@ -30,6 +30,7 @@ import { fetchLiveMetar, getPragueTimeHours } from './world/metar';
 import { NightWorldSystem } from './world/nightLife';
 import { CzechRoadStreamer } from './world/roadStreamer';
 import { BaseTerrainWorld } from './world/terrainMesh';
+import { applyTerrainSeason, createTerrainSeasonUniforms } from './world/terrainShader';
 import { WeatherSystem } from './world/weather';
 import type {
   AirportData,
@@ -246,7 +247,9 @@ async function bootstrap(): Promise<void> {
   const weather = new WeatherSystem(scene, fog, sunLight, hemiLight, skyGeo, baseSkyRadius);
   if (isTouch) weather.setMaxVisibilityKm(40);
 
-  const baseTerrain = new BaseTerrainWorld(terrain);
+  const seasonUniforms = createTerrainSeasonUniforms('summer');
+
+  const baseTerrain = new BaseTerrainWorld(terrain, seasonUniforms);
   scene.add(baseTerrain.group);
 
   const landmarks = buildCzechLandmarks(terrain);
@@ -262,7 +265,7 @@ async function bootstrap(): Promise<void> {
   scene.add(nightWorld.group);
 
   let navMap!: NavMapPanel;
-  const roadStreamer = new CzechRoadStreamer(terrain, isTouch, {
+  const roadStreamer = new CzechRoadStreamer(terrain, seasonUniforms, isTouch, {
     onTemplateReady: (template) => {
       dynamicBuildings.setTileTemplate(template);
     },
@@ -562,6 +565,10 @@ async function bootstrap(): Promise<void> {
       syncCameraFar();
       instruments.setQnh(weather.state.qnhHpa);
       topBarHandle.updateWeatherLabel(weather.state, dynamicBuildings.getStats());
+    },
+    onSeasonChange: (season) => {
+      const pal = applyTerrainSeason(seasonUniforms, season);
+      hemiLight.groundColor.set(pal.hemiGround);
     },
     onLoadLiveMetar: async () => {
       const metar = await fetchLiveMetar('LKPR');

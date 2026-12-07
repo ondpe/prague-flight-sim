@@ -1,15 +1,15 @@
 import * as THREE from 'three';
-import earcut from 'earcut';
 import { PbfReader } from 'pbf';
 import { VectorTile } from '@mapbox/vector-tile';
 import { DETAIL_DEM_ZOOM, type TerrainQuery } from '../physics/terrainQuery';
 import type { DynamicTilePayload, MapPeakLabel, MapPlaceLabel } from './types';
 import { appendSmoothRibbon } from './ribbon';
-import { computeTerrainVertexColor } from './terrainMesh';
+import { createSmoothTerrainMaterial, type TerrainSeasonUniforms } from './terrainShader';
 
 const TILE_ZOOM = DETAIL_DEM_ZOOM; // 12 (~6.3 km per tile across Czechia, ~24.5 m DEM)
 const TILE_N = 2 ** TILE_ZOOM;
 const DEM_RES = 256;
+const SPLAT_RES = 256;
 const SKIRT_DROP_M = 48;
 const MAX_CONCURRENT_FETCHES = 8;
 
@@ -28,6 +28,8 @@ interface LoadedWorldTile {
   cx: number;
   cz: number;
   group: THREE.Group;
+  splatTex: THREE.DataTexture;
+  terrainMat: THREE.Material;
   hasDem: boolean;
   lastUsedMs: number;
 }
@@ -58,96 +60,6 @@ function flatPolygonArea(flat: number[]): number {
   return Math.abs(area) * 0.5;
 }
 
-function flatPolylineLength(flat: number[]): number {
-  let len = 0;
-  for (let i = 0; i < flat.length - 2; i += 2) {
-    len += Math.hypot(flat[i + 2] - flat[i], flat[i + 3] - flat[i + 1]);
-  }
-  return len;
-}
-
-function appendSubdividedTri(
-  x0: number,
-  z0: number,
-  x1: number,
-  z1: number,
-  x2: number,
-  z2: number,
-  terrain: TerrainQuery,
-  yOffsetM: number,
-  maxEdgeSq: number,
-  depth: number,
-  outPositions: number[],
-): void {
-  if (depth > 0) {
-    const d01 = (x1 - x0) * (x1 - x0) + (z1 - z0) * (z1 - z0);
-    const d12 = (x2 - x1) * (x2 - x1) + (z2 - z1) * (z2 - z1);
-    const d20 = (x0 - x2) * (x0 - x2) + (z0 - z2) * (z0 - z2);
-    const maxD = Math.max(d01, d12, d20);
-    if (maxD > maxEdgeSq) {
-      if (d01 >= d12 && d01 >= d20) {
-        const mx = (x0 + x1) * 0.5;
-        const mz = (z0 + z1) * 0.5;
-        appendSubdividedTri(x0, z0, mx, mz, x2, z2, terrain, yOffsetM, maxEdgeSq, depth - 1, outPositions);
-        appendSubdividedTri(mx, mz, x1, z1, x2, z2, terrain, yOffsetM, maxEdgeSq, depth - 1, outPositions);
-      } else if (d12 >= d01 && d12 >= d20) {
-        const mx = (x1 + x2) * 0.5;
-        const mz = (z1 + z2) * 0.5;
-        appendSubdividedTri(x0, z0, x1, z1, mx, mz, terrain, yOffsetM, maxEdgeSq, depth - 1, outPositions);
-        appendSubdividedTri(x0, z0, mx, mz, x2, z2, terrain, yOffsetM, maxEdgeSq, depth - 1, outPositions);
-      } else {
-        const mx = (x2 + x0) * 0.5;
-        const mz = (z2 + z0) * 0.5;
-        appendSubdividedTri(x0, z0, x1, z1, mx, mz, terrain, yOffsetM, maxEdgeSq, depth - 1, outPositions);
-        appendSubdividedTri(mx, mz, x1, z1, x2, z2, terrain, yOffsetM, maxEdgeSq, depth - 1, outPositions);
-      }
-      return;
-    }
-  }
-
-  const y0 = terrain.sampleRawHeight(x0, z0) + yOffsetM;
-  const y1 = terrain.sampleRawHeight(x1, z1) + yOffsetM;
-  const y2 = terrain.sampleRawHeight(x2, z2) + yOffsetM;
-
-  const crossY = (x1 - x0) * (z2 - z0) - (z1 - z0) * (x2 - x0);
-  if (crossY < 0) {
-    outPositions.push(x0, y0, z0, x1, y1, z1, x2, y2, z2);
-  } else {
-    outPositions.push(x0, y0, z0, x2, y2, z2, x1, y1, z1);
-  }
-}
-
-function appendTriangulatedFlat(
-  flat: number[],
-  terrain: TerrainQuery,
-  yOffsetM: number,
-  outPositions: number[],
-  maxEdgeM = 135,
-): void {
-  if (flat.length < 6) return;
-  const tris = earcut(flat);
-  const maxEdgeSq = maxEdgeM * maxEdgeM;
-  for (let i = 0; i < tris.length; i += 3) {
-    const i0 = tris[i] * 2;
-    const i1 = tris[i + 1] * 2;
-    const i2 = tris[i + 2] * 2;
-
-    appendSubdividedTri(
-      flat[i0],
-      flat[i0 + 1],
-      flat[i1],
-      flat[i1 + 1],
-      flat[i2],
-      flat[i2 + 1],
-      terrain,
-      yOffsetM,
-      maxEdgeSq,
-      4,
-      outPositions,
-    );
-  }
-}
-
 function makeLayerMesh(positions: number[], mat: THREE.Material): THREE.Mesh | null {
   if (positions.length === 0) return null;
   const geom = new THREE.BufferGeometry();
@@ -167,19 +79,20 @@ export async function maybeGunzip(bytes: Uint8Array): Promise<Uint8Array> {
 }
 
 /**
- * Unified Czech procedural landscape streamer (z=12):
+ * Unified Czech smooth-draped procedural landscape streamer (z=12):
  * For each ~6.3×6.3 km tile around the aircraft, fetches in parallel:
- *  1. AWS Terrarium DEM PNG (z=12, ~24.5 m elevation resolution) -> registers into TerrainQuery
- *     (with automatic airport plateau flattening) and builds a sharp 96×96 (~65 m) desktop /
- *     64×64 (~98 m) mobile terrain mesh with perimeter skirts.
- *  2. OpenFreeMap MVT vector tile (z=12) -> generates ALL regional roads (motorway, trunk,
- *     primary, secondary, tertiary, local), ALL railways & transit lines, forests, towns/villages,
- *     lakes/ponds/rivers/streams, plus VFR place & mountain peak labels — draped on the ~24.5 m DEM!
+ *  1. AWS Terrarium DEM PNG (z=12, ~24.5 m elevation grid, gently smoothed) -> registers into TerrainQuery
+ *     and builds a smooth-shaded 112×112 (~56 m) desktop / 64×64 (~98 m) mobile terrain mesh.
+ *  2. OpenFreeMap MVT vector tile (z=12) -> rasterizes forests, residential, industrial, lakes & rivers
+ *     directly into a 256×256 semantic RGBA splat texture draped flush onto the terrain shader (zero floating
+ *     polygons, zero z-fighting, instant seasonal switching Jaro/Léto/Podzim/Zima!), plus crisp 3D ribbons
+ *     for surface roads & railways and VFR place/peak labels for the 2D navigation map.
  */
 export class CzechRoadStreamer {
   readonly group = new THREE.Group();
 
   private readonly terrain: TerrainQuery;
+  private readonly seasonUniforms: TerrainSeasonUniforms;
   private readonly callbacks: RoadStreamerCallbacks;
   private readonly mPerLat = 111320;
   private readonly mPerLon: number;
@@ -187,17 +100,13 @@ export class CzechRoadStreamer {
   private readonly maxCachedTiles: number;
   private readonly meshDivs: number;
 
-  // Shared canvas for fast browser-native PNG DEM decoding
+  // Shared canvases for fast browser-native PNG DEM decoding & 256×256 semantic landcover splat rasterization
   private readonly demCanvas: HTMLCanvasElement;
   private readonly demCtx: CanvasRenderingContext2D;
+  private readonly splatCanvas: HTMLCanvasElement;
+  private readonly splatCtx: CanvasRenderingContext2D;
 
-  // Shared materials across all streamed z=12 tiles
-  private readonly terrainMat: THREE.MeshLambertMaterial;
-  private readonly forestMat: THREE.MeshLambertMaterial;
-  private readonly urbanMat: THREE.MeshLambertMaterial;
-  private readonly industrialMat: THREE.MeshLambertMaterial;
-  private readonly waterMat: THREE.MeshPhongMaterial;
-  private readonly riverMat: THREE.MeshPhongMaterial;
+  // Shared road/rail materials across all streamed z=12 tiles
   private readonly roadTiers: Record<
     StreamRoadCode,
     { halfW: number; yOff: number; smoothIters: number; minSegM: number; mat: THREE.Material }
@@ -216,8 +125,14 @@ export class CzechRoadStreamer {
   private activeFetches = 0;
   private lastCenterTileKey = '';
 
-  constructor(terrain: TerrainQuery, isTouch: boolean, callbacks: RoadStreamerCallbacks = {}) {
+  constructor(
+    terrain: TerrainQuery,
+    seasonUniforms: TerrainSeasonUniforms,
+    isTouch: boolean,
+    callbacks: RoadStreamerCallbacks = {},
+  ) {
     this.terrain = terrain;
+    this.seasonUniforms = seasonUniforms;
     this.callbacks = callbacks;
     this.mPerLon = 111320 * Math.cos((terrain.meta.originLat * Math.PI) / 180);
     // High-res z=12 (~6.3 km/tile): 7×7 (~44 km) on mobile, 9×9 (~57 km) on desktop
@@ -231,50 +146,11 @@ export class CzechRoadStreamer {
     this.demCanvas.height = DEM_RES;
     this.demCtx = this.demCanvas.getContext('2d', { willReadFrequently: true })!;
 
-    this.terrainMat = new THREE.MeshLambertMaterial({
-      vertexColors: true,
-      flatShading: false,
-    });
-    this.forestMat = new THREE.MeshLambertMaterial({
-      color: '#3d6438',
-      flatShading: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
-    });
-    this.urbanMat = new THREE.MeshLambertMaterial({
-      color: '#b79983',
-      flatShading: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -2,
-    });
-    this.industrialMat = new THREE.MeshLambertMaterial({
-      color: '#9b9fa8',
-      flatShading: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -2,
-    });
-    this.waterMat = new THREE.MeshPhongMaterial({
-      color: '#2e74ad',
-      flatShading: false,
-      shininess: 36,
-      specular: new THREE.Color('#75a8cc'),
-      polygonOffset: true,
-      polygonOffsetFactor: -3,
-      polygonOffsetUnits: -3,
-    });
-    this.riverMat = new THREE.MeshPhongMaterial({
-      color: '#347ab3',
-      flatShading: false,
-      shininess: 30,
-      specular: new THREE.Color('#75a8cc'),
-      side: THREE.DoubleSide,
-      polygonOffset: true,
-      polygonOffsetFactor: -3,
-      polygonOffsetUnits: -3,
-    });
+    this.splatCanvas = document.createElement('canvas');
+    this.splatCanvas.width = SPLAT_RES;
+    this.splatCanvas.height = SPLAT_RES;
+    this.splatCtx = this.splatCanvas.getContext('2d', { willReadFrequently: true })!;
+
     this.roadTiers = {
       l: {
         halfW: 3.1,
@@ -504,8 +380,128 @@ export class CzechRoadStreamer {
     }
   }
 
-  /** Build a high-res 96×96 (~65 m) desktop / 64×64 (~98 m) mobile terrain mesh for z=12 tile (tx, ty) */
-  private buildTileTerrainMesh(tx: number, ty: number): THREE.Mesh {
+  /**
+   * Rasterize MVT landcover & water directly into a 256×256 semantic RGBA splat DataTexture:
+   *   R = forest/woodland, G = residential, B = industrial/commercial, A = water (lakes + rivers + streams).
+   * Using independent RGB + Alpha passes avoids premultiplied-alpha bleed and gives softly feathered
+   * Transport-Fever-style heatmap transitions with instant seasonal switching!
+   */
+  private buildLandcoverSplatTexture(tile: VectorTile): THREE.DataTexture {
+    const ctx = this.splatCtx;
+    const S = SPLAT_RES;
+
+    const fillLayerPolys = (
+      layer: VectorTile['layers'][string] | undefined,
+      colorForClass: (cls: unknown) => string | null,
+    ) => {
+      if (!layer) return;
+      for (let i = 0; i < layer.length; i++) {
+        const feat = layer.feature(i);
+        if (feat.type !== 3) continue;
+        const fill = colorForClass(feat.properties.class);
+        if (!fill) continue;
+        const scale = S / feat.extent;
+        const geom = feat.loadGeometry();
+        ctx.fillStyle = fill;
+        ctx.beginPath();
+        for (const ring of geom) {
+          if (!ring || ring.length < 3) continue;
+          ctx.moveTo(ring[0].x * scale, ring[0].y * scale);
+          for (let k = 1; k < ring.length; k++) {
+            ctx.lineTo(ring[k].x * scale, ring[k].y * scale);
+          }
+          ctx.closePath();
+        }
+        ctx.fill('evenodd');
+      }
+    };
+
+    // Pass 1: R = forest, G = residential, B = industrial/commercial (additive on black)
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.filter = 'none';
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, S, S);
+
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.filter = 'blur(1.1px)';
+    fillLayerPolys(tile.layers.landcover, (cls) => (cls === 'wood' ? '#ff0000' : null));
+    fillLayerPolys(tile.layers.landuse, (cls) =>
+      cls === 'residential'
+        ? '#00ff00'
+        : cls === 'industrial' || cls === 'commercial'
+          ? '#0000ff'
+          : null,
+    );
+    ctx.restore();
+
+    const rgbData = ctx.getImageData(0, 0, S, S).data;
+    const out = new Uint8Array(S * S * 4);
+    for (let i = 0; i < out.length; i += 4) {
+      out[i] = rgbData[i];
+      out[i + 1] = rgbData[i + 1];
+      out[i + 2] = rgbData[i + 2];
+      out[i + 3] = 0;
+    }
+
+    // Pass 2: A = water (lakes, ponds, wide rivers + rivers/canals/streams)
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.filter = 'none';
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, S, S);
+    ctx.filter = 'blur(0.6px)';
+
+    fillLayerPolys(tile.layers.water, (cls) => (cls === 'swimming_pool' ? null : '#ffffff'));
+
+    const wwLayer = tile.layers.waterway;
+    if (wwLayer) {
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      for (let i = 0; i < wwLayer.length; i++) {
+        const feat = wwLayer.feature(i);
+        if (feat.type !== 2) continue;
+        const cls = feat.properties.class;
+        if (cls !== 'river' && cls !== 'canal' && cls !== 'stream') continue;
+        const scale = S / feat.extent;
+        ctx.lineWidth = cls === 'stream' ? 0.95 : 2.1;
+        const geom = feat.loadGeometry();
+        ctx.beginPath();
+        for (const line of geom) {
+          if (!line || line.length < 2) continue;
+          ctx.moveTo(line[0].x * scale, line[0].y * scale);
+          for (let k = 1; k < line.length; k++) {
+            ctx.lineTo(line[k].x * scale, line[k].y * scale);
+          }
+        }
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+
+    const waterData = ctx.getImageData(0, 0, S, S).data;
+    for (let i = 0; i < out.length; i += 4) {
+      out[i + 3] = waterData[i];
+    }
+
+    const tex = new THREE.DataTexture(out, S, S, THREE.RGBAFormat);
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.generateMipmaps = false;
+    tex.flipY = false;
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  /** Build a smooth-shaded UV-mapped 112×112 (~56 m) desktop / 64×64 (~98 m) mobile terrain mesh for z=12 tile */
+  private buildTileTerrainMesh(
+    tx: number,
+    ty: number,
+    splatTex: THREE.DataTexture,
+  ): { mesh: THREE.Mesh; mat: THREE.Material } {
     const N = this.meshDivs;
     const cols = N + 1;
     const mainVerts = cols * cols;
@@ -513,45 +509,29 @@ export class CzechRoadStreamer {
     const totalVerts = mainVerts + skirtVerts;
 
     const positions = new Float32Array(totalVerts * 3);
-    const colors = new Float32Array(totalVerts * 3);
-    const heights = new Float32Array(mainVerts);
-    const xs = new Float32Array(mainVerts);
-    const zs = new Float32Array(mainVerts);
+    const uvs = new Float32Array(totalVerts * 2);
 
     const lon0 = (tx / TILE_N) * 360 - 180;
     const lon1 = ((tx + 1) / TILE_N) * 360 - 180;
     const x0 = (lon0 - this.terrain.meta.originLon) * this.mPerLon;
     const x1 = (lon1 - this.terrain.meta.originLon) * this.mPerLon;
-    const cellW = (x1 - x0) / N;
 
     for (let iz = 0; iz <= N; iz++) {
-      const fy = ty + iz / N;
+      const v = iz / N;
+      const fy = ty + v;
       const lat = (Math.atan(Math.sinh(Math.PI * (1 - (2 * fy) / TILE_N))) * 180) / Math.PI;
       const wz = -(lat - this.terrain.meta.originLat) * this.mPerLat;
 
       for (let ix = 0; ix <= N; ix++) {
-        const wx = x0 + (ix / N) * (x1 - x0);
+        const u = ix / N;
+        const wx = x0 + u * (x1 - x0);
         const idx = iz * cols + ix;
         const h = this.terrain.sampleRawHeight(wx, wz);
-        xs[idx] = wx;
-        zs[idx] = wz;
-        heights[idx] = h;
         positions[idx * 3] = wx;
         positions[idx * 3 + 1] = h;
         positions[idx * 3 + 2] = wz;
-      }
-    }
-
-    const cellH = Math.abs(zs[mainVerts - 1] - zs[0]) / N;
-    for (let iz = 0; iz <= N; iz++) {
-      for (let ix = 0; ix <= N; ix++) {
-        const idx = iz * cols + ix;
-        const hL = heights[iz * cols + Math.max(0, ix - 1)];
-        const hR = heights[iz * cols + Math.min(N, ix + 1)];
-        const hU = heights[Math.max(0, iz - 1) * cols + ix];
-        const hD = heights[Math.min(N, iz + 1) * cols + ix];
-        const slope = Math.hypot((hR - hL) / (2 * cellW), (hD - hU) / (2 * cellH));
-        computeTerrainVertexColor(heights[idx], slope, xs[idx], zs[idx], colors, idx * 3);
+        uvs[idx * 2] = u;
+        uvs[idx * 2 + 1] = v;
       }
     }
 
@@ -561,9 +541,8 @@ export class CzechRoadStreamer {
       positions[dstIdx * 3] = positions[srcIdx * 3];
       positions[dstIdx * 3 + 1] = positions[srcIdx * 3 + 1] - SKIRT_DROP_M;
       positions[dstIdx * 3 + 2] = positions[srcIdx * 3 + 2];
-      colors[dstIdx * 3] = colors[srcIdx * 3] * 0.85;
-      colors[dstIdx * 3 + 1] = colors[srcIdx * 3 + 1] * 0.85;
-      colors[dstIdx * 3 + 2] = colors[srcIdx * 3 + 2] * 0.85;
+      uvs[dstIdx * 2] = uvs[srcIdx * 2];
+      uvs[dstIdx * 2 + 1] = uvs[srcIdx * 2 + 1];
     };
 
     const topSkirt = skirtBase;
@@ -614,12 +593,13 @@ export class CzechRoadStreamer {
 
     const geom = new THREE.BufferGeometry();
     geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
     geom.setIndex(new THREE.BufferAttribute(indices, 1));
     geom.computeVertexNormals();
     geom.computeBoundingSphere();
 
-    return new THREE.Mesh(geom, this.terrainMat);
+    const mat = createSmoothTerrainMaterial(this.seasonUniforms, { splatTex });
+    return { mesh: new THREE.Mesh(geom, mat), mat };
   }
 
   /** Call periodically with aircraft position & velocity to stream surrounding z=12 terrain & vector tiles */
@@ -714,6 +694,8 @@ export class CzechRoadStreamer {
           (obj as THREE.Mesh).geometry.dispose();
         }
       });
+      victim.splatTex.dispose();
+      victim.terrainMat.dispose();
       this.callbacks.onTileEvicted?.(victim.key, victim.tx, victim.ty);
     }
   }
@@ -760,12 +742,8 @@ export class CzechRoadStreamer {
       const { halfSizeX, halfSizeZ } = this.terrain.meta;
       const roads: { c: StreamRoadCode; p: number[] }[] = [];
       const urbanPolys: number[][] = [];
-      const resPolys3d: number[][] = [];
-      const indPolys3d: number[][] = [];
-      const woodPolys: number[][] = [];
       const waterPolys: number[][] = [];
       const rivers: number[][] = [];
-      const streams: number[][] = [];
       const places: MapPlaceLabel[] = [];
       const peaks: MapPeakLabel[] = [];
 
@@ -817,7 +795,7 @@ export class CzechRoadStreamer {
         }
       }
 
-      // 2. ALL towns, cities, villages & industrial/commercial zones
+      // 2. Settlement footprints for 2D NavMap & NightWorldSystem street lamps (3D surface is in splatTex)
       const lu = tile.layers.landuse;
       if (lu) {
         for (let i = 0; i < lu.length; i++) {
@@ -844,45 +822,12 @@ export class CzechRoadStreamer {
               flat.push(clampX(x), clampZ(z));
             }
             if (!inBounds || flat.length < 6) continue;
-            if (flatPolygonArea(flat) < 3500) continue;
-
-            urbanPolys.push(flat);
-            if (cls === 'industrial' || cls === 'commercial') indPolys3d.push(flat);
-            else resPolys3d.push(flat);
+            if (flatPolygonArea(flat) >= 3500) urbanPolys.push(flat);
           }
         }
       }
 
-      // 3. ALL forests & woodland groves
-      const lc = tile.layers.landcover;
-      if (lc) {
-        for (let i = 0; i < lc.length; i++) {
-          const feat = lc.feature(i);
-          if (feat.type !== 3 || feat.properties.class !== 'wood') continue;
-          const geom = feat.loadGeometry();
-          for (const ring of geom) {
-            if (!ring || ring.length < 4) continue;
-            let signedArea = 0;
-            for (let k = 0; k < ring.length - 1; k++) {
-              signedArea += (ring[k + 1].x - ring[k].x) * (ring[k + 1].y + ring[k].y);
-            }
-            if (signedArea > 0) continue;
-
-            const flat: number[] = [];
-            let inBounds = false;
-            for (let k = 0; k < ring.length - 1; k++) {
-              const [lat, lon] = tilePixelToLatLon(item.tx, item.ty, ring[k].x, ring[k].y, feat.extent, TILE_ZOOM);
-              const [x, z] = this.latLonToXZ(lat, lon);
-              if (Math.abs(x) <= halfSizeX && Math.abs(z) <= halfSizeZ) inBounds = true;
-              flat.push(clampX(x), clampZ(z));
-            }
-            if (!inBounds || flat.length < 6) continue;
-            if (flatPolygonArea(flat) >= 6500) woodPolys.push(flat);
-          }
-        }
-      }
-
-      // 4. ALL water bodies (lakes, reservoirs, ponds, wide rivers)
+      // 3. Water bodies & major rivers for 2D NavMap (3D water is smoothly draped via splatTex)
       const waterLayer = tile.layers.water;
       if (waterLayer) {
         for (let i = 0; i < waterLayer.length; i++) {
@@ -906,19 +851,18 @@ export class CzechRoadStreamer {
               flat.push(clampX(x), clampZ(z));
             }
             if (!inBounds || flat.length < 6) continue;
-            if (flatPolygonArea(flat) >= 1400) waterPolys.push(flat);
+            if (flatPolygonArea(flat) >= 1800) waterPolys.push(flat);
           }
         }
       }
 
-      // 5. Rivers, canals & notable streams
       const wwLayer = tile.layers.waterway;
       if (wwLayer) {
         for (let i = 0; i < wwLayer.length; i++) {
           const feat = wwLayer.feature(i);
           if (feat.type !== 2) continue;
           const cls = feat.properties.class;
-          if (cls !== 'river' && cls !== 'canal' && cls !== 'stream') continue;
+          if (cls !== 'river' && cls !== 'canal') continue;
           const geom = feat.loadGeometry();
           for (const line of geom) {
             if (!line || line.length < 2) continue;
@@ -931,16 +875,12 @@ export class CzechRoadStreamer {
               flat.push(clampX(x), clampZ(z));
             }
             if (!inBounds || flat.length < 4) continue;
-            if (cls === 'stream') {
-              if (flatPolylineLength(flat) >= 220) streams.push(flat);
-            } else {
-              rivers.push(flat);
-            }
+            rivers.push(flat);
           }
         }
       }
 
-      // 6. Place names & mountain peaks for 2D VFR navigation chart
+      // 4. Place names & mountain peaks for 2D VFR navigation chart
       const placeLayer = tile.layers.place;
       if (placeLayer) {
         for (let i = 0; i < placeLayer.length; i++) {
@@ -977,49 +917,11 @@ export class CzechRoadStreamer {
         }
       }
 
-      // Build unified 3D group for this z=12 tile (high-res terrain + all draped layers!)
+      // Build unified 3D group: 1 smooth draped heatmap terrain mesh (fields, forests, towns, water, snow) + roads/rails!
+      const splatTex = this.buildLandcoverSplatTexture(tile);
+      const { mesh: terrainMesh, mat: terrainMat } = this.buildTileTerrainMesh(item.tx, item.ty, splatTex);
       const tileGroup = new THREE.Group();
-      tileGroup.add(this.buildTileTerrainMesh(item.tx, item.ty));
-
-      if (woodPolys.length > 0) {
-        const pos: number[] = [];
-        for (let i = 0; i < woodPolys.length; i++) appendTriangulatedFlat(woodPolys[i], this.terrain, 0.25, pos);
-        const m = makeLayerMesh(pos, this.forestMat);
-        if (m) tileGroup.add(m);
-      }
-
-      if (resPolys3d.length > 0) {
-        const pos: number[] = [];
-        for (let i = 0; i < resPolys3d.length; i++) appendTriangulatedFlat(resPolys3d[i], this.terrain, 0.35, pos);
-        const m = makeLayerMesh(pos, this.urbanMat);
-        if (m) tileGroup.add(m);
-      }
-
-      if (indPolys3d.length > 0) {
-        const pos: number[] = [];
-        for (let i = 0; i < indPolys3d.length; i++) appendTriangulatedFlat(indPolys3d[i], this.terrain, 0.36, pos);
-        const m = makeLayerMesh(pos, this.industrialMat);
-        if (m) tileGroup.add(m);
-      }
-
-      if (waterPolys.length > 0) {
-        const pos: number[] = [];
-        for (let i = 0; i < waterPolys.length; i++) appendTriangulatedFlat(waterPolys[i], this.terrain, 0.45, pos);
-        const m = makeLayerMesh(pos, this.waterMat);
-        if (m) tileGroup.add(m);
-      }
-
-      if (rivers.length > 0 || streams.length > 0) {
-        const pos: number[] = [];
-        for (let i = 0; i < rivers.length; i++) {
-          appendSmoothRibbon(rivers[i], 13, (x, z) => this.terrain.sampleRawHeight(x, z) + 0.44, pos, 1, 14, 150);
-        }
-        for (let i = 0; i < streams.length; i++) {
-          appendSmoothRibbon(streams[i], 5.5, (x, z) => this.terrain.sampleRawHeight(x, z) + 0.43, pos, 1, 16, 150);
-        }
-        const m = makeLayerMesh(pos, this.riverMat);
-        if (m) tileGroup.add(m);
-      }
+      tileGroup.add(terrainMesh);
 
       if (roads.length > 0) {
         const rdPos: Record<StreamRoadCode, number[]> = {
@@ -1101,6 +1003,8 @@ export class CzechRoadStreamer {
         cx: item.cx,
         cz: item.cz,
         group: tileGroup,
+        splatTex,
+        terrainMat,
         hasDem,
         lastUsedMs: performance.now(),
       });
