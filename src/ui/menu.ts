@@ -87,7 +87,7 @@ export function buildTopBar(
   const firstLabel = presets[0]?.label ?? 'Start';
   container.innerHTML = `
     <div class="bar-group">
-      <span class="brand" title="3D letecký simulátor — Česká republika">CZ SIM</span>
+      <span class="brand" title="Simple Flight Sim 3D">Simple Flight Sim 3D</span>
       <label class="bar-field" title="Letadlo">
         ${ICO_PLANE}
         <select id="sel-aircraft"></select>

@@ -1,7 +1,7 @@
 {
-  "name": "Czech 3D Flight Simulator",
-  "short_name": "CZ Flight Sim",
-  "description": "3D letecký simulátor nad celou Českou republikou s 6-DoF fyzikou, gyroskopickým ovládáním, PAPI, ILS HUD a navigační mapou.",
+  "name": "Simple Flight Sim 3D",
+  "short_name": "Simple Flight Sim 3D",
+  "description": "Simple Flight Sim 3D — 3D letecký simulátor v prohlížeči s 6-DoF fyzikou, autopilotem, letovým plánem, PAPI, ILS HUD a gyroskopickým ovládáním.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
