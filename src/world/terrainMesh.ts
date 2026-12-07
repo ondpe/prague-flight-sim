@@ -219,7 +219,7 @@ export class BaseTerrainWorld {
 
     const mat = new THREE.MeshLambertMaterial({
       vertexColors: true,
-      flatShading: true,
+      flatShading: false,
     });
     attachTileMaskCutout(mat, this.maskUniforms);
 

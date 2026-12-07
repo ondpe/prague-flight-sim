@@ -28,6 +28,7 @@ interface RawBldg {
   cx: number;
   cz: number;
   baseY: number;
+  minGroundY: number;
   w: number;
   d: number;
   h: number;
@@ -116,12 +117,27 @@ export class DynamicCzechBuildingsStreamer {
     polygonOffsetFactor: -4.5,
     polygonOffsetUnits: -4.5,
   });
-  private readonly railSteelMat = new THREE.MeshBasicMaterial({
-    color: '#9fb0c4',
+  private readonly railSteelMat = new THREE.MeshLambertMaterial({
+    color: '#7c8591',
     side: THREE.DoubleSide,
     polygonOffset: true,
-    polygonOffsetFactor: -5.3,
-    polygonOffsetUnits: -5.3,
+    polygonOffsetFactor: -5.2,
+    polygonOffsetUnits: -5.2,
+  });
+  private readonly tramBedMat = new THREE.MeshLambertMaterial({
+    color: '#66686e',
+    flatShading: true,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -4.1,
+    polygonOffsetUnits: -4.1,
+  });
+  private readonly tramRailMat = new THREE.MeshLambertMaterial({
+    color: '#70757d',
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -4.4,
+    polygonOffsetUnits: -4.4,
   });
 
   private readonly dummy = new THREE.Object3D();
@@ -508,9 +524,27 @@ export class DynamicCzechBuildingsStreamer {
 
             const hashH = Math.abs(Math.round(cx * 0.13 + cz * 0.29)) % 8;
             const h = rh >= 4 ? Math.min(160, rh) : footprint > 1400 ? 10 + (hashH % 5) : 7.5 + hashH;
-            const baseY = this.terrain.sampleRawHeight(cx, cz);
+
+            // Hillside terrain heuristic: sample center + 4 footprint corners so hills never swallow houses
+            // and downhill foundations always extend cleanly into the slope (zero floating, zero buried roofs)
+            const cY = this.terrain.sampleRawHeight(cx, cz);
+            const hw = w * 0.42;
+            const hd = d * 0.42;
+            const cosY = Math.cos(yaw);
+            const sinY = Math.sin(yaw);
+            const ux = hw * cosY;
+            const uz = hw * sinY;
+            const vx = -hd * sinY;
+            const vz = hd * cosY;
+            const h1 = this.terrain.sampleRawHeight(cx + ux + vx, cz + uz + vz);
+            const h2 = this.terrain.sampleRawHeight(cx + ux - vx, cz + uz - vz);
+            const h3 = this.terrain.sampleRawHeight(cx - ux + vx, cz - uz + vz);
+            const h4 = this.terrain.sampleRawHeight(cx - ux - vx, cz - uz - vz);
+            const maxGroundY = Math.max(cY, h1, h2, h3, h4);
+            const minGroundY = Math.min(cY, h1, h2, h3, h4);
+
             const score = footprint * 0.45 + h * h * 6;
-            rawBuildings.push({ cx, cz, baseY, w, d, h, yaw, score });
+            rawBuildings.push({ cx, cz, baseY: maxGroundY, minGroundY, w, d, h, yaw, score });
           }
         }
       }
@@ -527,10 +561,11 @@ export class DynamicCzechBuildingsStreamer {
         let maxY = -Infinity;
         for (let k = 0; k < keptCount; k++) {
           const b = rawBuildings[k];
-          const sink = 5;
+          const slopeDrop = Math.min(35, Math.max(0, b.baseY - b.minGroundY));
+          const sink = slopeDrop + 6;
           const totalH = b.h + sink;
           const midY = b.baseY - sink + totalH * 0.5;
-          if (b.baseY < minY) minY = b.baseY;
+          if (b.minGroundY < minY) minY = b.minGroundY;
           if (b.baseY + b.h > maxY) maxY = b.baseY + b.h;
 
           this.dummy.position.set(b.cx, midY, b.cz);
@@ -567,7 +602,7 @@ export class DynamicCzechBuildingsStreamer {
         this.buildingGroup.add(mesh);
       }
 
-      // 2. COMPLETE local streets (minor/residential, service), tramways & rail station yards/sidings
+      // 2. COMPLETE surface local streets (minor/residential, service), tramways & rail station yards/sidings
       let tileInfraGroup: THREE.Group | null = null;
       const trLayer = tile.layers.transportation;
       if (trLayer) {
@@ -575,12 +610,21 @@ export class DynamicCzechBuildingsStreamer {
         const servicePos: number[] = [];
         const railYardPos: number[] = [];
         const railSteelPos: number[] = [];
+        const tramBedPos: number[] = [];
+        const tramRailPos: number[] = [];
 
         for (let i = 0; i < trLayer.length; i++) {
           const feat = trLayer.feature(i);
           if (feat.type !== 2) continue;
-          const cls = feat.properties.class;
-          const serviceTag = feat.properties.service;
+          const props = feat.properties;
+          const cls = props.class;
+          const sub = props.subclass;
+          const serviceTag = props.service;
+
+          // Exclude underground tunnels (metro, Blanka, Strahov, rail tunnels) & subway lines
+          if (props.brunnel === 'tunnel' || sub === 'subway') continue;
+          if (cls === 'transit' && Number(props.layer) < 0) continue;
+
           // Higher tiers (motorway..tertiary, main rail) are already rendered across 57 km at z=12.
           // Here at z=14 we add EVERY residential/village street, industrial access road, tram & rail yard track!
           const isMinor = cls === 'minor';
@@ -614,8 +658,8 @@ export class DynamicCzechBuildingsStreamer {
               appendSmoothRibbon(flat, 3.2, (x, z) => this.terrain.sampleRawHeight(x, z) + 0.64, railYardPos, 0, 10, 95);
               appendSmoothRibbon(flat, 0.9, (x, z) => this.terrain.sampleRawHeight(x, z) + 0.69, railSteelPos, 0, 10, 95);
             } else if (isTram) {
-              appendSmoothRibbon(flat, 2.2, (x, z) => this.terrain.sampleRawHeight(x, z) + 0.62, railYardPos, 0, 10, 95);
-              appendSmoothRibbon(flat, 0.85, (x, z) => this.terrain.sampleRawHeight(x, z) + 0.67, railSteelPos, 0, 10, 95);
+              appendSmoothRibbon(flat, 2.0, (x, z) => this.terrain.sampleRawHeight(x, z) + 0.59, tramBedPos, 0, 10, 95);
+              appendSmoothRibbon(flat, 0.55, (x, z) => this.terrain.sampleRawHeight(x, z) + 0.63, tramRailPos, 0, 10, 95);
             }
           }
         }
@@ -624,12 +668,16 @@ export class DynamicCzechBuildingsStreamer {
         const mService = makeSimpleRibbonMesh(servicePos, this.serviceRoadMat);
         const mYard = makeSimpleRibbonMesh(railYardPos, this.railYardMat);
         const mSteel = makeSimpleRibbonMesh(railSteelPos, this.railSteelMat);
-        if (mMinor || mService || mYard || mSteel) {
+        const mTramBed = makeSimpleRibbonMesh(tramBedPos, this.tramBedMat);
+        const mTramRail = makeSimpleRibbonMesh(tramRailPos, this.tramRailMat);
+        if (mMinor || mService || mYard || mSteel || mTramBed || mTramRail) {
           tileInfraGroup = new THREE.Group();
           if (mMinor) tileInfraGroup.add(mMinor);
           if (mService) tileInfraGroup.add(mService);
           if (mYard) tileInfraGroup.add(mYard);
           if (mSteel) tileInfraGroup.add(mSteel);
+          if (mTramBed) tileInfraGroup.add(mTramBed);
+          if (mTramRail) tileInfraGroup.add(mTramRail);
           this.infraGroup.add(tileInfraGroup);
         }
       }

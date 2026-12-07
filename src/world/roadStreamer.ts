@@ -66,33 +66,85 @@ function flatPolylineLength(flat: number[]): number {
   return len;
 }
 
+function appendSubdividedTri(
+  x0: number,
+  z0: number,
+  x1: number,
+  z1: number,
+  x2: number,
+  z2: number,
+  terrain: TerrainQuery,
+  yOffsetM: number,
+  maxEdgeSq: number,
+  depth: number,
+  outPositions: number[],
+): void {
+  if (depth > 0) {
+    const d01 = (x1 - x0) * (x1 - x0) + (z1 - z0) * (z1 - z0);
+    const d12 = (x2 - x1) * (x2 - x1) + (z2 - z1) * (z2 - z1);
+    const d20 = (x0 - x2) * (x0 - x2) + (z0 - z2) * (z0 - z2);
+    const maxD = Math.max(d01, d12, d20);
+    if (maxD > maxEdgeSq) {
+      if (d01 >= d12 && d01 >= d20) {
+        const mx = (x0 + x1) * 0.5;
+        const mz = (z0 + z1) * 0.5;
+        appendSubdividedTri(x0, z0, mx, mz, x2, z2, terrain, yOffsetM, maxEdgeSq, depth - 1, outPositions);
+        appendSubdividedTri(mx, mz, x1, z1, x2, z2, terrain, yOffsetM, maxEdgeSq, depth - 1, outPositions);
+      } else if (d12 >= d01 && d12 >= d20) {
+        const mx = (x1 + x2) * 0.5;
+        const mz = (z1 + z2) * 0.5;
+        appendSubdividedTri(x0, z0, x1, z1, mx, mz, terrain, yOffsetM, maxEdgeSq, depth - 1, outPositions);
+        appendSubdividedTri(x0, z0, mx, mz, x2, z2, terrain, yOffsetM, maxEdgeSq, depth - 1, outPositions);
+      } else {
+        const mx = (x2 + x0) * 0.5;
+        const mz = (z2 + z0) * 0.5;
+        appendSubdividedTri(x0, z0, x1, z1, mx, mz, terrain, yOffsetM, maxEdgeSq, depth - 1, outPositions);
+        appendSubdividedTri(mx, mz, x1, z1, x2, z2, terrain, yOffsetM, maxEdgeSq, depth - 1, outPositions);
+      }
+      return;
+    }
+  }
+
+  const y0 = terrain.sampleRawHeight(x0, z0) + yOffsetM;
+  const y1 = terrain.sampleRawHeight(x1, z1) + yOffsetM;
+  const y2 = terrain.sampleRawHeight(x2, z2) + yOffsetM;
+
+  const crossY = (x1 - x0) * (z2 - z0) - (z1 - z0) * (x2 - x0);
+  if (crossY < 0) {
+    outPositions.push(x0, y0, z0, x1, y1, z1, x2, y2, z2);
+  } else {
+    outPositions.push(x0, y0, z0, x2, y2, z2, x1, y1, z1);
+  }
+}
+
 function appendTriangulatedFlat(
   flat: number[],
   terrain: TerrainQuery,
   yOffsetM: number,
   outPositions: number[],
+  maxEdgeM = 135,
 ): void {
   if (flat.length < 6) return;
   const tris = earcut(flat);
+  const maxEdgeSq = maxEdgeM * maxEdgeM;
   for (let i = 0; i < tris.length; i += 3) {
     const i0 = tris[i] * 2;
     const i1 = tris[i + 1] * 2;
     const i2 = tris[i + 2] * 2;
 
-    const x0 = flat[i0], z0 = flat[i0 + 1];
-    const x1 = flat[i1], z1 = flat[i1 + 1];
-    const x2 = flat[i2], z2 = flat[i2 + 1];
-
-    const y0 = terrain.sampleRawHeight(x0, z0) + yOffsetM;
-    const y1 = terrain.sampleRawHeight(x1, z1) + yOffsetM;
-    const y2 = terrain.sampleRawHeight(x2, z2) + yOffsetM;
-
-    const crossY = (x1 - x0) * (z2 - z0) - (z1 - z0) * (x2 - x0);
-    if (crossY < 0) {
-      outPositions.push(x0, y0, z0, x1, y1, z1, x2, y2, z2);
-    } else {
-      outPositions.push(x0, y0, z0, x2, y2, z2, x1, y1, z1);
-    }
+    appendSubdividedTri(
+      flat[i0],
+      flat[i0 + 1],
+      flat[i1],
+      flat[i1 + 1],
+      flat[i2],
+      flat[i2 + 1],
+      terrain,
+      yOffsetM,
+      maxEdgeSq,
+      4,
+      outPositions,
+    );
   }
 }
 
@@ -150,7 +202,9 @@ export class CzechRoadStreamer {
     StreamRoadCode,
     { halfW: number; yOff: number; smoothIters: number; minSegM: number; mat: THREE.Material }
   >;
-  private readonly railTrackMat: THREE.MeshBasicMaterial;
+  private readonly railTrackMat: THREE.MeshLambertMaterial;
+  private readonly tramTrackMat: THREE.MeshLambertMaterial;
+  private readonly hwyMedianMat: THREE.MeshLambertMaterial;
 
   private readonly loaded = new Map<string, LoadedWorldTile>();
   private readonly pending = new Set<string>();
@@ -169,8 +223,8 @@ export class CzechRoadStreamer {
     // High-res z=12 (~6.3 km/tile): 7×7 (~44 km) on mobile, 9×9 (~57 km) on desktop
     this.radiusTiles = isTouch ? 3 : 4;
     this.maxCachedTiles = isTouch ? 72 : 144;
-    // 96×96 (~65 m triangles) on desktop, 64×64 (~98 m) on mobile
-    this.meshDivs = isTouch ? 64 : 96;
+    // 112×112 (~56 m smooth-shaded triangles) on desktop, 64×64 (~98 m) on mobile
+    this.meshDivs = isTouch ? 64 : 112;
 
     this.demCanvas = document.createElement('canvas');
     this.demCanvas.width = DEM_RES;
@@ -179,32 +233,32 @@ export class CzechRoadStreamer {
 
     this.terrainMat = new THREE.MeshLambertMaterial({
       vertexColors: true,
-      flatShading: true,
+      flatShading: false,
     });
     this.forestMat = new THREE.MeshLambertMaterial({
       color: '#3d6438',
-      flatShading: true,
+      flatShading: false,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
     });
     this.urbanMat = new THREE.MeshLambertMaterial({
       color: '#b79983',
-      flatShading: true,
+      flatShading: false,
       polygonOffset: true,
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2,
     });
     this.industrialMat = new THREE.MeshLambertMaterial({
       color: '#9b9fa8',
-      flatShading: true,
+      flatShading: false,
       polygonOffset: true,
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2,
     });
     this.waterMat = new THREE.MeshPhongMaterial({
       color: '#2e74ad',
-      flatShading: true,
+      flatShading: false,
       shininess: 36,
       specular: new THREE.Color('#75a8cc'),
       polygonOffset: true,
@@ -213,7 +267,7 @@ export class CzechRoadStreamer {
     });
     this.riverMat = new THREE.MeshPhongMaterial({
       color: '#347ab3',
-      flatShading: true,
+      flatShading: false,
       shininess: 30,
       specular: new THREE.Color('#75a8cc'),
       side: THREE.DoubleSide,
@@ -307,17 +361,17 @@ export class CzechRoadStreamer {
         }),
       },
       tr: {
-        halfW: 2.8,
-        yOff: 0.74,
+        halfW: 2.3,
+        yOff: 0.64,
         smoothIters: 0,
         minSegM: 12,
         mat: new THREE.MeshLambertMaterial({
-          color: '#5d5752',
+          color: '#66686e',
           flatShading: true,
           side: THREE.DoubleSide,
           polygonOffset: true,
-          polygonOffsetFactor: -4.6,
-          polygonOffsetUnits: -4.6,
+          polygonOffsetFactor: -4.2,
+          polygonOffsetUnits: -4.2,
         }),
       },
       r: {
@@ -335,8 +389,22 @@ export class CzechRoadStreamer {
         }),
       },
     };
-    this.railTrackMat = new THREE.MeshBasicMaterial({
-      color: '#a3b1c2',
+    this.railTrackMat = new THREE.MeshLambertMaterial({
+      color: '#7c8591',
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -5.4,
+      polygonOffsetUnits: -5.4,
+    });
+    this.tramTrackMat = new THREE.MeshLambertMaterial({
+      color: '#70757d',
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -4.5,
+      polygonOffsetUnits: -4.5,
+    });
+    this.hwyMedianMat = new THREE.MeshLambertMaterial({
+      color: '#868e99',
       side: THREE.DoubleSide,
       polygonOffset: true,
       polygonOffsetFactor: -5.6,
@@ -398,12 +466,39 @@ export class CzechRoadStreamer {
       this.demCtx.drawImage(bitmap, 0, 0, DEM_RES, DEM_RES);
       bitmap.close();
       const rgba = this.demCtx.getImageData(0, 0, DEM_RES, DEM_RES).data;
-      const out = new Float32Array(DEM_RES * DEM_RES);
-      for (let i = 0; i < out.length; i++) {
+      let cur = new Float32Array(DEM_RES * DEM_RES);
+      for (let i = 0; i < cur.length; i++) {
         const o = i * 4;
-        out[i] = rgba[o] * 256 + rgba[o + 1] + rgba[o + 2] / 256 - 32768;
+        cur[i] = rgba[o] * 256 + rgba[o + 1] + rgba[o + 2] / 256 - 32768;
       }
-      return out;
+
+      // 2 gentle 3×3 binomial smoothing passes on interior pixels (1-px border untouched for seamless tile seams)
+      let tmp = new Float32Array(cur.length);
+      for (let pass = 0; pass < 2; pass++) {
+        tmp.set(cur);
+        for (let y = 1; y < DEM_RES - 1; y++) {
+          const row = y * DEM_RES;
+          const up = row - DEM_RES;
+          const dn = row + DEM_RES;
+          for (let x = 1; x < DEM_RES - 1; x++) {
+            tmp[row + x] =
+              (cur[up + x - 1] +
+                2 * cur[up + x] +
+                cur[up + x + 1] +
+                2 * cur[row + x - 1] +
+                4 * cur[row + x] +
+                2 * cur[row + x + 1] +
+                cur[dn + x - 1] +
+                2 * cur[dn + x] +
+                cur[dn + x + 1]) *
+              0.0625;
+          }
+        }
+        const swap = cur;
+        cur = tmp;
+        tmp = swap;
+      }
+      return cur;
     } catch {
       return null;
     }
@@ -677,13 +772,19 @@ export class CzechRoadStreamer {
       const clampX = (x: number) => Math.max(-halfSizeX, Math.min(halfSizeX, Math.round(x)));
       const clampZ = (z: number) => Math.max(-halfSizeZ, Math.min(halfSizeZ, Math.round(z)));
 
-      // 1. COMPLETE regional road & rail infrastructure (motorway..tertiary, minor/service, ALL railways & trams)
+      // 1. COMPLETE surface road & rail infrastructure (skip underground tunnels & Prague metro/subway!)
       const tr = tile.layers.transportation;
       if (tr) {
         for (let i = 0; i < tr.length; i++) {
           const feat = tr.feature(i);
           if (feat.type !== 2) continue;
-          const cls = feat.properties.class;
+          const props = feat.properties;
+          const cls = props.class;
+          const sub = props.subclass;
+          // Exclude underground tunnels (Blanka, Strahov, rail tunnels) & metro/subway lines
+          if (props.brunnel === 'tunnel' || sub === 'subway') continue;
+          if (cls === 'transit' && Number(props.layer) < 0) continue;
+
           let code: StreamRoadCode | null = null;
           if (cls === 'motorway') code = 'm';
           else if (cls === 'trunk') code = 't';
@@ -933,6 +1034,7 @@ export class CzechRoadStreamer {
         };
         const hwyMedianPos: number[] = [];
         const railAxisPos: number[] = [];
+        const tramAxisPos: number[] = [];
 
         for (let i = 0; i < roads.length; i++) {
           const rd = roads[i];
@@ -969,9 +1071,9 @@ export class CzechRoadStreamer {
           } else if (rd.c === 'tr') {
             appendSmoothRibbon(
               rd.p,
-              0.9,
-              (x, z) => this.terrain.sampleRawHeight(x, z) + tier.yOff + 0.05,
-              railAxisPos,
+              0.55,
+              (x, z) => this.terrain.sampleRawHeight(x, z) + tier.yOff + 0.04,
+              tramAxisPos,
               0,
               12,
               140,
@@ -983,10 +1085,12 @@ export class CzechRoadStreamer {
           const m = makeLayerMesh(rdPos[key], this.roadTiers[key].mat);
           if (m) tileGroup.add(m);
         }
-        const hwyMesh = makeLayerMesh(hwyMedianPos, this.railTrackMat);
+        const hwyMesh = makeLayerMesh(hwyMedianPos, this.hwyMedianMat);
         if (hwyMesh) tileGroup.add(hwyMesh);
         const railMesh = makeLayerMesh(railAxisPos, this.railTrackMat);
         if (railMesh) tileGroup.add(railMesh);
+        const tramMesh = makeLayerMesh(tramAxisPos, this.tramTrackMat);
+        if (tramMesh) tileGroup.add(tramMesh);
       }
 
       this.group.add(tileGroup);
