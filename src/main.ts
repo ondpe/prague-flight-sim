@@ -118,6 +118,7 @@ function buildPresets(meta: RegionMetadata, airports: AirportData[], ilsStations
     ['LKPD', '27', 'LKPD Pardubice • Vzlet'],
     ['LKKV', '29', 'LKKV K. Vary • Vzlet'],
     ['LKVO', '10', 'LKVO Vodochody • Vzlet'],
+    ['LKSZ', '33L', 'LKSZ Sazená • Vzlet'],
     ['LKLT', '', 'LKLT Letňany • Vzlet'],
     ['LKTC', '', 'LKTC Točná • Vzlet'],
   ] as const) {
@@ -375,6 +376,7 @@ async function bootstrap(): Promise<void> {
     autopilot.disengage();
     flightPlan.setOrigin(`${airport.icao} ${end.ident}`, startX, startZ);
     flightPlan.resetProgress();
+    topBarHandle?.setStartLabel(`${airport.icao} ${end.ident} • Vzlet`);
     syncFlightPlanUi();
     navMap?.clearTrail();
   };
@@ -408,6 +410,7 @@ async function bootstrap(): Promise<void> {
     const originLabel = preset.label.split('•')[0].split('—')[0].trim();
     flightPlan.setOrigin(originLabel, preset.x, preset.z);
     flightPlan.resetProgress();
+    topBarHandle?.setStartLabel(preset.label);
     syncFlightPlanUi();
   };
 
@@ -516,7 +519,7 @@ async function bootstrap(): Promise<void> {
     },
   });
 
-  topBarHandle = buildTopBar(topBarEl, AIRCRAFT_LIST, presets, ilsStations, weather.state, {
+  topBarHandle = buildTopBar(topBarEl, AIRCRAFT_LIST, presets, airports, ilsStations, weather.state, {
     onAircraftChange: (id) => {
       const next = AIRCRAFT_LIST.find((a) => a.id === id);
       if (!next) return;
@@ -535,6 +538,9 @@ async function bootstrap(): Promise<void> {
     onPresetChange: (presetId) => {
       const p = presets.find((x) => x.id === presetId);
       if (p) applyPreset(p);
+    },
+    onSelectRunwayThreshold: (airport, runway, end) => {
+      placeOnRunwayThreshold(airport, runway, end);
     },
     onIlsChange: (ilsId) => {
       activeIls = ilsId ? ilsStations.find((s) => s.id === ilsId) ?? null : null;

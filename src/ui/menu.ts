@@ -1,5 +1,5 @@
 import type { AircraftSpec } from '../aircraft/types';
-import type { BuildingMode, IlsStation } from '../world/types';
+import type { AirportData, BuildingMode, IlsStation, RunwayData, RunwayEndData } from '../world/types';
 import type { ParsedMetar } from '../world/metar';
 import type { PerformanceStats } from '../world/terrainMesh';
 import { WEATHER_PRESETS, type WeatherState } from '../world/weather';
@@ -20,6 +20,7 @@ export interface StartPreset {
 export interface TopBarCallbacks {
   onAircraftChange: (id: string) => void;
   onPresetChange: (presetId: string) => void;
+  onSelectRunwayThreshold: (airport: AirportData, runway: RunwayData, end: RunwayEndData) => void;
   onIlsChange: (ilsId: string | null) => void;
   onHudToggle: (visible: boolean) => void;
   onAutoYawToggle: (enabled: boolean) => void;
@@ -49,6 +50,14 @@ const ICO_HELP = `<svg class="ui-ico" viewBox="0 0 24 24"><circle cx="12" cy="12
 const ICO_CLOSE = `<svg class="ui-ico" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>`;
 const ICO_LIVE = `<svg class="ui-ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>`;
 
+function normalizeSearch(s: string): string {
+  return s
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
 function formatTime(hours: number): string {
   const totalMin = Math.floor((((hours % 24) + 24) % 24) * 60);
   const hh = String(Math.floor(totalMin / 60)).padStart(2, '0');
@@ -60,10 +69,12 @@ export function buildTopBar(
   container: HTMLElement,
   aircraftList: AircraftSpec[],
   presets: StartPreset[],
+  airports: AirportData[],
   ilsStations: IlsStation[],
   initialWeather: WeatherState,
   callbacks: TopBarCallbacks,
 ): {
+  setStartLabel: (label: string) => void;
   setIlsValue: (id: string | null) => void;
   setPauseBanner: (paused: boolean) => void;
   setNavMapActive: (open: boolean) => void;
@@ -73,6 +84,7 @@ export function buildTopBar(
   setApStatus: (available: boolean, engaged: boolean) => void;
   updateWeatherLabel: (state: WeatherState, perf?: PerformanceStats) => void;
 } {
+  const firstLabel = presets[0]?.label ?? 'Start';
   container.innerHTML = `
     <div class="bar-group">
       <span class="brand" title="3D letecký simulátor — Česká republika">CZ SIM</span>
@@ -80,10 +92,11 @@ export function buildTopBar(
         ${ICO_PLANE}
         <select id="sel-aircraft"></select>
       </label>
-      <label class="bar-field" title="Startovní pozice">
+      <button id="btn-start" type="button" class="bar-btn start-btn" title="Místo startu — předvolby a vyhledávání všech prahů drah">
         ${ICO_PIN}
-        <select id="sel-preset"></select>
-      </label>
+        <span id="btn-start-txt">${firstLabel}</span>
+        <span class="start-caret">▾</span>
+      </button>
       <label class="bar-field" title="Naladění ILS">
         ${ICO_ILS}
         <select id="sel-ils"></select>
@@ -106,6 +119,7 @@ export function buildTopBar(
   document.getElementById('pause-banner')?.remove();
   document.getElementById('help-modal')?.remove();
   document.getElementById('weather-modal')?.remove();
+  document.getElementById('start-modal')?.remove();
 
   const pauseBanner = document.createElement('button');
   pauseBanner.id = 'pause-banner';
@@ -253,16 +267,174 @@ export function buildTopBar(
     callbacks.onAircraftChange(selAircraft.value);
   });
 
-  const selPreset = container.querySelector('#sel-preset') as HTMLSelectElement;
-  for (const p of presets) {
-    const opt = document.createElement('option');
-    opt.value = p.id;
-    opt.textContent = p.label;
-    selPreset.appendChild(opt);
+  const btnStart = container.querySelector('#btn-start') as HTMLButtonElement;
+  const btnStartTxt = container.querySelector('#btn-start-txt') as HTMLElement;
+
+  const startModal = document.createElement('div');
+  startModal.id = 'start-modal';
+  startModal.className = 'help-modal hidden';
+  startModal.innerHTML = `
+    <div class="help-card start-card">
+      <div class="help-header">
+        <strong>Místo startu</strong>
+        <button id="btn-start-close" class="bar-btn icon-btn" title="Zavřít [Esc]">${ICO_CLOSE}</button>
+      </div>
+      <input
+        id="start-search"
+        class="start-search"
+        type="search"
+        placeholder="Hledat ICAO, letiště nebo dráhu (např. LKSZ, Sazená, LKPR 24, 33L)…"
+        autocomplete="off"
+        spellcheck="false"
+      />
+      <div id="start-list" class="start-list"></div>
+    </div>
+  `;
+  document.body.appendChild(startModal);
+
+  const startSearchInput = startModal.querySelector('#start-search') as HTMLInputElement;
+  const startListEl = startModal.querySelector('#start-list') as HTMLElement;
+  const btnStartClose = startModal.querySelector('#btn-start-close') as HTMLButtonElement;
+
+  interface IndexedThreshold {
+    airport: AirportData;
+    runway: RunwayData;
+    end: RunwayEndData;
+    label: string;
+    sub: string;
+    searchText: string;
+    hasIls: boolean;
   }
-  selPreset.addEventListener('change', () => {
-    selPreset.blur();
-    callbacks.onPresetChange(selPreset.value);
+
+  const indexedPresets = presets.map((p) => ({
+    preset: p,
+    searchText: normalizeSearch(`${p.label} ${p.id}`),
+  }));
+
+  const indexedThresholds: IndexedThreshold[] = [];
+  for (const ap of airports) {
+    for (const r of ap.runways) {
+      const surfCz = r.surface === 'grass' ? 'tráva' : 'asfalt';
+      for (const end of r.ends) {
+        const ilsTxt = end.ils ? `ILS ${end.ils.freqMhz.toFixed(2)}` : '';
+        const label = `${ap.icao} ${end.ident}`;
+        const sub = `${ap.name} · ${Math.round(r.lengthM)} m ${surfCz}${ilsTxt ? ` · ${ilsTxt}` : ''}`;
+        indexedThresholds.push({
+          airport: ap,
+          runway: r,
+          end,
+          label,
+          sub,
+          hasIls: Boolean(end.ils),
+          searchText: normalizeSearch(`${ap.icao} ${end.ident} rwy ${r.id} ${ap.name} ${surfCz} ${ilsTxt}`),
+        });
+      }
+    }
+  }
+  indexedThresholds.sort((a, b) => a.label.localeCompare(b.label, 'cs'));
+
+  const closeStartModal = () => {
+    startModal.classList.add('hidden');
+  };
+
+  let firstMatchAction: (() => void) | null = null;
+
+  const renderStartList = (rawQuery: string) => {
+    const q = normalizeSearch(rawQuery);
+    const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+    const matches = (haystack: string) => tokens.every((t) => haystack.includes(t));
+
+    const matchedPresets = tokens.length === 0 ? indexedPresets : indexedPresets.filter((x) => matches(x.searchText));
+    const matchedThresholds =
+      tokens.length === 0 ? indexedThresholds : indexedThresholds.filter((x) => matches(x.searchText));
+
+    startListEl.innerHTML = '';
+    firstMatchAction = null;
+
+    if (matchedPresets.length > 0) {
+      const hdr = document.createElement('div');
+      hdr.className = 'start-group-title';
+      hdr.textContent = `Předvolby (${matchedPresets.length})`;
+      startListEl.appendChild(hdr);
+
+      for (const item of matchedPresets) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'start-item';
+        const tag = item.preset.airborne ? 'vzduch' : 'vzlet';
+        btn.innerHTML = `<span class="start-item-main">${item.preset.label}</span><span class="start-badge">${tag}</span>`;
+        const run = () => {
+          btnStartTxt.textContent = item.preset.label;
+          closeStartModal();
+          callbacks.onPresetChange(item.preset.id);
+        };
+        if (!firstMatchAction) firstMatchAction = run;
+        btn.addEventListener('click', run);
+        startListEl.appendChild(btn);
+      }
+    }
+
+    if (matchedThresholds.length > 0) {
+      const hdr = document.createElement('div');
+      hdr.className = 'start-group-title';
+      hdr.textContent = `Všechny prahy drah (${matchedThresholds.length})`;
+      startListEl.appendChild(hdr);
+
+      const frag = document.createDocumentFragment();
+      for (const t of matchedThresholds) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'start-item';
+        const ilsBadge = t.hasIls ? '<span class="start-badge ils">ILS</span>' : '';
+        btn.innerHTML = `
+          <span class="start-item-col">
+            <span class="start-item-main">${t.label}</span>
+            <span class="start-item-sub">${t.sub}</span>
+          </span>
+          ${ilsBadge}
+        `;
+        const run = () => {
+          btnStartTxt.textContent = `${t.airport.icao} ${t.end.ident} • Vzlet`;
+          closeStartModal();
+          callbacks.onSelectRunwayThreshold(t.airport, t.runway, t.end);
+        };
+        if (!firstMatchAction) firstMatchAction = run;
+        btn.addEventListener('click', run);
+        frag.appendChild(btn);
+      }
+      startListEl.appendChild(frag);
+    }
+
+    if (matchedPresets.length === 0 && matchedThresholds.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'start-empty';
+      empty.textContent = 'Žádný práh dráhy neodpovídá hledání.';
+      startListEl.appendChild(empty);
+    }
+  };
+
+  btnStart.addEventListener('click', () => {
+    btnStart.blur();
+    startSearchInput.value = '';
+    renderStartList('');
+    startModal.classList.remove('hidden');
+    requestAnimationFrame(() => startSearchInput.focus());
+  });
+  btnStartClose.addEventListener('click', closeStartModal);
+  startModal.addEventListener('click', (e) => {
+    if (e.target === startModal) closeStartModal();
+  });
+  startSearchInput.addEventListener('input', () => {
+    renderStartList(startSearchInput.value);
+  });
+  startSearchInput.addEventListener('keydown', (e) => {
+    if (e.code === 'Enter' && firstMatchAction) {
+      e.preventDefault();
+      firstMatchAction();
+    } else if (e.code === 'Escape') {
+      e.preventDefault();
+      closeStartModal();
+    }
   });
 
   const selIls = container.querySelector('#sel-ils') as HTMLSelectElement;
@@ -491,10 +663,14 @@ export function buildTopBar(
     if (e.code === 'Escape') {
       if (!helpModal.classList.contains('hidden')) closeHelp();
       if (!weatherModal.classList.contains('hidden')) closeWeather();
+      if (!startModal.classList.contains('hidden')) closeStartModal();
     }
   });
 
   return {
+    setStartLabel(label: string) {
+      btnStartTxt.textContent = label;
+    },
     setIlsValue(id: string | null) {
       selIls.value = id ?? '';
     },
