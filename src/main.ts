@@ -461,6 +461,19 @@ async function bootstrap(): Promise<void> {
     atcPanel?.sync();
   };
 
+  const SIM_RATES = [1, 2, 4] as const;
+  let simRate: (typeof SIM_RATES)[number] = 1;
+
+  const setSimRate = (rate: (typeof SIM_RATES)[number]) => {
+    simRate = rate;
+    topBarHandle?.setSimRate(simRate);
+  };
+
+  const cycleSimRate = () => {
+    const nextIdx = (SIM_RATES.indexOf(simRate) + 1) % SIM_RATES.length;
+    setSimRate(SIM_RATES[nextIdx]);
+  };
+
   const controls = new FlightControls(renderer.domElement, {
     onPauseToggle: togglePause,
     onReset: () => applyPreset(currentPreset),
@@ -475,6 +488,7 @@ async function bootstrap(): Promise<void> {
       topBarHandle?.setHudActive(hud.visible);
     },
     onAtcConfirm: handleAtcConfirm,
+    onSimRateCycle: cycleSimRate,
     onPointerLockChange: (locked) => {
       pointerHintEl.classList.toggle('locked', locked);
     },
@@ -628,6 +642,7 @@ async function bootstrap(): Promise<void> {
     },
     onMobileToggle: () => mobileCtrl.toggle(),
     onApPanelToggle: () => apPanel.toggleOpen(),
+    onSimRateCycle: cycleSimRate,
     onPauseToggle: togglePause,
   });
 
@@ -769,10 +784,13 @@ async function bootstrap(): Promise<void> {
     const aglM = Math.max(0, fdm.position.y - groundAtAc);
     const wind = weather.sampleWind(fdm.position.x, fdm.position.y, fdm.position.z, aglM);
 
+    const simDt = paused ? 0 : frameDt * simRate;
+
     if (!paused) {
       controls.update(frameDt, fdm.onGround);
-      accumulator += frameDt;
-      while (accumulator >= FIXED_DT) {
+      accumulator += simDt;
+      let subSteps = 0;
+      while (accumulator >= FIXED_DT && subSteps < 28) {
         if (flightPlan.updatePosition(fdm.position.x, fdm.position.z)) {
           syncFlightPlanUi();
         }
@@ -785,13 +803,16 @@ async function bootstrap(): Promise<void> {
         }
         fdm.step(FIXED_DT, controls.state, terrain, wind);
         accumulator -= FIXED_DT;
+        subSteps++;
       }
+      if (subSteps >= 28) accumulator = 0;
     }
 
     // Trigger crash modal, audio thud & brief camera shake once on impact
     if (fdm.crashed && !crashShown && fdm.crashReport) {
       crashShown = true;
       crashShakeSec = 0.4;
+      if (simRate !== 1) setSimRate(1);
       if (controls.pointerLocked) document.exitPointerLock?.();
       audio.playCrash();
       const r = fdm.crashReport;
@@ -827,7 +848,7 @@ async function bootstrap(): Promise<void> {
     hud.setLookFade(1 - Math.max(0, Math.min(1, (lookOffRad - 0.1) / 0.28)));
     skyDome.position.copy(eyePos);
 
-    weather.update(paused ? 0 : frameDt, eyePos, fdm.velocity);
+    weather.update(simDt, eyePos, fdm.velocity);
     const nightFactor = weather.getNightFactor();
     hud.setNightMode(nightFactor >= 0.35);
     airportsWorld.updatePapi(fdm.position);
@@ -835,14 +856,14 @@ async function bootstrap(): Promise<void> {
     landmarks.update(nightFactor, now * 0.001);
     const effVisM = weather.getEffectiveVisibilityM();
     dynamicBuildings.update(rawDt, eyePos, aglM, effVisM, fdm.velocity.x, fdm.velocity.z);
-    nightWorld.update(paused ? 0 : frameDt, eyePos, nightFactor, weather.getFogDensity());
+    nightWorld.update(simDt, eyePos, nightFactor, weather.getFogDensity());
     roadStreamer.update(fdm.position.x, fdm.position.z, fdm.velocity.x, fdm.velocity.z);
 
     const telemetry = fdm.getTelemetry(terrain, controls.state, wind);
     if (!paused) {
       const activeNavLeg = flightPlan.getActiveLeg(fdm.position.x, fdm.position.z);
       atc.update(
-        frameDt,
+        simDt,
         fdm.position.x,
         fdm.position.z,
         telemetry,

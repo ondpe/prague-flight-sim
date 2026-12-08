@@ -8,6 +8,7 @@ export interface ControlCallbacks {
   onApToggle?: () => void;
   onHudToggle?: () => void;
   onAtcConfirm?: () => void;
+  onSimRateCycle?: () => void;
   isAutopilotEngaged?: () => boolean;
 }
 
@@ -204,6 +205,7 @@ export class FlightControls {
 
       if (
         code === 'Space' ||
+        code === 'Tab' ||
         code === 'ArrowUp' ||
         code === 'ArrowDown' ||
         code === 'ArrowLeft' ||
@@ -213,6 +215,12 @@ export class FlightControls {
       }
 
       if (e.repeat) return;
+
+      // Tab: cycle simulation time rate (1x -> 2x -> 4x -> 1x)
+      if (code === 'Tab') {
+        this.callbacks.onSimRateCycle?.();
+        return;
+      }
 
       // M: toggle mouse joystick control (Pointer Lock ON/OFF)
       if (code === 'KeyM') {

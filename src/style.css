@@ -1310,6 +1310,12 @@ body.mobile-mode.mobile-bar-open .mob-side {
   letter-spacing: 0.05em;
 }
 
+.simrate-btn.active {
+  background: rgba(245, 158, 11, 0.24);
+  border-color: rgba(251, 191, 36, 0.65);
+  color: #fde68a;
+}
+
 body.mobile-mode .ap-top-btn {
   height: 42px;
   min-width: 44px;

@@ -34,6 +34,7 @@ export interface TopBarCallbacks {
   onBuildingModeChange: (mode: BuildingMode) => void;
   onMobileToggle: () => boolean;
   onApPanelToggle: () => void;
+  onSimRateCycle: () => void;
   onPauseToggle: () => void;
 }
 
@@ -84,6 +85,7 @@ export function buildTopBar(
   setMobileActive: (on: boolean) => void;
   setAudioActive: (on: boolean) => void;
   setApStatus: (available: boolean, engaged: boolean) => void;
+  setSimRate: (rate: number) => void;
   updateWeatherLabel: (state: WeatherState, perf?: PerformanceStats) => void;
 } {
   const firstLabel = presets[0]?.label ?? 'Start';
@@ -107,6 +109,7 @@ export function buildTopBar(
     <div class="bar-group">
       <button id="btn-nav" class="bar-btn icon-btn" title="Navigační mapa [N]">${ICO_MAP}</button>
       <button id="btn-ap" class="bar-btn ap-top-btn" title="Autopilot (HDG / ALT / ILS) [Z]">AP</button>
+      <button id="btn-simrate" class="bar-btn ap-top-btn simrate-btn" title="Rychlost simulace (1× / 2× / 4×) [Tab]">1×</button>
       <button id="btn-weather" class="bar-btn wx-btn" title="Počasí, dohled, výkon a čas dne">${ICO_WX}<span id="btn-weather-txt">${initialWeather.level} · ${formatTime(initialWeather.timeHours)}</span></button>
       <button id="btn-mobile" class="bar-btn icon-btn" title="Mobilní / gyroskopický kokpit">${ICO_MOBILE}</button>
       <button id="btn-hud" class="bar-btn icon-btn active" title="HUD displej [H]">${ICO_HUD}</button>
@@ -157,6 +160,7 @@ export function buildTopBar(
         <div><b>B</b></div><div>Speed brakes / spoilery (RET → ARM → EXT)</div>
         <div><b>Z</b></div><div>Autopilot zap / vyp</div>
         <div><b>T</b></div><div>Rádio / ATC — potvrdit pokyn nebo přeladit frekvenci</div>
+        <div><b>Tab</b></div><div>Rychlost simulace (1× / 2× / 4×)</div>
         <div><b>, / .</b></div><div>Levá / pravá brzda</div>
         <div><b>Mezerník</b></div><div>Parkovací brzda</div>
         <div><b>P / Backspace</b></div><div>Pauza / Reset</div>
@@ -632,6 +636,12 @@ export function buildTopBar(
     callbacks.onApPanelToggle();
   });
 
+  const btnSimRate = container.querySelector('#btn-simrate') as HTMLButtonElement;
+  btnSimRate.addEventListener('click', () => {
+    btnSimRate.blur();
+    callbacks.onSimRateCycle();
+  });
+
   const btnMobile = container.querySelector('#btn-mobile') as HTMLButtonElement;
   btnMobile.addEventListener('click', () => {
     const on = callbacks.onMobileToggle();
@@ -727,6 +737,11 @@ export function buildTopBar(
           ? 'Autopilot AKTIVNÍ — klik otevře panel [Z]'
           : 'Autopilot (HDG / ALT / ILS) [Z]'
         : 'Toto letadlo nemá autopilota';
+    },
+    setSimRate(rate: number) {
+      btnSimRate.textContent = `${rate}×`;
+      btnSimRate.classList.toggle('active', rate > 1);
+      btnSimRate.title = `Rychlost simulace ${rate}× (klik nebo [Tab] přepíná 1× / 2× / 4×)`;
     },
     updateWeatherLabel(state: WeatherState, perf?: PerformanceStats) {
       const prefix = state.liveMetar ? 'LIVE' : String(state.level);
