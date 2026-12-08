@@ -148,8 +148,8 @@ export class CzechRoadStreamer {
     this.demCtx = this.demCanvas.getContext('2d', { willReadFrequently: true })!;
 
     this.splatCanvas = document.createElement('canvas');
-    this.splatCanvas.width = SPLAT_RES;
-    this.splatCanvas.height = SPLAT_RES;
+    this.splatCanvas.width = SPLAT_RES + SPLAT_PAD * 2;
+    this.splatCanvas.height = SPLAT_RES + SPLAT_PAD * 2;
     this.splatCtx = this.splatCanvas.getContext('2d', { willReadFrequently: true })!;
 
     this.roadTiers = {
@@ -404,14 +404,19 @@ export class CzechRoadStreamer {
         const fill = colorForClass(feat.properties.class);
         if (!fill) continue;
         const scale = S / feat.extent;
+        const mapCoord = (v: number) => {
+          if (v <= 0) return Math.min(0, P + v * scale);
+          if (v >= feat.extent) return Math.max(FULL, P + v * scale);
+          return P + v * scale;
+        };
         const geom = feat.loadGeometry();
         ctx.fillStyle = fill;
         ctx.beginPath();
         for (const ring of geom) {
           if (!ring || ring.length < 3) continue;
-          ctx.moveTo(P + ring[0].x * scale, P + ring[0].y * scale);
+          ctx.moveTo(mapCoord(ring[0].x), mapCoord(ring[0].y));
           for (let k = 1; k < ring.length; k++) {
-            ctx.lineTo(P + ring[k].x * scale, P + ring[k].y * scale);
+            ctx.lineTo(mapCoord(ring[k].x), mapCoord(ring[k].y));
           }
           ctx.closePath();
         }
