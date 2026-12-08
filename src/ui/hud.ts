@@ -18,6 +18,7 @@ export class FlightHud {
   private readonly svg: SVGSVGElement;
   visible = true;
   private lookFade = 1;
+  private nightMode = false;
 
   private pitchGroup!: SVGGElement;
   private bankPointer!: SVGPolygonElement;
@@ -56,6 +57,12 @@ export class FlightHud {
   setVisible(v: boolean): void {
     this.visible = v;
     this.applyOpacity();
+  }
+
+  setNightMode(night: boolean): void {
+    if (this.nightMode === night) return;
+    this.nightMode = night;
+    this.svg.classList.toggle('hud-night', night);
   }
 
   setLookFade(factor: number): void {

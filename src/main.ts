@@ -12,12 +12,14 @@ import type { AircraftSpec } from './aircraft/types';
 import { EngineAudio } from './audio/engineSound';
 import { FlightControls } from './input/controls';
 import { detectTouchDevice, MobileFlightController } from './input/mobileControls';
+import { AtcSystem } from './nav/atc';
 import { AutopilotController } from './nav/autopilot';
 import { FlightPlanManager } from './nav/flightPlan';
 import { buildIlsStations, computeIlsReading } from './nav/ils';
 import { DEG_TO_RAD, FT_TO_M, KT_TO_MPS, M_TO_NM, RAD_TO_DEG } from './physics/atmosphere';
 import { FlightDynamicsModel } from './physics/fdm';
 import { TerrainQuery } from './physics/terrainQuery';
+import { AtcPanel } from './ui/atcUi';
 import { AutopilotPanel } from './ui/autopilotUi';
 import { FlightHud } from './ui/hud';
 import { InstrumentPanel } from './ui/instruments';
@@ -308,6 +310,8 @@ async function bootstrap(): Promise<void> {
   const fdm = new FlightDynamicsModel(currentSpec);
   const autopilot = new AutopilotController(currentSpec);
   const flightPlan = new FlightPlanManager();
+  const atc = new AtcSystem(airports);
+  atc.setAircraft(currentSpec.id);
   const audio = new EngineAudio();
   const instruments = new InstrumentPanel(instrumentsEl, currentSpec);
   const hud = new FlightHud(hudSvg);
@@ -315,6 +319,7 @@ async function bootstrap(): Promise<void> {
   let topBarHandle!: ReturnType<typeof buildTopBar>;
   let mobileCtrl!: MobileFlightController;
   let apPanel!: AutopilotPanel;
+  let atcPanel!: AtcPanel;
 
   const syncApUi = () => {
     topBarHandle?.setApStatus(autopilot.state.available, autopilot.state.engaged);
@@ -324,6 +329,12 @@ async function bootstrap(): Promise<void> {
   const syncFlightPlanUi = () => {
     navMap?.setFlightPlan(flightPlan.getSnapshot());
     syncApUi();
+  };
+
+  const resetAtcForCurrentPosition = (x: number, z: number, airborne: boolean, headingDeg: number) => {
+    const w = weather.sampleWind(x, fdm.position.y, z, airborne ? 600 : 10);
+    atc.resetForFlight(x, z, airborne, headingDeg, w.fromDeg, w.speedKt, weather.state.qnhHpa, activeDestination);
+    atcPanel?.sync();
   };
 
   const togglePause = () => {
@@ -382,6 +393,7 @@ async function bootstrap(): Promise<void> {
     topBarHandle?.setStartLabel(`${airport.icao} ${end.ident} • Vzlet`);
     syncFlightPlanUi();
     navMap?.clearTrail();
+    resetAtcForCurrentPosition(startX, startZ, false, end.headingDeg);
   };
 
   const applyPreset = (preset: StartPreset) => {
@@ -415,6 +427,7 @@ async function bootstrap(): Promise<void> {
     flightPlan.resetProgress();
     topBarHandle?.setStartLabel(preset.label);
     syncFlightPlanUi();
+    resetAtcForCurrentPosition(preset.x, preset.z, preset.airborne, preset.headingDeg);
   };
 
   const toggleNavMap = () => {
@@ -434,6 +447,9 @@ async function bootstrap(): Promise<void> {
     onHudToggle: () => {
       hud.setVisible(!hud.visible);
       topBarHandle?.setHudActive(hud.visible);
+    },
+    onAtcConfirm: () => {
+      if (atc.confirmPending()) atcPanel?.sync();
     },
     onPointerLockChange: (locked) => {
       pointerHintEl.classList.toggle('locked', locked);
@@ -467,6 +483,7 @@ async function bootstrap(): Promise<void> {
       }
       syncFlightPlanUi();
       navMap.clearTrail();
+      resetAtcForCurrentPosition(x, z, true, hdg);
     },
     onSetStartThreshold: (airport, runway, end) => {
       placeOnRunwayThreshold(airport, runway, end);
@@ -494,6 +511,7 @@ async function bootstrap(): Promise<void> {
       flightPlan.setOrigin(`${airport.icao} Finále`, fx, fz);
       syncFlightPlanUi();
       navMap.clearTrail();
+      resetAtcForCurrentPosition(fx, fz, true, end.headingDeg);
     },
     onAddWaypoint: (x, z, suggestedName, kind) => {
       flightPlan.addWaypoint(x, z, suggestedName, kind ?? 'waypoint');
@@ -529,6 +547,7 @@ async function bootstrap(): Promise<void> {
       currentSpec = next;
       fdm.setAircraft(next);
       autopilot.setAircraft(next);
+      atc.setAircraft(next.id);
       controls.setAircraftCapabilities(
         next.flapDetentsDeg.length,
         next.retractableGear,
@@ -598,6 +617,18 @@ async function bootstrap(): Promise<void> {
       }
     },
     onStateChanged: syncApUi,
+  });
+
+  atcPanel = new AtcPanel(atc, {
+    onConfirm: () => {
+      if (atc.confirmPending()) atcPanel.sync();
+    },
+    onRequestVectors: () => {
+      const tel = fdm.getTelemetry(terrain, controls.state);
+      const leg = flightPlan.getActiveLeg(fdm.position.x, fdm.position.z);
+      atc.requestVectors(fdm.position.x, fdm.position.z, tel, activeDestination, leg);
+      atcPanel.sync();
+    },
   });
 
   mobileCtrl = new MobileFlightController(controls, {
@@ -776,6 +807,7 @@ async function bootstrap(): Promise<void> {
 
     weather.update(paused ? 0 : frameDt, eyePos, fdm.velocity);
     const nightFactor = weather.getNightFactor();
+    hud.setNightMode(nightFactor >= 0.35);
     airportsWorld.updatePapi(fdm.position);
     airportsWorld.updateWindsocks(fdm.position, wind.fromDeg, wind.speedKt, now * 0.001);
     landmarks.update(nightFactor, now * 0.001);
@@ -785,6 +817,21 @@ async function bootstrap(): Promise<void> {
     roadStreamer.update(fdm.position.x, fdm.position.z, fdm.velocity.x, fdm.velocity.z);
 
     const telemetry = fdm.getTelemetry(terrain, controls.state, wind);
+    if (!paused) {
+      const activeNavLeg = flightPlan.getActiveLeg(fdm.position.x, fdm.position.z);
+      atc.update(
+        frameDt,
+        fdm.position.x,
+        fdm.position.z,
+        telemetry,
+        wind.fromDeg,
+        wind.speedKt,
+        weather.state.qnhHpa,
+        activeDestination,
+        activeNavLeg,
+      );
+    }
+    atcPanel.sync();
     const ilsReading = activeIls
       ? computeIlsReading(activeIls, fdm.position.x, fdm.position.y, fdm.position.z)
       : null;

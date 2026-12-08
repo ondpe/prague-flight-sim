@@ -1422,6 +1422,162 @@ body.mobile-mode .ap-step {
   padding: 0 8px;
 }
 
+/* Dark-red night vision HUD (automatically enabled at dusk/night) */
+#hud.hud-night [stroke='#5dff9e'],
+#hud.hud-night [stroke='#7cffb2'] {
+  stroke: #c83232 !important;
+}
+
+#hud.hud-night [stroke^='rgba(93,255,158'] {
+  stroke: rgba(196, 46, 46, 0.48) !important;
+}
+
+#hud.hud-night [fill='#5dff9e'],
+#hud.hud-night [fill='#8fffbc'] {
+  fill: #c83232 !important;
+}
+
+#hud.hud-night [fill^='rgba(6,14,10'] {
+  fill: rgba(20, 4, 4, 0.56) !important;
+}
+
+#hud.hud-night [fill='#ff52e5'],
+#hud.hud-night [fill='#ff7ae9'],
+#hud.hud-night [fill='#e879f9'],
+#hud.hud-night [fill='#38bdf8'] {
+  fill: #e04a3f !important;
+}
+
+#hud.hud-night [stroke='#ffffff'] {
+  stroke: #f08a82 !important;
+}
+
+/* Compact floating COM1 Radio & ATC text panel */
+.atc-panel {
+  position: fixed;
+  left: 12px;
+  bottom: 14px;
+  z-index: 26;
+  width: min(335px, calc(100vw - 24px));
+  background: rgba(10, 15, 24, 0.84);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  border-radius: 10px;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+  overflow: hidden;
+  font-family: monospace;
+}
+
+.atc-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  background: rgba(15, 23, 36, 0.85);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+  font-size: 11px;
+}
+
+.atc-tag {
+  font-weight: 800;
+  color: #38bdf8;
+  letter-spacing: 0.05em;
+}
+
+.atc-freq {
+  font-weight: 800;
+  color: #6df5a0;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(34, 197, 94, 0.14);
+  border: 1px solid rgba(74, 222, 128, 0.32);
+}
+
+.atc-station {
+  color: #cbd5e1;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.atc-mini-btn {
+  height: 20px;
+  padding: 0 6px;
+  font-size: 10.5px;
+  font-family: monospace;
+}
+
+.atc-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px;
+}
+
+.atc-log {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 112px;
+  overflow-y: auto;
+  font-size: 11px;
+  line-height: 1.32;
+}
+
+.atc-msg {
+  padding: 3px 6px;
+  border-radius: 5px;
+}
+
+.atc-msg-atc {
+  background: rgba(245, 158, 11, 0.12);
+  border-left: 2px solid #f59e0b;
+  color: #fde68a;
+}
+
+.atc-msg-pilot {
+  background: rgba(34, 197, 94, 0.11);
+  border-left: 2px solid #4ade80;
+  color: #bbf7d0;
+}
+
+.atc-msg-sys {
+  background: rgba(148, 163, 184, 0.1);
+  border-left: 2px solid #64748b;
+  color: #cbd5e1;
+}
+
+.atc-confirm-btn {
+  width: 100%;
+  height: 28px;
+  font-family: monospace;
+  font-size: 11.5px;
+  font-weight: 800;
+  background: rgba(34, 197, 94, 0.22);
+  border-color: #4ade80;
+  color: #dcfce7;
+}
+
+.atc-confirm-btn.freq {
+  background: rgba(245, 158, 11, 0.26);
+  border-color: #fbbf24;
+  color: #fef3c7;
+}
+
+body.mobile-mode .atc-panel {
+  left: max(8px, env(safe-area-inset-left));
+  top: max(56px, calc(env(safe-area-inset-top) + 46px));
+  bottom: auto;
+  width: min(295px, 60vw);
+}
+
+body.mobile-mode .atc-confirm-btn {
+  height: 36px;
+  font-size: 12px;
+}
+
 @media (orientation: portrait) {
   body.mobile-mode .rotate-overlay {
     display: flex;

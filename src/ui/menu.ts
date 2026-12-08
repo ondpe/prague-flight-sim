@@ -156,6 +156,7 @@ export function buildTopBar(
         <div><b>G</b></div><div>Podvozek</div>
         <div><b>B</b></div><div>Speed brakes / spoilery (RET → ARM → EXT)</div>
         <div><b>Z</b></div><div>Autopilot zap / vyp</div>
+        <div><b>T</b></div><div>Rádio / ATC — potvrdit pokyn nebo přeladit frekvenci</div>
         <div><b>, / .</b></div><div>Levá / pravá brzda</div>
         <div><b>Mezerník</b></div><div>Parkovací brzda</div>
         <div><b>P / Backspace</b></div><div>Pauza / Reset</div>

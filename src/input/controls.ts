@@ -7,6 +7,7 @@ export interface ControlCallbacks {
   onPointerLockChange: (locked: boolean) => void;
   onApToggle?: () => void;
   onHudToggle?: () => void;
+  onAtcConfirm?: () => void;
   isAutopilotEngaged?: () => boolean;
 }
 
@@ -219,9 +220,8 @@ export class FlightControls {
         return;
       }
 
-      // N: toggle left-side navigation map drawer
+      // N: toggle left-side navigation map drawer (keeps M mouse steering active!)
       if (code === 'KeyN') {
-        if (this.pointerLocked) document.exitPointerLock?.();
         this.callbacks.onNavMapToggle();
         return;
       }
@@ -259,6 +259,8 @@ export class FlightControls {
         this.callbacks.onApToggle?.();
       } else if (code === 'KeyH') {
         this.callbacks.onHudToggle?.();
+      } else if (code === 'KeyT') {
+        this.callbacks.onAtcConfirm?.();
       } else if (code === 'KeyP') {
         this.callbacks.onPauseToggle();
       } else if (code === 'Backspace') {
