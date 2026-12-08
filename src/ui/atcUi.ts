@@ -93,7 +93,11 @@ export class AtcPanel {
     this.logEl.scrollTop = this.logEl.scrollHeight;
 
     if (snap.pending) {
-      this.btnConfirm.textContent = `[T] ${snap.pending.buttonLabel}`;
+      const hasAp =
+        snap.pending.apHeadingDeg !== undefined ||
+        snap.pending.apAltitudeFt !== undefined ||
+        Boolean(snap.pending.apArmIls);
+      this.btnConfirm.textContent = `[T] ${snap.pending.buttonLabel}${hasAp ? ' → AP' : ''}`;
       this.btnConfirm.classList.remove('hidden');
       this.btnConfirm.classList.toggle('freq', snap.pending.kind === 'freq');
       // Auto-expand briefly when ATC issues a frequency handoff so pilot sees it

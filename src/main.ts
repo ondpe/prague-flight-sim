@@ -435,6 +435,28 @@ async function bootstrap(): Promise<void> {
     topBarHandle.setNavMapActive(isOpen);
   };
 
+  const handleAtcConfirm = () => {
+    const res = atc.confirmPending();
+    if (!res) return;
+    if (autopilot.state.available) {
+      let apChanged = false;
+      if (res.apHeadingDeg !== undefined) {
+        autopilot.setHeadingBug(res.apHeadingDeg);
+        apChanged = true;
+      }
+      if (res.apAltitudeFt !== undefined) {
+        autopilot.setAltitudeBug(res.apAltitudeFt);
+        apChanged = true;
+      }
+      if (res.apArmIls && activeIls && autopilot.state.hasIls && autopilot.state.engaged) {
+        autopilot.setLateralMode('ILS', fdm.getTelemetry(terrain, controls.state), activeIls, null);
+        apChanged = true;
+      }
+      if (apChanged) syncApUi();
+    }
+    atcPanel?.sync();
+  };
+
   const controls = new FlightControls(renderer.domElement, {
     onPauseToggle: togglePause,
     onReset: () => applyPreset(currentPreset),
@@ -448,9 +470,7 @@ async function bootstrap(): Promise<void> {
       hud.setVisible(!hud.visible);
       topBarHandle?.setHudActive(hud.visible);
     },
-    onAtcConfirm: () => {
-      if (atc.confirmPending()) atcPanel?.sync();
-    },
+    onAtcConfirm: handleAtcConfirm,
     onPointerLockChange: (locked) => {
       pointerHintEl.classList.toggle('locked', locked);
     },
@@ -620,9 +640,7 @@ async function bootstrap(): Promise<void> {
   });
 
   atcPanel = new AtcPanel(atc, {
-    onConfirm: () => {
-      if (atc.confirmPending()) atcPanel.sync();
-    },
+    onConfirm: handleAtcConfirm,
     onRequestVectors: () => {
       const tel = fdm.getTelemetry(terrain, controls.state);
       const leg = flightPlan.getActiveLeg(fdm.position.x, fdm.position.z);

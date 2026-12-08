@@ -105,12 +105,21 @@ export interface AtcMessage {
   text: string;
 }
 
+export interface AtcConfirmResult {
+  apHeadingDeg?: number;
+  apAltitudeFt?: number;
+  apArmIls?: boolean;
+}
+
 export interface AtcPendingAction {
   kind: 'freq' | 'ack';
   buttonLabel: string;
   readback: string;
   nextStation?: string;
   nextFreq?: string;
+  apHeadingDeg?: number;
+  apAltitudeFt?: number;
+  apArmIls?: boolean;
   onConfirm?: () => void;
 }
 
@@ -271,7 +280,8 @@ export class AtcSystem {
         this.phase = 'GROUND_DEP';
 
         const initAltFt = Math.round((nearAp.elevationM * M_TO_FT + 3000) / 500) * 500;
-        const depHdg = fmtHdg(headingDeg);
+        const depHdgNum = roundHdg5(headingDeg);
+        const depHdg = fmtHdg(depHdgNum);
         this.pushMsg(
           'atc',
           fac.twrName,
@@ -281,6 +291,8 @@ export class AtcSystem {
           kind: 'ack',
           buttonLabel: '✓ Potvrdit vzlet',
           readback: `Povolen vzlet dráha ${rwyIdent}, stoupám ${initAltFt} ft, ${this.callsign}.`,
+          apHeadingDeg: depHdgNum,
+          apAltitudeFt: initAltFt,
         };
       } else {
         this.station = PRAHA_INFO.name;
@@ -317,6 +329,7 @@ export class AtcSystem {
           kind: 'ack',
           buttonLabel: '✓ Potvrdit přistání',
           readback: `Povoleno přistání dráha ${destination.runwayIdent}, ${this.callsign}.`,
+          apArmIls: Boolean(destination.ilsId),
         };
       } else {
         this.station = PRAHA_RADAR.name;
@@ -332,9 +345,9 @@ export class AtcSystem {
     this.dirty = true;
   }
 
-  /** Confirm pending ATC instruction or frequency change (one-click or hotkey [T]) */
-  confirmPending(): boolean {
-    if (!this.pending) return false;
+  /** Confirm pending ATC instruction or frequency change (one-click or hotkey [T]) and return AP targets */
+  confirmPending(): AtcConfirmResult | null {
+    if (!this.pending) return null;
     const action = this.pending;
     this.pending = null;
     this.pushMsg('pilot', this.callsign, action.readback);
@@ -345,7 +358,11 @@ export class AtcSystem {
     }
     action.onConfirm?.();
     this.dirty = true;
-    return true;
+    return {
+      apHeadingDeg: action.apHeadingDeg,
+      apAltitudeFt: action.apAltitudeFt,
+      apArmIls: action.apArmIls,
+    };
   }
 
   /** Request fresh vectoring / approach instructions from current station */
@@ -363,9 +380,10 @@ export class AtcSystem {
       const targetLabel = activeLeg ? activeLeg.waypoint.label : `${destination!.icao} ${destination!.runwayIdent}`;
       const brg = wrap360(Math.atan2(targetX - acX, -(targetZ - acZ)) * RAD_TO_DEG);
       const distNm = Math.hypot(targetX - acX, targetZ - acZ) * M_TO_NM;
-      const hdgStr = fmtHdg(brg);
+      const hdgNum = roundHdg5(brg);
+      const hdgStr = fmtHdg(hdgNum);
       const tgtAltFt = Math.max(2500, Math.round(telemetry.altitudeFt / 500) * 500);
-      this.lastVectorHdg = roundHdg5(brg);
+      this.lastVectorHdg = hdgNum;
       this.lastVectorTimeSec = this.simTimeSec;
       this.pushMsg(
         'atc',
@@ -376,6 +394,8 @@ export class AtcSystem {
         kind: 'ack',
         buttonLabel: `✓ Kurz ${hdgStr}°`,
         readback: `Kurz ${hdgStr}°, ${tgtAltFt} ft, ${this.callsign}.`,
+        apHeadingDeg: hdgNum,
+        apAltitudeFt: tgtAltFt,
       };
     } else {
       this.pushMsg(
@@ -442,9 +462,10 @@ export class AtcSystem {
             if (nextLabel) {
               const tx = activeLeg ? activeLeg.waypoint.x : destination!.x;
               const tz = activeLeg ? activeLeg.waypoint.z : destination!.z;
-              const brg = fmtHdg(wrap360(Math.atan2(tx - acX, -(tz - acZ)) * RAD_TO_DEG));
+              const brgNum = roundHdg5(wrap360(Math.atan2(tx - acX, -(tz - acZ)) * RAD_TO_DEG));
+              const brg = fmtHdg(brgNum);
               const cruiseAlt = Math.max(4000, Math.round((telemetry.altitudeFt + 1500) / 500) * 500);
-              this.lastVectorHdg = Number(brg);
+              this.lastVectorHdg = brgNum;
               this.lastVectorTimeSec = this.simTimeSec;
               this.pushMsg(
                 'atc',
@@ -455,6 +476,8 @@ export class AtcSystem {
                 kind: 'ack',
                 buttonLabel: `✓ Kurz ${brg}° / ${cruiseAlt} ft`,
                 readback: `Stoupám ${cruiseAlt} ft, kurz ${brg}°, ${this.callsign}.`,
+                apHeadingDeg: brgNum,
+                apAltitudeFt: cruiseAlt,
               };
             } else {
               this.pushMsg(
@@ -509,6 +532,7 @@ export class AtcSystem {
                 kind: 'ack',
                 buttonLabel: `✓ Klesám ${appAltFt} ft`,
                 readback: `Klesám ${appAltFt} ft, QNH ${Math.round(qnhHpa)}, ${this.callsign}.`,
+                apAltitudeFt: appAltFt,
               };
             },
           };
@@ -555,6 +579,8 @@ export class AtcSystem {
               kind: 'ack',
               buttonLabel: `✓ Kurz ${hdgStr}°`,
               readback: `Točím ${turnDir} kurz ${hdgStr}°, ${appAltFt} ft, ${this.callsign}.`,
+              apHeadingDeg: vecHdg,
+              apAltitudeFt: appAltFt,
             };
             return;
           }
@@ -590,6 +616,7 @@ export class AtcSystem {
               readback: `Povoleno ${appStr}, přelaďuji ${destFac.twrFreq}, ${this.callsign}.`,
               nextStation: destFac.twrName,
               nextFreq: destFac.twrFreq,
+              apArmIls: Boolean(destination.ilsId),
               onConfirm: () => {
                 this.clearedToLand = true;
                 this.pushMsg(
@@ -619,6 +646,7 @@ export class AtcSystem {
               kind: 'ack',
               buttonLabel: '✓ Rozumím',
               readback: `Finále dráha ${destination.runwayIdent}, ${this.callsign}.`,
+              apArmIls: Boolean(destination.ilsId),
             };
             return;
           }
@@ -643,6 +671,7 @@ export class AtcSystem {
             kind: 'ack',
             buttonLabel: `✓ Kurz ${hdgStr}°`,
             readback: `Kurz ${hdgStr}°, ${this.callsign}.`,
+            apHeadingDeg: vecHdg,
           };
           return;
         }

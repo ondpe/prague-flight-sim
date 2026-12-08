@@ -50,13 +50,17 @@ export class AutopilotPanel {
         <div class="ap-group">
           <button id="ap-hdg-mode" class="bar-btn ap-btn" title="Režim udržování kurzu (Heading Select)">HDG</button>
           <button id="ap-hdg-m10" class="bar-btn ap-step" title="Kurz −10°">−10</button>
+          <button id="ap-hdg-m1" class="bar-btn ap-step" title="Kurz −1°">−1</button>
           <button id="ap-hdg-val" class="bar-btn ap-val" title="Klikem synchronizovat aktuální kurz">240°</button>
+          <button id="ap-hdg-p1" class="bar-btn ap-step" title="Kurz +1°">+1</button>
           <button id="ap-hdg-p10" class="bar-btn ap-step" title="Kurz +10°">+10</button>
         </div>
 
         <div class="ap-group">
           <button id="ap-alt-m5" class="bar-btn ap-step" title="Výška −500 ft">−500</button>
+          <button id="ap-alt-m1" class="bar-btn ap-step" title="Výška −100 ft">−100</button>
           <button id="ap-alt-val" class="bar-btn ap-val" title="Klikem synchronizovat aktuální výšku">3000 ft</button>
+          <button id="ap-alt-p1" class="bar-btn ap-step" title="Výška +100 ft">+100</button>
           <button id="ap-alt-p5" class="bar-btn ap-step" title="Výška +500 ft">+500</button>
         </div>
 
@@ -131,6 +135,16 @@ export class AutopilotPanel {
       this.ap.nudgeHeading(-10);
       notify();
     });
+    (this.el.querySelector('#ap-hdg-m1') as HTMLButtonElement).addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.ap.nudgeHeading(-1);
+      notify();
+    });
+    (this.el.querySelector('#ap-hdg-p1') as HTMLButtonElement).addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.ap.nudgeHeading(1);
+      notify();
+    });
     (this.el.querySelector('#ap-hdg-p10') as HTMLButtonElement).addEventListener('click', (e) => {
       (e.currentTarget as HTMLButtonElement).blur();
       this.ap.nudgeHeading(10);
@@ -145,6 +159,16 @@ export class AutopilotPanel {
     (this.el.querySelector('#ap-alt-m5') as HTMLButtonElement).addEventListener('click', (e) => {
       (e.currentTarget as HTMLButtonElement).blur();
       this.ap.nudgeAltitude(-500);
+      notify();
+    });
+    (this.el.querySelector('#ap-alt-m1') as HTMLButtonElement).addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.ap.nudgeAltitude(-100);
+      notify();
+    });
+    (this.el.querySelector('#ap-alt-p1') as HTMLButtonElement).addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.ap.nudgeAltitude(100);
       notify();
     });
     (this.el.querySelector('#ap-alt-p5') as HTMLButtonElement).addEventListener('click', (e) => {

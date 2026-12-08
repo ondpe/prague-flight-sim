@@ -1324,7 +1324,7 @@ body.mobile-mode .ap-top-btn {
   left: 50%;
   transform: translateX(-50%);
   z-index: 32;
-  max-width: min(96vw, 760px);
+  max-width: min(96vw, 920px);
   background: rgba(11, 16, 24, 0.88);
   border: 1px solid rgba(148, 163, 184, 0.34);
   border-radius: 11px;
