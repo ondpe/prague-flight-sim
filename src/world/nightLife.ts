@@ -55,6 +55,7 @@ const LIGHT_VERTEX_SHADER = /* glsl */ `
   uniform float uNightFactor;
   uniform float uMinPx;
   uniform float uMaxPx;
+  uniform float uScale;
   varying vec3 vColor;
   varying float vAlpha;
 
@@ -63,33 +64,33 @@ const LIGHT_VERTEX_SHADER = /* glsl */ `
     float dist = max(1.0, -mvPos.z);
     gl_Position = projectionMatrix * mvPos;
 
-    float ptSize = (aSize * 340.0 * uPixelRatio) / dist;
+    float ptSize = (aSize * uScale * uPixelRatio) / dist;
     gl_PointSize = clamp(ptSize, uMinPx * uPixelRatio, uMaxPx * uPixelRatio);
 
     float fogArg = uFogDensity * dist;
     float fogVis = exp(-fogArg * fogArg * 0.72);
-    // Keep distant bright city lights gently shimmering through night haze
-    float distAtten = clamp(1.15 - dist / 46000.0, 0.25, 1.0);
+    float distAtten = clamp(1.12 - dist / 48000.0, 0.22, 1.0);
     vColor = aColor;
     vAlpha = uNightFactor * fogVis * distAtten;
   }
 `;
 
 const LIGHT_FRAGMENT_SHADER = /* glsl */ `
+  uniform float uGain;
+  uniform float uCoreSharpness;
   varying vec3 vColor;
   varying float vAlpha;
 
   void main() {
-    if (vAlpha <= 0.01) discard;
+    if (vAlpha <= 0.005) discard;
     vec2 p = gl_PointCoord - vec2(0.5);
     float r2 = dot(p, p);
     if (r2 > 0.25) discard;
     float r = sqrt(r2) * 2.0;
-    // Crisp bright filament core + soft sodium/headlight halo
-    float core = exp(-r * r * 6.5);
-    float halo = pow(max(0.0, 1.0 - r), 2.3) * 0.45;
-    float intensity = core + halo;
-    vec3 col = mix(vColor, vec3(1.0, 0.98, 0.92), core * 0.55);
+    float core = exp(-r * r * uCoreSharpness);
+    float halo = pow(max(0.0, 1.0 - r), 2.2) * 0.42;
+    float intensity = (core + halo) * uGain;
+    vec3 col = mix(vColor, vec3(1.0, 0.96, 0.88), core * 0.25);
     gl_FragColor = vec4(col * intensity * vAlpha, intensity * vAlpha);
   }
 `;
@@ -98,6 +99,9 @@ function createLightShaderMaterial(
   pixelRatio: number,
   minPx: number,
   maxPx: number,
+  gain: number,
+  coreSharpness = 3.2,
+  scale = 340.0,
 ): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     vertexShader: LIGHT_VERTEX_SHADER,
@@ -108,6 +112,9 @@ function createLightShaderMaterial(
       uNightFactor: { value: 0.0 },
       uMinPx: { value: minPx },
       uMaxPx: { value: maxPx },
+      uScale: { value: scale },
+      uGain: { value: gain },
+      uCoreSharpness: { value: coreSharpness },
     },
     transparent: true,
     depthWrite: false,
@@ -142,9 +149,9 @@ function buildPointsFromBuffers(
 
 /**
  * Night ambiance system for the entire Czech Republic:
- * 1. Urban street lighting across cities, towns, villages & road corridors inside settlements.
+ * 1. Calm, wide ambient city glow + understated urban street lighting (zero disco strobing).
  * 2. Live night vehicle traffic (paired white headlights + forward road glow + red taillights)
- *    moving in right-hand lanes along motorways, primary, and secondary roads near the aircraft.
+ *    moving in right-hand lanes along motorways, primary, secondary & tertiary roads.
  */
 export class NightWorldSystem {
   readonly group = new THREE.Group();
@@ -152,8 +159,10 @@ export class NightWorldSystem {
   private readonly terrain: TerrainQuery;
   private readonly lampGroup = new THREE.Group();
   private readonly dynamicLampGroup = new THREE.Group();
+  private readonly dynamicGlowGroup = new THREE.Group();
 
   private readonly lampMat: THREE.ShaderMaterial;
+  private readonly cityGlowMat: THREE.ShaderMaterial;
   private readonly carMat: THREE.ShaderMaterial;
 
   // Compact 400m urban occupancy mask covering the 510×310 km Czechia grid
@@ -167,6 +176,7 @@ export class NightWorldSystem {
   // Spatial 8×8 km index of driveable road paths for night traffic
   private readonly roadCells = new Map<string, RoadPath[]>();
   private readonly dynamicTilePoints = new Map<string, THREE.Points>();
+  private readonly dynamicTileGlows = new Map<string, THREE.Points>();
 
   // Fixed-pool animated vehicles (zero per-frame allocations)
   private readonly maxCars: number;
@@ -188,10 +198,14 @@ export class NightWorldSystem {
     this.gridH = Math.ceil((terrain.meta.halfSizeZ * 2) / URBAN_GRID_CELL_M) + 2;
     this.urbanMask = new Uint8Array(this.gridW * this.gridH);
 
-    this.lampMat = createLightShaderMaterial(pixelRatio, 1.5, 11.0);
-    this.carMat = createLightShaderMaterial(pixelRatio, 1.8, 13.0);
+    // Calm, steady street lamps (wider minPx & softer gain prevent sub-pixel strobing)
+    this.lampMat = createLightShaderMaterial(pixelRatio, 2.3, 8.5, 0.28, 2.4, 290.0);
+    // Wide, understated, completely steady warm amber skyglow over cities & towns
+    this.cityGlowMat = createLightShaderMaterial(pixelRatio, 22.0, 128.0, 0.055, 2.6, 620.0);
+    // Crisp moving headlights & taillights on roads
+    this.carMat = createLightShaderMaterial(pixelRatio, 1.9, 11.5, 0.82, 5.8, 340.0);
 
-    this.group.add(this.lampGroup, this.dynamicLampGroup);
+    this.group.add(this.lampGroup, this.dynamicGlowGroup, this.dynamicLampGroup);
 
     this.maxCars = isTouch ? 135 : 230;
     const totalPts = this.maxCars * this.ptsPerCar;
@@ -492,8 +506,11 @@ export class NightWorldSystem {
     const pos: number[] = [];
     const col: number[] = [];
     const size: number[] = [];
+    const glowPos: number[] = [];
+    const glowCol: number[] = [];
+    const glowSize: number[] = [];
 
-    // 1. All settlements (cities, towns, villages) inside this z=11 tile
+    // 1. All settlements (cities, towns, villages) inside this z=12 tile
     for (let p = 0; p < urbanPolys.length; p++) {
       const poly = urbanPolys[p];
       if (poly.length < 6) continue;
@@ -530,7 +547,15 @@ export class NightWorldSystem {
       this.markUrbanCell(cx, cz, 0);
 
       const span = Math.max(maxX - minX, maxZ - minZ);
-      const step = span > 4000 ? 290 : span > 1500 ? 240 : 195;
+      // Wide, subtle, steady warm ambient skyglow over towns & city districts
+      if (span >= 320) {
+        const gy = this.terrain.sampleRawHeight(cx, cz) + 38;
+        glowPos.push(cx, gy, cz);
+        glowCol.push(1.0, 0.67, 0.32);
+        glowSize.push(Math.min(420, Math.max(95, span * 0.22)));
+      }
+
+      const step = span > 4000 ? 340 : span > 1500 ? 270 : 215;
       const gx0 = Math.floor(minX / step) * step;
       const gz0 = Math.floor(minZ / step) * step;
       let count = 0;
@@ -545,7 +570,7 @@ export class NightWorldSystem {
           const [r, g, b] = pickStreetLampColor(h1);
           pos.push(lx, ly, lz);
           col.push(r, g, b);
-          size.push(11.0 + h2 * 5.5);
+          size.push(10.5 + h2 * 4.5);
           count++;
         }
       }
@@ -554,7 +579,7 @@ export class NightWorldSystem {
         const [r, g, b] = pickStreetLampColor(hash2(cx, cz));
         pos.push(cx, ly, cz);
         col.push(r, g, b);
-        size.push(12.5);
+        size.push(11.5);
       }
     }
 
@@ -565,7 +590,7 @@ export class NightWorldSystem {
       if (rd.c !== 'l') {
         this.indexRoadPath(rd.c, rd.p, tileKey);
       }
-      const spacing = rd.c === 'm' || rd.c === 't' ? 115 : rd.c === 'p' ? 105 : rd.c === 's' ? 95 : 88;
+      const spacing = rd.c === 'm' || rd.c === 't' ? 130 : rd.c === 'p' ? 120 : rd.c === 's' ? 110 : 100;
       const sideOffset = rd.c === 'm' ? 15 : rd.c === 't' ? 12 : rd.c === 'p' ? 9 : rd.c === 's' ? 7 : 5.5;
       this.appendRoadLampsToBucket(rd.p, spacing, sideOffset, (x, z) => this.isNearUrban(x, z), (x, y, z, r, g, b, sz) => {
         pos.push(x, y, z);
@@ -579,15 +604,26 @@ export class NightWorldSystem {
       this.dynamicLampGroup.add(pts);
       this.dynamicTilePoints.set(tileKey, pts);
     }
+    const glows = buildPointsFromBuffers(glowPos, glowCol, glowSize, this.cityGlowMat);
+    if (glows) {
+      this.dynamicGlowGroup.add(glows);
+      this.dynamicTileGlows.set(tileKey, glows);
+    }
   }
 
-  /** Cleanly remove dynamic tile lamps & roads when evicted from LRU cache */
+  /** Cleanly remove dynamic tile lamps, glows & roads when evicted from LRU cache */
   unregisterDynamicTile(tileKey: string): void {
     const pts = this.dynamicTilePoints.get(tileKey);
     if (pts) {
       this.dynamicLampGroup.remove(pts);
       pts.geometry.dispose();
       this.dynamicTilePoints.delete(tileKey);
+    }
+    const glows = this.dynamicTileGlows.get(tileKey);
+    if (glows) {
+      this.dynamicGlowGroup.remove(glows);
+      glows.geometry.dispose();
+      this.dynamicTileGlows.delete(tileKey);
     }
     for (const [cellKey, list] of this.roadCells.entries()) {
       let write = 0;
@@ -708,10 +744,12 @@ export class NightWorldSystem {
     if (Math.abs(nightFactor - this.lastNightFactor) > 0.002) {
       this.lastNightFactor = nightFactor;
       this.lampMat.uniforms.uNightFactor.value = nightFactor;
+      this.cityGlowMat.uniforms.uNightFactor.value = nightFactor;
       // Car lights come on slightly earlier at dusk than full street-lamp brightness
       this.carMat.uniforms.uNightFactor.value = Math.min(1, nightFactor * 1.25);
     }
     this.lampMat.uniforms.uFogDensity.value = fogDensity;
+    this.cityGlowMat.uniforms.uFogDensity.value = fogDensity * 0.7;
     this.carMat.uniforms.uFogDensity.value = fogDensity;
 
     if (this.roadCells.size === 0) return;

@@ -355,7 +355,7 @@ export function buildCzechLandmarks(terrain: TerrainQuery): CzechLandmarksHandle
   beaconGeo.setAttribute('position', beaconPosAttr);
   const beaconMat = new THREE.PointsMaterial({
     color: '#ff2b1a',
-    size: 7.5,
+    size: 5.2,
     sizeAttenuation: false,
     transparent: true,
     opacity: 0,
@@ -369,12 +369,11 @@ export function buildCzechLandmarks(terrain: TerrainQuery): CzechLandmarksHandle
 
   return {
     group,
-    update(nightFactor: number, timeSec: number) {
+    update(nightFactor: number, _timeSec: number) {
       const active = nightFactor > 0.04;
       beacons.visible = active;
       if (!active) return;
-      const pulse = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(timeSec * 4.2));
-      beaconMat.opacity = Math.min(1, nightFactor * 1.15) * pulse;
+      beaconMat.opacity = Math.min(0.85, nightFactor * 0.85);
     },
     resnapElevations() {
       let changed = false;
