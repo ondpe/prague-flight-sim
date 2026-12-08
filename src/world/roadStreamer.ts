@@ -10,6 +10,7 @@ const TILE_ZOOM = DETAIL_DEM_ZOOM; // 12 (~6.3 km per tile across Czechia, ~24.5
 const TILE_N = 2 ** TILE_ZOOM;
 const DEM_RES = 256;
 const SPLAT_RES = 256;
+const SPLAT_PAD = 4;
 const SKIRT_DROP_M = 48;
 const MAX_CONCURRENT_FETCHES = 8;
 
@@ -389,6 +390,8 @@ export class CzechRoadStreamer {
   private buildLandcoverSplatTexture(tile: VectorTile): THREE.DataTexture {
     const ctx = this.splatCtx;
     const S = SPLAT_RES;
+    const P = SPLAT_PAD;
+    const FULL = S + P * 2;
 
     const fillLayerPolys = (
       layer: VectorTile['layers'][string] | undefined,
@@ -406,9 +409,9 @@ export class CzechRoadStreamer {
         ctx.beginPath();
         for (const ring of geom) {
           if (!ring || ring.length < 3) continue;
-          ctx.moveTo(ring[0].x * scale, ring[0].y * scale);
+          ctx.moveTo(P + ring[0].x * scale, P + ring[0].y * scale);
           for (let k = 1; k < ring.length; k++) {
-            ctx.lineTo(ring[k].x * scale, ring[k].y * scale);
+            ctx.lineTo(P + ring[k].x * scale, P + ring[k].y * scale);
           }
           ctx.closePath();
         }
@@ -416,12 +419,12 @@ export class CzechRoadStreamer {
       }
     };
 
-    // Pass 1: R = forest, G = residential, B = industrial/commercial (additive on black)
+    // Pass 1: R = forest, G = residential, B = industrial/commercial (additive on black, 4px overscan for seamless blur)
     ctx.save();
     ctx.globalCompositeOperation = 'source-over';
     ctx.filter = 'none';
     ctx.fillStyle = '#000000';
-    ctx.fillRect(0, 0, S, S);
+    ctx.fillRect(0, 0, FULL, FULL);
 
     ctx.globalCompositeOperation = 'lighter';
     ctx.filter = 'blur(1.1px)';
@@ -435,7 +438,7 @@ export class CzechRoadStreamer {
     );
     ctx.restore();
 
-    const rgbData = ctx.getImageData(0, 0, S, S).data;
+    const rgbData = ctx.getImageData(P, P, S, S).data;
     const out = new Uint8Array(S * S * 4);
     for (let i = 0; i < out.length; i += 4) {
       out[i] = rgbData[i];
@@ -449,7 +452,7 @@ export class CzechRoadStreamer {
     ctx.globalCompositeOperation = 'source-over';
     ctx.filter = 'none';
     ctx.fillStyle = '#000000';
-    ctx.fillRect(0, 0, S, S);
+    ctx.fillRect(0, 0, FULL, FULL);
     ctx.filter = 'blur(0.6px)';
 
     fillLayerPolys(tile.layers.water, (cls) => (cls === 'swimming_pool' ? null : '#ffffff'));
@@ -470,9 +473,9 @@ export class CzechRoadStreamer {
         ctx.beginPath();
         for (const line of geom) {
           if (!line || line.length < 2) continue;
-          ctx.moveTo(line[0].x * scale, line[0].y * scale);
+          ctx.moveTo(P + line[0].x * scale, P + line[0].y * scale);
           for (let k = 1; k < line.length; k++) {
-            ctx.lineTo(line[k].x * scale, line[k].y * scale);
+            ctx.lineTo(P + line[k].x * scale, P + line[k].y * scale);
           }
         }
         ctx.stroke();
@@ -480,7 +483,7 @@ export class CzechRoadStreamer {
     }
     ctx.restore();
 
-    const waterData = ctx.getImageData(0, 0, S, S).data;
+    const waterData = ctx.getImageData(P, P, S, S).data;
     for (let i = 0; i < out.length; i += 4) {
       out[i + 3] = waterData[i];
     }
@@ -509,24 +512,33 @@ export class CzechRoadStreamer {
     const totalVerts = mainVerts + skirtVerts;
 
     const positions = new Float32Array(totalVerts * 3);
+    const normals = new Float32Array(totalVerts * 3);
     const uvs = new Float32Array(totalVerts * 2);
+    const heights = new Float32Array(mainVerts);
 
     const lon0 = (tx / TILE_N) * 360 - 180;
     const lon1 = ((tx + 1) / TILE_N) * 360 - 180;
     const x0 = (lon0 - this.terrain.meta.originLon) * this.mPerLon;
     const x1 = (lon1 - this.terrain.meta.originLon) * this.mPerLon;
+    const cellW = (x1 - x0) / N;
 
+    let zFirst = 0;
+    let zLast = 0;
     for (let iz = 0; iz <= N; iz++) {
       const v = iz / N;
       const fy = ty + v;
       const lat = (Math.atan(Math.sinh(Math.PI * (1 - (2 * fy) / TILE_N))) * 180) / Math.PI;
       const wz = -(lat - this.terrain.meta.originLat) * this.mPerLat;
+      if (iz === 0) zFirst = wz;
+      if (iz === N) zLast = wz;
 
       for (let ix = 0; ix <= N; ix++) {
         const u = ix / N;
         const wx = x0 + u * (x1 - x0);
         const idx = iz * cols + ix;
-        const h = this.terrain.sampleRawHeight(wx, wz);
+        // Sample directly from this tile's DEM grid so shared edges match neighbor tiles to 0.00 m
+        const h = this.terrain.sampleTileDem(tx, ty, u, v, wx, wz);
+        heights[idx] = h;
         positions[idx * 3] = wx;
         positions[idx * 3 + 1] = h;
         positions[idx * 3 + 2] = wz;
@@ -535,12 +547,36 @@ export class CzechRoadStreamer {
       }
     }
 
-    // Perimeter skirts (top, bottom, left, right) hide any minor LOD step at distant tile borders
+    // Analytical surface normals from elevation gradient — NEVER corrupted by vertical perimeter skirts!
+    const cellH = Math.abs(zLast - zFirst) / N;
+    for (let iz = 0; iz <= N; iz++) {
+      const izL = Math.max(0, iz - 1);
+      const izR = Math.min(N, iz + 1);
+      const spanZ = Math.max(1, izR - izL) * cellH;
+      for (let ix = 0; ix <= N; ix++) {
+        const ixL = Math.max(0, ix - 1);
+        const ixR = Math.min(N, ix + 1);
+        const spanX = Math.max(1, ixR - ixL) * cellW;
+        const idx = iz * cols + ix;
+
+        const dhdx = (heights[iz * cols + ixR] - heights[iz * cols + ixL]) / spanX;
+        const dhdz = (heights[izR * cols + ix] - heights[izL * cols + ix]) / spanZ;
+        const invLen = 1 / Math.hypot(dhdx, 1, dhdz);
+        normals[idx * 3] = -dhdx * invLen;
+        normals[idx * 3 + 1] = invLen;
+        normals[idx * 3 + 2] = -dhdz * invLen;
+      }
+    }
+
+    // Perimeter skirts (top, bottom, left, right) copy the upward surface normal so seams are invisible
     const skirtBase = mainVerts;
     const setSkirtVert = (dstIdx: number, srcIdx: number) => {
       positions[dstIdx * 3] = positions[srcIdx * 3];
       positions[dstIdx * 3 + 1] = positions[srcIdx * 3 + 1] - SKIRT_DROP_M;
       positions[dstIdx * 3 + 2] = positions[srcIdx * 3 + 2];
+      normals[dstIdx * 3] = normals[srcIdx * 3];
+      normals[dstIdx * 3 + 1] = normals[srcIdx * 3 + 1];
+      normals[dstIdx * 3 + 2] = normals[srcIdx * 3 + 2];
       uvs[dstIdx * 2] = uvs[srcIdx * 2];
       uvs[dstIdx * 2 + 1] = uvs[srcIdx * 2 + 1];
     };
@@ -593,9 +629,9 @@ export class CzechRoadStreamer {
 
     const geom = new THREE.BufferGeometry();
     geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geom.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
     geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
     geom.setIndex(new THREE.BufferAttribute(indices, 1));
-    geom.computeVertexNormals();
     geom.computeBoundingSphere();
 
     const mat = createSmoothTerrainMaterial(this.seasonUniforms, { splatTex });

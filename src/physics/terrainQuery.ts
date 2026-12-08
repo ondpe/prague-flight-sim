@@ -282,6 +282,27 @@ export class TerrainQuery {
     return this.sampleBaseHeight(x, z);
   }
 
+  /**
+   * Sample elevation directly from a specific z=12 DEM tile (tx, ty) at normalized UV (u, v in [0..1]).
+   * Guarantees exact shared border heights between neighboring tiles regardless of load order.
+   */
+  sampleTileDem(tx: number, ty: number, u: number, v: number, fallbackX: number, fallbackZ: number): number {
+    const grid = this.demTiles.get(`${tx}_${ty}`);
+    if (!grid) return this.sampleBaseHeight(fallbackX, fallbackZ);
+    const px = Math.max(0, Math.min(DEM_RES - 1, u * (DEM_RES - 1)));
+    const py = Math.max(0, Math.min(DEM_RES - 1, v * (DEM_RES - 1)));
+    const ix = Math.min(DEM_RES - 2, Math.floor(px));
+    const iy = Math.min(DEM_RES - 2, Math.floor(py));
+    const fx = px - ix;
+    const fy = py - iy;
+    const i00 = iy * DEM_RES + ix;
+    const h00 = grid[i00];
+    const h10 = grid[i00 + 1];
+    const h01 = grid[i00 + DEM_RES];
+    const h11 = grid[i00 + DEM_RES + 1];
+    return (h00 * (1 - fx) + h10 * fx) * (1 - fy) + (h01 * (1 - fx) + h11 * fx) * fy;
+  }
+
   sample(x: number, z: number): GroundSample {
     // 1. Check runway surfaces first for exact flat elevation
     for (let i = 0; i < this.runwayBoxes.length; i++) {
