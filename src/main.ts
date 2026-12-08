@@ -440,8 +440,12 @@ async function bootstrap(): Promise<void> {
     if (!res) return;
     if (autopilot.state.available) {
       let apChanged = false;
+      const tel = fdm.getTelemetry(terrain, controls.state);
       if (res.apHeadingDeg !== undefined) {
         autopilot.setHeadingBug(res.apHeadingDeg);
+        if (!res.apArmIls && autopilot.state.engaged && autopilot.state.lateralMode === 'NAV') {
+          autopilot.setLateralMode('HDG', tel, activeIls, null);
+        }
         apChanged = true;
       }
       if (res.apAltitudeFt !== undefined) {
@@ -449,7 +453,7 @@ async function bootstrap(): Promise<void> {
         apChanged = true;
       }
       if (res.apArmIls && activeIls && autopilot.state.hasIls && autopilot.state.engaged) {
-        autopilot.setLateralMode('ILS', fdm.getTelemetry(terrain, controls.state), activeIls, null);
+        autopilot.setLateralMode('ILS', tel, activeIls, null);
         apChanged = true;
       }
       if (apChanged) syncApUi();

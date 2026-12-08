@@ -159,6 +159,125 @@ function fmtHdg(deg: number): string {
   return String(roundHdg5(deg)).padStart(3, '0');
 }
 
+type ApproachVectorStage = 'DOWNWIND' | 'BASE' | 'INTERCEPT' | 'FINAL';
+
+interface ApproachVectorPlan {
+  stage: ApproachVectorStage;
+  headingDeg: number;
+  altitudeFt: number;
+  reasonCz: string;
+  clearForApproach: boolean;
+  distBeforeTdzNm: number;
+  absCrossNm: number;
+}
+
+/**
+ * Compute realistic IFR approach vectors for a destination runway:
+ * - DOWNWIND: when behind/past threshold or too close off-centerline -> fly outbound abeam (~4.5 NM) to ~11.5 NM out
+ * - BASE: when on approach side but laterally wide -> turn onto base leg aiming into the 30° intercept window
+ * - INTERCEPT: when on approach side with clean 30° intercept geometry (>= 5 NM before TDZ) -> 30° (or 20°) ILS intercept
+ * - FINAL: already aligned within 0.6 NM of extended centerline -> fine localizer heading
+ */
+function computeApproachVector(
+  acX: number,
+  acZ: number,
+  destination: FlightDestination,
+): ApproachVectorPlan {
+  const rwyHdg = destination.headingDeg;
+  const rwyRad = rwyHdg * DEG_TO_RAD;
+  const dirX = Math.sin(rwyRad);
+  const dirZ = -Math.cos(rwyRad);
+  const rightX = -dirZ;
+  const rightZ = dirX;
+
+  const rx = acX - destination.x;
+  const rz = acZ - destination.z;
+  const distBeforeTdzNm = -(rx * dirX + rz * dirZ) * M_TO_NM;
+  const crossNm = (rx * rightX + rz * rightZ) * M_TO_NM;
+  const absCrossNm = Math.abs(crossNm);
+  const side = crossNm >= 0 ? 1 : -1; // +1 = right of extended centerline, -1 = left
+
+  const elevFt = destination.elevationM * M_TO_FT;
+  const appLabel = destination.ilsId
+    ? `ILS dráhy ${destination.runwayIdent}`
+    : `osy dráhy ${destination.runwayIdent}`;
+
+  // Distance before TDZ where a 30° intercept from current position crosses the extended centerline
+  // tan(30°) = 0.57735 -> along-track travel = absCrossNm / tan(30°) = absCrossNm * 1.732
+  const interceptDistNm = distBeforeTdzNm - absCrossNm * 1.732;
+
+  // 1. FINAL: already closely aligned with extended centerline on approach side
+  if (distBeforeTdzNm >= 1.5 && distBeforeTdzNm <= 15 && absCrossNm <= 0.65) {
+    const corrDeg = Math.min(15, absCrossNm * 22);
+    const headingDeg = roundHdg5(wrap360(rwyHdg - side * corrDeg));
+    const gsSafeAgl = Math.min(2400, Math.max(1500, distBeforeTdzNm * 260));
+    const altitudeFt = Math.round((elevFt + gsSafeAgl) / 500) * 500;
+    return {
+      stage: 'FINAL',
+      headingDeg,
+      altitudeFt,
+      reasonCz: `pro finále ${appLabel}`,
+      clearForApproach: distBeforeTdzNm <= 13.5,
+      distBeforeTdzNm,
+      absCrossNm,
+    };
+  }
+
+  // 2. INTERCEPT: clean 30° (or 20° when close) localizer intercept >= 4.8 NM before TDZ
+  if (distBeforeTdzNm >= 6.0 && absCrossNm <= 4.4 && interceptDistNm >= 4.8) {
+    const interceptAngle = absCrossNm < 1.25 ? 20 : 30;
+    const headingDeg = roundHdg5(wrap360(rwyHdg - side * interceptAngle));
+    // Hold altitude safely below the 3° glideslope (~318 ft/NM) at the intercept point
+    const gsSafeAgl = Math.min(2600, Math.max(1800, interceptDistNm * 260));
+    const altitudeFt = Math.round((elevFt + gsSafeAgl) / 500) * 500;
+    return {
+      stage: 'INTERCEPT',
+      headingDeg,
+      altitudeFt,
+      reasonCz: `pro protnutí ${appLabel} (${interceptAngle}°)`,
+      clearForApproach: distBeforeTdzNm <= 14.5 && absCrossNm <= 3.6,
+      distBeforeTdzNm,
+      absCrossNm,
+    };
+  }
+
+  // 3. BASE: on approach side far enough out (>= 8.5 NM), turn laterally toward the 30° intercept window
+  if (distBeforeTdzNm >= 8.5 && (absCrossNm > 3.5 || interceptDistNm >= 3.5)) {
+    const targetDistNm = Math.max(10.5, Math.min(14.5, distBeforeTdzNm - 1.2));
+    const targetCrossNm = side * 2.2;
+    const tx = destination.x - dirX * (targetDistNm * 1852) + rightX * (targetCrossNm * 1852);
+    const tz = destination.z - dirZ * (targetDistNm * 1852) + rightZ * (targetCrossNm * 1852);
+    const brg = wrap360(Math.atan2(tx - acX, -(tz - acZ)) * RAD_TO_DEG);
+    const altitudeFt = Math.round((elevFt + 2800) / 500) * 500;
+    return {
+      stage: 'BASE',
+      headingDeg: roundHdg5(brg),
+      altitudeFt,
+      reasonCz: `na základní zatáčku pro ${appLabel}`,
+      clearForApproach: false,
+      distBeforeTdzNm,
+      absCrossNm,
+    };
+  }
+
+  // 4. DOWNWIND: behind threshold or too close off-centerline -> fly outbound to abeam ~11.5 NM / 4.5 NM offset
+  const downwindDistNm = 11.5;
+  const downwindCrossNm = side * Math.max(4.5, Math.min(6.5, absCrossNm));
+  const dwX = destination.x - dirX * (downwindDistNm * 1852) + rightX * (downwindCrossNm * 1852);
+  const dwZ = destination.z - dirZ * (downwindDistNm * 1852) + rightZ * (downwindCrossNm * 1852);
+  const dwBrg = wrap360(Math.atan2(dwX - acX, -(dwZ - acZ)) * RAD_TO_DEG);
+  const altitudeFt = Math.round((elevFt + 3000) / 500) * 500;
+  return {
+    stage: 'DOWNWIND',
+    headingDeg: roundHdg5(dwBrg),
+    altitudeFt,
+    reasonCz: `na polohu po větru pro ${appLabel}`,
+    clearForApproach: false,
+    distBeforeTdzNm,
+    absCrossNm,
+  };
+}
+
 function callsignForAircraft(aircraftId: string): string {
   if (aircraftId.includes('a320')) return 'CSA 320';
   if (aircraftId.includes('a220')) return 'CSA 220';
@@ -191,6 +310,7 @@ export class AtcSystem {
 
   private lastVectorTimeSec = 0;
   private lastVectorHdg = -999;
+  private lastApproachStage: ApproachVectorStage | null = null;
   private lastDestKey = '';
   private simTimeSec = 0;
   private handedOffToDestApp = false;
@@ -244,6 +364,7 @@ export class AtcSystem {
     this.pending = null;
     this.lastVectorTimeSec = 0;
     this.lastVectorHdg = -999;
+    this.lastApproachStage = null;
     this.lastDestKey = destination ? `${destination.icao}_${destination.runwayIdent}` : '';
     this.simTimeSec = 0;
     this.handedOffToDestApp = false;
@@ -374,7 +495,41 @@ export class AtcSystem {
     activeLeg: ActiveNavLeg | null,
   ): void {
     this.pushMsg('pilot', this.callsign, `${this.station}, ${this.callsign}, žádám vektorování.`);
-    if (destination || activeLeg) {
+    const onFinalLeg = Boolean(destination) && (!activeLeg || activeLeg.isFinalDestination);
+    const distDestNm = destination ? Math.hypot(destination.x - acX, destination.z - acZ) * M_TO_NM : 999;
+
+    if (destination && onFinalLeg && distDestNm < 30) {
+      const plan = computeApproachVector(acX, acZ, destination);
+      const hdgStr = fmtHdg(plan.headingDeg);
+      const turnDir = wrap180(plan.headingDeg - telemetry.headingDeg) >= 0 ? 'vpravo' : 'vlevo';
+      this.lastVectorHdg = plan.headingDeg;
+      this.lastVectorTimeSec = this.simTimeSec;
+      this.lastApproachStage = plan.stage;
+      this.phase = 'APPROACH_VECTORS';
+
+      const appClearTxt = plan.clearForApproach
+        ? `, povoleno ${destination.ilsId ? `přiblížení ILS dráha ${destination.runwayIdent}` : `vizuální přiblížení dráha ${destination.runwayIdent}`}`
+        : '';
+      if (plan.clearForApproach) {
+        this.clearedApproach = true;
+      }
+
+      this.pushMsg(
+        'atc',
+        this.station,
+        `${this.callsign}, točte ${turnDir} kurz ${hdgStr}° ${plan.reasonCz}, udržujte ${plan.altitudeFt} ft${appClearTxt}.`,
+      );
+      this.pending = {
+        kind: 'ack',
+        buttonLabel: plan.clearForApproach && destination.ilsId
+          ? `✓ ILS ${hdgStr}° / ${plan.altitudeFt} ft`
+          : `✓ Kurz ${hdgStr}° / ${plan.altitudeFt} ft`,
+        readback: `Točím ${turnDir} kurz ${hdgStr}°, ${plan.altitudeFt} ft${plan.clearForApproach ? ', povoleno přiblížení' : ''}, ${this.callsign}.`,
+        apHeadingDeg: plan.headingDeg,
+        apAltitudeFt: plan.altitudeFt,
+        apArmIls: plan.clearForApproach && Boolean(destination.ilsId),
+      };
+    } else if (destination || activeLeg) {
       const targetX = activeLeg ? activeLeg.waypoint.x : destination!.x;
       const targetZ = activeLeg ? activeLeg.waypoint.z : destination!.z;
       const targetLabel = activeLeg ? activeLeg.waypoint.label : `${destination!.icao} ${destination!.runwayIdent}`;
@@ -429,6 +584,7 @@ export class AtcSystem {
       this.handedOffToDestTwr = false;
       this.clearedToLand = false;
       this.lastVectorHdg = -999;
+      this.lastApproachStage = null;
       if (destination && !telemetry.onGround && this.phase === 'UNCONTROLLED') {
         this.phase = 'ENROUTE';
       }
@@ -458,33 +614,57 @@ export class AtcSystem {
           nextStation: fac.appName,
           nextFreq: fac.appFreq,
           onConfirm: () => {
-            const nextLabel = activeLeg?.waypoint.label ?? (destination ? `${destination.icao} ${destination.runwayIdent}` : null);
-            if (nextLabel) {
-              const tx = activeLeg ? activeLeg.waypoint.x : destination!.x;
-              const tz = activeLeg ? activeLeg.waypoint.z : destination!.z;
-              const brgNum = roundHdg5(wrap360(Math.atan2(tx - acX, -(tz - acZ)) * RAD_TO_DEG));
-              const brg = fmtHdg(brgNum);
-              const cruiseAlt = Math.max(4000, Math.round((telemetry.altitudeFt + 1500) / 500) * 500);
-              this.lastVectorHdg = brgNum;
+            const onFinalDest = Boolean(destination) && (!activeLeg || activeLeg.isFinalDestination);
+            const distDestNm = destination ? Math.hypot(destination.x - acX, destination.z - acZ) * M_TO_NM : 999;
+            if (destination && onFinalDest && distDestNm < 24) {
+              const plan = computeApproachVector(acX, acZ, destination);
+              const hdgStr = fmtHdg(plan.headingDeg);
+              const turnDir = wrap180(plan.headingDeg - telemetry.headingDeg) >= 0 ? 'vpravo' : 'vlevo';
+              this.lastVectorHdg = plan.headingDeg;
               this.lastVectorTimeSec = this.simTimeSec;
+              this.lastApproachStage = plan.stage;
+              this.phase = 'APPROACH_VECTORS';
               this.pushMsg(
                 'atc',
                 fac.appName,
-                `${this.callsign}, ${fac.appName}, radarový kontakt. Stoupejte na ${cruiseAlt} ft, točte kurz ${brg}° směr ${nextLabel}.`,
+                `${this.callsign}, ${fac.appName}, radarový kontakt. Točte ${turnDir} kurz ${hdgStr}° ${plan.reasonCz}, udržujte ${plan.altitudeFt} ft.`,
               );
               this.pending = {
                 kind: 'ack',
-                buttonLabel: `✓ Kurz ${brg}° / ${cruiseAlt} ft`,
-                readback: `Stoupám ${cruiseAlt} ft, kurz ${brg}°, ${this.callsign}.`,
-                apHeadingDeg: brgNum,
-                apAltitudeFt: cruiseAlt,
+                buttonLabel: `✓ Kurz ${hdgStr}° / ${plan.altitudeFt} ft`,
+                readback: `Kurz ${hdgStr}°, ${plan.altitudeFt} ft, ${this.callsign}.`,
+                apHeadingDeg: plan.headingDeg,
+                apAltitudeFt: plan.altitudeFt,
               };
             } else {
-              this.pushMsg(
-                'atc',
-                fac.appName,
-                `${this.callsign}, ${fac.appName}, radarový kontakt, pokračujte dle vlastní navigace, QNH ${Math.round(qnhHpa)}.`,
-              );
+              const nextLabel = activeLeg?.waypoint.label ?? (destination ? `${destination.icao} ${destination.runwayIdent}` : null);
+              if (nextLabel) {
+                const tx = activeLeg ? activeLeg.waypoint.x : destination!.x;
+                const tz = activeLeg ? activeLeg.waypoint.z : destination!.z;
+                const brgNum = roundHdg5(wrap360(Math.atan2(tx - acX, -(tz - acZ)) * RAD_TO_DEG));
+                const brg = fmtHdg(brgNum);
+                const cruiseAlt = Math.max(4000, Math.round((telemetry.altitudeFt + 1500) / 500) * 500);
+                this.lastVectorHdg = brgNum;
+                this.lastVectorTimeSec = this.simTimeSec;
+                this.pushMsg(
+                  'atc',
+                  fac.appName,
+                  `${this.callsign}, ${fac.appName}, radarový kontakt. Stoupejte na ${cruiseAlt} ft, točte kurz ${brg}° směr ${nextLabel}.`,
+                );
+                this.pending = {
+                  kind: 'ack',
+                  buttonLabel: `✓ Kurz ${brg}° / ${cruiseAlt} ft`,
+                  readback: `Stoupám ${cruiseAlt} ft, kurz ${brg}°, ${this.callsign}.`,
+                  apHeadingDeg: brgNum,
+                  apAltitudeFt: cruiseAlt,
+                };
+              } else {
+                this.pushMsg(
+                  'atc',
+                  fac.appName,
+                  `${this.callsign}, ${fac.appName}, radarový kontakt, pokračujte dle vlastní navigace, QNH ${Math.round(qnhHpa)}.`,
+                );
+              }
             }
           },
         };
@@ -494,14 +674,16 @@ export class AtcSystem {
 
     // 3. Airborne destination / flight plan guidance
     if (!telemetry.onGround && (this.phase === 'ENROUTE' || this.phase === 'APPROACH_VECTORS' || this.phase === 'UNCONTROLLED')) {
+      const onFinalLeg = Boolean(destination) && (!activeLeg || activeLeg.isFinalDestination);
+      const distDestNm = destination ? Math.hypot(destination.x - acX, destination.z - acZ) * M_TO_NM : 999;
+
       if (destination) {
-        const distDestNm = Math.hypot(destination.x - acX, destination.z - acZ) * M_TO_NM;
         const destFac = CONTROLLED_AIRPORTS[destination.icao] ?? null;
 
-        // 3a. Entering destination controlled approach zone (< 22 NM) -> handoff to Destination Approach
+        // 3a. Entering destination controlled approach zone (< 24 NM) -> handoff to Destination Approach
         if (
           destFac &&
-          distDestNm < 22 &&
+          distDestNm < 24 &&
           !this.handedOffToDestApp &&
           !this.pending &&
           this.freq !== destFac.appFreq &&
@@ -521,85 +703,125 @@ export class AtcSystem {
             nextStation: destFac.appName,
             nextFreq: destFac.appFreq,
             onConfirm: () => {
-              const appAltFt = Math.round((destination.elevationM * M_TO_FT + 2500) / 500) * 500;
-              const ilsStr = destination.ilsId ? `ILS dráhy ${destination.runwayIdent}` : `vizuální přiblížení dráhy ${destination.runwayIdent}`;
-              this.pushMsg(
-                'atc',
-                destFac.appName,
-                `${this.callsign}, ${destFac.appName}, radarový kontakt, QNH ${Math.round(qnhHpa)}. Očekávejte ${ilsStr}, klesejte na ${appAltFt} ft.`,
-              );
-              this.pending = {
-                kind: 'ack',
-                buttonLabel: `✓ Klesám ${appAltFt} ft`,
-                readback: `Klesám ${appAltFt} ft, QNH ${Math.round(qnhHpa)}, ${this.callsign}.`,
-                apAltitudeFt: appAltFt,
-              };
+              const ilsStr = destination.ilsId
+                ? `ILS dráhy ${destination.runwayIdent}`
+                : `vizuální přiblížení dráhy ${destination.runwayIdent}`;
+              if (onFinalLeg) {
+                const plan = computeApproachVector(acX, acZ, destination);
+                const hdgStr = fmtHdg(plan.headingDeg);
+                const turnDir = wrap180(plan.headingDeg - telemetry.headingDeg) >= 0 ? 'vpravo' : 'vlevo';
+                this.lastVectorHdg = plan.headingDeg;
+                this.lastVectorTimeSec = this.simTimeSec;
+                this.lastApproachStage = plan.stage;
+                const clearTxt = plan.clearForApproach ? `, povoleno ${ilsStr}` : '';
+                if (plan.clearForApproach) this.clearedApproach = true;
+                this.pushMsg(
+                  'atc',
+                  destFac.appName,
+                  `${this.callsign}, ${destFac.appName}, radarový kontakt, QNH ${Math.round(qnhHpa)}. Očekávejte ${ilsStr}, točte ${turnDir} kurz ${hdgStr}° ${plan.reasonCz}, klesejte na ${plan.altitudeFt} ft${clearTxt}.`,
+                );
+                this.pending = {
+                  kind: 'ack',
+                  buttonLabel: plan.clearForApproach && destination.ilsId
+                    ? `✓ ILS ${hdgStr}° / ${plan.altitudeFt} ft`
+                    : `✓ Kurz ${hdgStr}° / ${plan.altitudeFt} ft`,
+                  readback: `Kurz ${hdgStr}°, klesám ${plan.altitudeFt} ft, QNH ${Math.round(qnhHpa)}, ${this.callsign}.`,
+                  apHeadingDeg: plan.headingDeg,
+                  apAltitudeFt: plan.altitudeFt,
+                  apArmIls: plan.clearForApproach && Boolean(destination.ilsId),
+                };
+              } else {
+                const appAltFt = Math.round((destination.elevationM * M_TO_FT + 2500) / 500) * 500;
+                this.pushMsg(
+                  'atc',
+                  destFac.appName,
+                  `${this.callsign}, ${destFac.appName}, radarový kontakt, QNH ${Math.round(qnhHpa)}. Očekávejte ${ilsStr}, klesejte na ${appAltFt} ft.`,
+                );
+                this.pending = {
+                  kind: 'ack',
+                  buttonLabel: `✓ Klesám ${appAltFt} ft`,
+                  readback: `Klesám ${appAltFt} ft, QNH ${Math.round(qnhHpa)}, ${this.callsign}.`,
+                  apAltitudeFt: appAltFt,
+                };
+              }
             },
           };
           return;
         }
 
-        // Compute geometry relative to destination runway extended centerline
-        const rwyRad = destination.headingDeg * DEG_TO_RAD;
-        const dirX = Math.sin(rwyRad);
-        const dirZ = -Math.cos(rwyRad);
-        const rx = acX - destination.x;
-        const rz = acZ - destination.z;
-        const alongM = rx * dirX + rz * dirZ; // negative = on approach side
-        const crossM = rx * -dirZ + rz * dirX; // signed lateral offset from centerline
-        const onApproachSide = alongM < -1200;
-        const absCrossNm = Math.abs(crossM) * M_TO_NM;
+        const plan = computeApproachVector(acX, acZ, destination);
 
-        // 3b. Approach intercept vectoring (< 16 NM, when on final leg or no intermediate waypoints left)
-        const onFinalLeg = !activeLeg || activeLeg.isFinalDestination;
-        if (onFinalLeg && distDestNm < 16 && distDestNm > 7.5 && !this.clearedApproach && !this.pending) {
+        // 3b. Structured ILS approach vectoring (DOWNWIND -> BASE -> 30° INTERCEPT -> FINAL) within 24 NM
+        if (onFinalLeg && distDestNm < 24 && !this.clearedApproach && !this.pending) {
           this.phase = 'APPROACH_VECTORS';
-          // Aim for 7.5 NM final fix on extended centerline
-          const iafX = destination.x - dirX * (7.5 * 1852);
-          const iafZ = destination.z - dirZ * (7.5 * 1852);
-          const brgToIaf = wrap360(Math.atan2(iafX - acX, -(iafZ - acZ)) * RAD_TO_DEG);
-          const vecHdg = roundHdg5(brgToIaf);
-          const hdgErr = Math.abs(wrap180(telemetry.headingDeg - vecHdg));
+          const stageChanged = plan.stage !== this.lastApproachStage;
+          const hdgErr = Math.abs(wrap180(telemetry.headingDeg - plan.headingDeg));
+          const vecDelta = Math.abs(wrap180(plan.headingDeg - this.lastVectorHdg));
+          const dtVec = this.simTimeSec - this.lastVectorTimeSec;
 
-          if (
-            this.simTimeSec - this.lastVectorTimeSec > 26 &&
-            (hdgErr > 18 || Math.abs(wrap180(vecHdg - this.lastVectorHdg)) > 20)
-          ) {
-            this.lastVectorHdg = vecHdg;
+          const shouldIssue =
+            (stageChanged && dtVec > 6) ||
+            (plan.clearForApproach && dtVec > 5) ||
+            (dtVec > 20 && (hdgErr > 18 || vecDelta > 20));
+
+          if (shouldIssue) {
+            this.lastVectorHdg = plan.headingDeg;
             this.lastVectorTimeSec = this.simTimeSec;
-            const turnDir = wrap180(vecHdg - telemetry.headingDeg) >= 0 ? 'vpravo' : 'vlevo';
-            const appAltFt = Math.round((destination.elevationM * M_TO_FT + 2200) / 500) * 500;
-            const hdgStr = fmtHdg(vecHdg);
-            this.pushMsg(
-              'atc',
-              this.station,
-              `${this.callsign}, točte ${turnDir} kurz ${hdgStr}° pro navedení na osu dráhy ${destination.runwayIdent}, udržujte ${appAltFt} ft.`,
-            );
-            this.pending = {
-              kind: 'ack',
-              buttonLabel: `✓ Kurz ${hdgStr}°`,
-              readback: `Točím ${turnDir} kurz ${hdgStr}°, ${appAltFt} ft, ${this.callsign}.`,
-              apHeadingDeg: vecHdg,
-              apAltitudeFt: appAltFt,
-            };
+            this.lastApproachStage = plan.stage;
+            const turnDir = wrap180(plan.headingDeg - telemetry.headingDeg) >= 0 ? 'vpravo' : 'vlevo';
+            const hdgStr = fmtHdg(plan.headingDeg);
+            const appStr = destination.ilsId
+              ? `přiblížení ILS dráha ${destination.runwayIdent}`
+              : `vizuální přiblížení dráha ${destination.runwayIdent}`;
+
+            if (plan.clearForApproach) {
+              this.clearedApproach = true;
+              this.pushMsg(
+                'atc',
+                this.station,
+                `${this.callsign}, točte ${turnDir} kurz ${hdgStr}° ${plan.reasonCz}, udržujte ${plan.altitudeFt} ft, povoleno ${appStr}.`,
+              );
+              this.pending = {
+                kind: 'ack',
+                buttonLabel: destination.ilsId
+                  ? `✓ ILS ${hdgStr}° / ${plan.altitudeFt} ft`
+                  : `✓ Přiblížení ${hdgStr}°`,
+                readback: `Točím ${turnDir} kurz ${hdgStr}°, ${plan.altitudeFt} ft, povoleno ${appStr}, ${this.callsign}.`,
+                apHeadingDeg: plan.headingDeg,
+                apAltitudeFt: plan.altitudeFt,
+                apArmIls: Boolean(destination.ilsId),
+              };
+            } else {
+              this.pushMsg(
+                'atc',
+                this.station,
+                `${this.callsign}, točte ${turnDir} kurz ${hdgStr}° ${plan.reasonCz}, udržujte ${plan.altitudeFt} ft.`,
+              );
+              this.pending = {
+                kind: 'ack',
+                buttonLabel: `✓ Kurz ${hdgStr}° / ${plan.altitudeFt} ft`,
+                readback: `Točím ${turnDir} kurz ${hdgStr}°, ${plan.altitudeFt} ft, ${this.callsign}.`,
+                apHeadingDeg: plan.headingDeg,
+                apAltitudeFt: plan.altitudeFt,
+              };
+            }
             return;
           }
         }
 
-        // 3c. Cleared for Approach + Handoff to Destination Tower (< 10.5 NM on approach side)
+        // 3c. Established / closing on final -> Handoff to Destination Tower + Landing clearance
+        const alignedWithRwy = Math.abs(wrap180(telemetry.headingDeg - destination.headingDeg)) < 45;
         if (
           onFinalLeg &&
-          distDestNm < 10.5 &&
-          onApproachSide &&
-          absCrossNm < 3.5 &&
+          plan.distBeforeTdzNm > 0.8 &&
+          plan.distBeforeTdzNm < 9.5 &&
+          plan.absCrossNm < 2.0 &&
+          (this.clearedApproach || alignedWithRwy) &&
           !this.handedOffToDestTwr &&
           !this.pending
         ) {
           this.clearedApproach = true;
           this.handedOffToDestTwr = true;
-          const appStr = destination.ilsId
-            ? `přiblížení ILS dráha ${destination.runwayIdent}`
-            : `vizuální přiblížení dráha ${destination.runwayIdent}`;
           const windTxt =
             windSpeedKt < 2 ? 'bezvětří' : `vítr ${fmtHdg(windFromDeg)}°/${Math.round(windSpeedKt)} kt`;
 
@@ -608,12 +830,12 @@ export class AtcSystem {
             this.pushMsg(
               'atc',
               this.station,
-              `${this.callsign}, povoleno ${appStr}. Kontaktujte ${destFac.twrName} na ${destFac.twrFreq}.`,
+              `${this.callsign}, na ose dráhy ${destination.runwayIdent} kontaktujte ${destFac.twrName} na ${destFac.twrFreq}.`,
             );
             this.pending = {
               kind: 'freq',
               buttonLabel: `✓ Přeladit ${destFac.twrFreq} (${destFac.twrName})`,
-              readback: `Povoleno ${appStr}, přelaďuji ${destFac.twrFreq}, ${this.callsign}.`,
+              readback: `Přelaďuji ${destFac.twrFreq}, ${this.callsign}.`,
               nextStation: destFac.twrName,
               nextFreq: destFac.twrFreq,
               apArmIls: Boolean(destination.ilsId),
@@ -653,8 +875,14 @@ export class AtcSystem {
         }
       }
 
-      // 3d. En-route vectoring toward active flight-plan waypoint (when > 16 NM from destination)
-      if (activeLeg && this.phase === 'ENROUTE' && !this.pending && this.simTimeSec - this.lastVectorTimeSec > 32) {
+      // 3d. En-route vectoring toward active flight-plan waypoint (only outside the 24 NM approach zone on final leg)
+      if (
+        activeLeg &&
+        (!onFinalLeg || distDestNm >= 24) &&
+        this.phase === 'ENROUTE' &&
+        !this.pending &&
+        this.simTimeSec - this.lastVectorTimeSec > 32
+      ) {
         const vecHdg = roundHdg5(activeLeg.bearingDeg);
         const hdgErr = Math.abs(wrap180(telemetry.headingDeg - vecHdg));
         if (hdgErr > 22 && Math.abs(wrap180(vecHdg - this.lastVectorHdg)) > 15) {

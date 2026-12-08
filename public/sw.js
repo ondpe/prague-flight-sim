@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cz-flight-sim-v25';
+const CACHE_NAME = 'cz-flight-sim-v26';
 const TILE_CACHE_NAME = 'cz-flight-sim-tiles-v1';
 const MAX_CACHED_TILES = 1200;
 
