@@ -483,24 +483,8 @@ async function bootstrap(): Promise<void> {
   const handleAtcConfirm = () => {
     const res = atc.confirmPending();
     if (!res) return;
-    if (autopilot.state.available) {
-      let apChanged = false;
-      const tel = fdm.getTelemetry(terrain, controls.state);
-      if (res.apHeadingDeg !== undefined) {
-        autopilot.setHeadingBug(res.apHeadingDeg);
-        if (autopilot.state.engaged && autopilot.state.lateralMode === 'NAV') {
-          autopilot.setLateralMode('HDG', tel, activeIls, null);
-        }
-        apChanged = true;
-      }
-      if (res.apAltitudeFt !== undefined) {
-        autopilot.setAltitudeBug(res.apAltitudeFt);
-        apChanged = true;
-      }
-      if (apChanged) {
-        apPanel?.clearPending();
-        syncApUi();
-      }
+    if (autopilot.state.available && (res.apHeadingDeg !== undefined || res.apAltitudeFt !== undefined)) {
+      apPanel?.stageFromAtc(res.apHeadingDeg, res.apAltitudeFt);
     }
     atcPanel?.sync();
   };
@@ -524,7 +508,7 @@ async function bootstrap(): Promise<void> {
     onNavMapToggle: toggleNavMap,
     onApToggle: () => {
       if (!autopilot.state.available) return;
-      autopilot.toggle(fdm.getTelemetry(terrain, controls.state));
+      apPanel?.toggleOpen();
       syncApUi();
     },
     onHudToggle: () => {

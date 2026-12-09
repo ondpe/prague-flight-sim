@@ -176,14 +176,22 @@ export class InstrumentPanel {
     row.className = this.hasGlass ? 'dial-row has-glass' : 'dial-row';
 
     if (this.hasGlass) {
-      // Analog dials flanking the two large central Glass Cockpit displays (PFD + ND)
-      row.appendChild(this.buildAsi());
-      row.appendChild(this.buildTurnSlip());
+      // Analog dials stacked in 2 rows on the left & right flanking the large central Glass Cockpit PFD + ND
+      const leftSide = document.createElement('div');
+      leftSide.className = 'dial-side-col';
+      leftSide.appendChild(this.buildAsi());
+      leftSide.appendChild(this.buildTurnSlip());
+
+      const rightSide = document.createElement('div');
+      rightSide.className = 'dial-side-grid';
+      rightSide.appendChild(this.buildAltimeter());
+      rightSide.appendChild(this.buildVsi());
+      rightSide.appendChild(this.buildHeading());
+
+      row.appendChild(leftSide);
       row.appendChild(this.buildGlassPfd());
       row.appendChild(this.buildGlassNd());
-      row.appendChild(this.buildAltimeter());
-      row.appendChild(this.buildHeading());
-      row.appendChild(this.buildVsi());
+      row.appendChild(rightSide);
     } else {
       row.appendChild(this.buildAsi());
       row.appendChild(this.buildTurnSlip());
@@ -194,16 +202,13 @@ export class InstrumentPanel {
     this.container.appendChild(row);
   }
 
-  /** Airbus/Boeing-style square Glass Cockpit PFD (200x200): FMA, Attitude Sphere, Scrolling IAS/ALT/HDG Tapes & ILS */
+  /** Clean frameless airliner Glass Cockpit PFD (200x200): FMA, Attitude Sphere, Scrolling IAS/ALT/HDG Tapes & ILS */
   private buildGlassPfd(): SVGSVGElement {
     const svg = el('svg', { viewBox: '0 0 200 200', class: 'glass-pfd-svg' });
 
-    // Metallic gray outer bezel + deep black CRT/LCD screen
+    // Full-bleed dark screen (no bulky bezel)
     svg.appendChild(
-      el('rect', { x: 1, y: 1, width: 198, height: 198, rx: 9, fill: '#6c7a89', stroke: '#94a3b8', 'stroke-width': 1.2 }),
-    );
-    svg.appendChild(
-      el('rect', { x: 6, y: 6, width: 188, height: 188, rx: 6, fill: '#030712', stroke: '#1e293b', 'stroke-width': 1 }),
+      el('rect', { x: 0.75, y: 0.75, width: 198.5, height: 198.5, rx: 6, fill: '#030712', stroke: '#243244', 'stroke-width': 1.2 }),
     );
 
     const defs = el('defs', {});
@@ -384,18 +389,15 @@ export class InstrumentPanel {
     return svg;
   }
 
-  /** Airbus/Boeing-style square Glass Cockpit ND (200x200) in ARC mode with live magenta flight plan & X-key zoom */
+  /** Clean frameless airliner Glass Cockpit ND (200x200) in ARC mode with live magenta flight plan & X-key zoom */
   private buildGlassNd(): SVGSVGElement {
     const svg = el('svg', { viewBox: '0 0 200 200', class: 'glass-nd-svg' });
     svg.setAttribute('title', 'Navigační displej ND — klikni nebo stiskni [X] pro změnu přiblížení');
     svg.addEventListener('click', () => this.cycleNdRange());
 
-    // Metallic gray outer bezel + deep black CRT/LCD screen
+    // Full-bleed dark screen (no bulky bezel)
     svg.appendChild(
-      el('rect', { x: 1, y: 1, width: 198, height: 198, rx: 9, fill: '#6c7a89', stroke: '#94a3b8', 'stroke-width': 1.2 }),
-    );
-    svg.appendChild(
-      el('rect', { x: 6, y: 6, width: 188, height: 188, rx: 6, fill: '#030712', stroke: '#1e293b', 'stroke-width': 1 }),
+      el('rect', { x: 0.75, y: 0.75, width: 198.5, height: 198.5, rx: 6, fill: '#030712', stroke: '#243244', 'stroke-width': 1.2 }),
     );
 
     const defs = el('defs', {});

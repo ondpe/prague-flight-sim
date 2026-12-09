@@ -82,8 +82,8 @@ export class AutopilotPanel {
           <button id="ap-spd-p10" class="bar-btn ap-step" title="Rychlost +10 kt">+</button>
         </div>
 
-        <button id="ap-confirm" class="bar-btn ap-btn ap-confirm-btn" disabled title="Potvrdit a odeslat přednastavené hodnoty do autopilota">✓ Potvrdit</button>
-        <button id="ap-close" class="bar-btn icon-btn" title="Skrýt panel AP">✕</button>
+        <button id="ap-confirm" class="bar-btn ap-step ap-confirm-btn" disabled title="Potvrdit přednastavené hodnoty do AP">↵</button>
+        <button id="ap-close" class="bar-btn icon-btn" title="Skrýt panel AP [Z]">✕</button>
       </div>
       <div id="ap-status" class="ap-status hidden"></div>
     `;
@@ -110,6 +110,20 @@ export class AutopilotPanel {
     this.pendingHdg = null;
     this.pendingAlt = null;
     this.pendingSpd = null;
+    this.lastKey = '';
+    this.sync();
+  }
+
+  /** Pre-stage heading and/or altitude from an accepted ATC clearance; pilot commits with ↵ */
+  stageFromAtc(hdgDeg?: number, altFt?: number): void {
+    if (hdgDeg !== undefined) {
+      const wrapped = Math.round(((hdgDeg % 360) + 360) % 360);
+      this.pendingHdg = wrapped === this.ap.state.hdgBugDeg ? null : wrapped;
+    }
+    if (altFt !== undefined) {
+      const clamped = Math.max(500, Math.min(this.ap.state.maxAltFt, Math.round(altFt / 100) * 100));
+      this.pendingAlt = clamped === this.ap.state.altBugFt ? null : clamped;
+    }
     this.lastKey = '';
     this.sync();
   }
@@ -328,10 +342,7 @@ export class AutopilotPanel {
     this.btnConfirm.disabled = !pending;
     this.btnConfirm.classList.toggle('pending', pending);
 
-    if (pending) {
-      this.statusEl.textContent = 'Změna přednastavena — klikni ✓ Potvrdit pro odeslání do AP';
-      this.statusEl.classList.remove('hidden');
-    } else if (s.cueText) {
+    if (s.cueText) {
       this.statusEl.textContent = s.cueText;
       this.statusEl.classList.remove('hidden');
     } else if (!s.engaged) {

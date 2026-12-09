@@ -361,20 +361,33 @@ body.mobile-mode .start-item {
 }
 
 .dial-row.has-glass {
-  align-items: flex-end;
-  gap: 7px;
+  align-items: center;
+  gap: 8px;
   padding: 6px 10px;
 }
 
+.dial-side-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dial-side-grid {
+  display: grid;
+  grid-template-columns: repeat(2, auto);
+  gap: 6px;
+  justify-items: center;
+}
+
 .dial-row.has-glass .dial-svg {
-  width: 90px;
-  height: 90px;
+  width: 98px;
+  height: 98px;
 }
 
 .glass-pfd-svg,
 .glass-nd-svg {
-  width: 186px;
-  height: 186px;
+  width: 216px;
+  height: 216px;
   display: block;
   flex-shrink: 0;
 }
@@ -386,13 +399,13 @@ body.mobile-mode .start-item {
 
 @media (max-width: 1180px) {
   .dial-row.has-glass .dial-svg {
-    width: 72px;
-    height: 72px;
+    width: 78px;
+    height: 78px;
   }
   .glass-pfd-svg,
   .glass-nd-svg {
-    width: 152px;
-    height: 152px;
+    width: 172px;
+    height: 172px;
   }
 }
 
@@ -1419,10 +1432,16 @@ body.mobile-mode.mobile-bar-open .ap-panel {
 
 .ap-row {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 5px;
+}
+
+@media (max-width: 980px) {
+  .ap-row {
+    flex-wrap: wrap;
+  }
 }
 
 .ap-group {

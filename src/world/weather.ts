@@ -113,7 +113,7 @@ export class WeatherSystem {
   private readonly skyRadius: number;
 
   private readonly cloudMesh: THREE.InstancedMesh;
-  private readonly cloudMat: THREE.MeshLambertMaterial;
+  private readonly cloudMat: THREE.ShaderMaterial;
   private readonly cloudSeeds: CloudSeed[] = [];
   private readonly cloudDummy = new THREE.Object3D();
 
@@ -149,17 +149,74 @@ export class WeatherSystem {
     const dayOfYear = Math.floor((now.getTime() - startOfYear.getTime()) / 86400000);
     this.declRad = 23.44 * DEG_TO_RAD * Math.sin(((2 * Math.PI) / 365) * (dayOfYear - 81));
 
-    // 1. Low-poly cloud puffs (single InstancedMesh draw call)
-    const cloudCount = 240;
-    const puffGeo = new THREE.IcosahedronGeometry(1, 1);
-    this.cloudMat = new THREE.MeshLambertMaterial({
-      color: '#ffffff',
-      flatShading: true,
+    // 1. Soft volumetric-mist cloud banks spread wider than the distant terrain (±210 km, 1 draw call)
+    const cloudCount = 520;
+    const puffGeo = new THREE.SphereGeometry(1, 14, 10);
+    this.cloudMat = new THREE.ShaderMaterial({
       transparent: true,
-      opacity: 0.92,
+      depthWrite: false,
+      uniforms: {
+        uTopColor: { value: new THREE.Color('#ffffff') },
+        uBottomColor: { value: new THREE.Color('#b8c6d6') },
+        uFogColor: { value: new THREE.Color('#cde3f5') },
+        uFogDensity: { value: 0.000024 },
+        uOpacity: { value: 0.62 },
+        uMaxDist: { value: 210000.0 },
+      },
+      vertexShader: `
+        varying vec3 vNormalView;
+        varying vec3 vViewPos;
+        varying vec3 vWorldPos;
+        varying float vLocalY;
+        void main() {
+          vLocalY = position.y;
+          vec4 worldPos = modelMatrix * instanceMatrix * vec4(position, 1.0);
+          vWorldPos = worldPos.xyz;
+          vec4 mvPos = viewMatrix * worldPos;
+          vViewPos = mvPos.xyz;
+          mat3 instMat3 = mat3(instanceMatrix);
+          vec3 worldNormal = normalize(mat3(modelMatrix) * (instMat3 * normal));
+          vNormalView = normalize(mat3(viewMatrix) * worldNormal);
+          gl_Position = projectionMatrix * mvPos;
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uTopColor;
+        uniform vec3 uBottomColor;
+        uniform vec3 uFogColor;
+        uniform float uFogDensity;
+        uniform float uOpacity;
+        uniform float uMaxDist;
+        varying vec3 vNormalView;
+        varying vec3 vViewPos;
+        varying vec3 vWorldPos;
+        varying float vLocalY;
+        void main() {
+          vec3 N = normalize(vNormalView);
+          vec3 V = normalize(-vViewPos);
+          // Soft Fresnel silhouette fade so every cloud puff reads as dense mist instead of hard polygons
+          float ndotv = clamp(abs(dot(N, V)), 0.0, 1.0);
+          float softEdge = pow(ndotv, 1.55);
+          // Gentle world-space mist billow variation
+          float mist = 0.84 + 0.16 * sin(vWorldPos.x * 0.0011 + vWorldPos.z * 0.0009)
+                                   * cos(vWorldPos.z * 0.0013 - vWorldPos.y * 0.004);
+          float dist = length(vViewPos);
+          float outerFade = 1.0 - smoothstep(uMaxDist * 0.68, uMaxDist, dist);
+          float alpha = softEdge * mist * uOpacity * outerFade;
+          if (alpha < 0.01) discard;
+          // Sunlit top vs cool shadowed cloud base
+          float topMix = smoothstep(-0.75, 0.75, vLocalY);
+          vec3 col = mix(uBottomColor, uTopColor, topMix);
+          // Match scene exponential squared fog
+          float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * dist * dist);
+          col = mix(col, uFogColor, clamp(fogFactor * 0.85, 0.0, 1.0));
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
     });
     this.cloudMesh = new THREE.InstancedMesh(puffGeo, this.cloudMat, cloudCount);
     this.cloudMesh.frustumCulled = false;
+    this.cloudMesh.renderOrder = 2;
 
     let seed = 1337;
     const rand = () => {
@@ -168,14 +225,14 @@ export class WeatherSystem {
     };
     for (let i = 0; i < cloudCount; i++) {
       const ang = rand() * Math.PI * 2;
-      const dist = Math.sqrt(rand()) * 65000;
+      const dist = Math.sqrt(rand()) * 210000;
       this.cloudSeeds.push({
         x: Math.cos(ang) * dist,
         z: Math.sin(ang) * dist,
-        yOffset: (rand() - 0.25) * 320,
-        sx: 380 + rand() * 1400,
-        sy: 85 + rand() * 210,
-        sz: 340 + rand() * 1300,
+        yOffset: (rand() - 0.3) * 460,
+        sx: 1200 + rand() * 3400,
+        sy: 160 + rand() * 360,
+        sz: 1100 + rand() * 3200,
         yaw: rand() * Math.PI * 2,
         rank: i / cloudCount,
       });
@@ -419,7 +476,21 @@ export class WeatherSystem {
       const cloudBright = 0.96 - stormDark * 0.55;
       const nightDim = 0.22 + 0.78 * dayFactor;
       const cVal = Math.min(1, cloudBright * nightDim + this.lightningFlash * 0.5);
-      this.cloudMat.color.setRGB(cVal, cVal * (1 - twilightFactor * 0.12), cVal * (1 - twilightFactor * 0.22));
+      const u = this.cloudMat.uniforms;
+      (u.uTopColor.value as THREE.Color).setRGB(
+        cVal,
+        cVal * (1 - twilightFactor * 0.12),
+        cVal * (1 - twilightFactor * 0.22),
+      );
+      const bVal = cVal * (0.72 - stormDark * 0.16);
+      (u.uBottomColor.value as THREE.Color).setRGB(
+        bVal * (1 - twilightFactor * 0.04),
+        bVal * (1 - twilightFactor * 0.08),
+        Math.min(1, bVal * 1.05 * (1 - twilightFactor * 0.12)),
+      );
+      (u.uFogColor.value as THREE.Color).copy(this.cHorizon);
+      u.uFogDensity.value = this.fog.density;
+      u.uOpacity.value = 0.44 + p.cloudDensity * 0.34;
     }
 
     // Clouds (throttled to ~10 Hz instead of 60 Hz matrix uploads)
@@ -432,7 +503,7 @@ export class WeatherSystem {
         const fromRad = this.state.windFromDeg * DEG_TO_RAD;
         const driftX = -Math.sin(fromRad) * p.baseWindKt * KT_TO_MPS * this.simTime * 0.6;
         const driftZ = Math.cos(fromRad) * p.baseWindKt * KT_TO_MPS * this.simTime * 0.6;
-        const span = 120000;
+        const span = 420000;
         const halfSpan = span * 0.5;
 
         for (let i = 0; i < this.cloudSeeds.length; i++) {
