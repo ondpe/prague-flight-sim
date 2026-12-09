@@ -208,7 +208,6 @@ async function bootstrap(): Promise<void> {
   const hudSvg = document.getElementById('hud') as unknown as SVGSVGElement;
   const topBarEl = document.getElementById('top-bar')!;
   const instrumentsEl = document.getElementById('instruments')!;
-  const pointerHintEl = document.getElementById('pointer-hint')!;
 
   // Register PWA Service Worker for offline play & standalone installation
   if ('serviceWorker' in navigator) {
@@ -218,12 +217,6 @@ async function bootstrap(): Promise<void> {
   }
 
   const isTouch = detectTouchDevice();
-
-  // Small unobtrusive streaming status pill (fades out once lazy layers finish)
-  const loadPill = document.createElement('div');
-  loadPill.className = 'load-pill';
-  loadPill.textContent = 'Načítám terén…';
-  document.body.appendChild(loadPill);
 
   // PHASE 1: Instant terrain + Czech airports + European hubs + taxiways & aprons
   const { meta, elevBuffer, airports: coreAirports, airportGround: coreGround } = await loadCoreData();
@@ -547,9 +540,7 @@ async function bootstrap(): Promise<void> {
     onNdRangeCycle: () => {
       instruments.cycleNdRange();
     },
-    onPointerLockChange: (locked) => {
-      pointerHintEl.classList.toggle('locked', locked);
-    },
+    onPointerLockChange: () => {},
     isAutopilotEngaged: () => autopilot.state.engaged,
   });
   controls.setAircraftCapabilities(
@@ -897,7 +888,6 @@ async function bootstrap(): Promise<void> {
   // (3D cities, roads, railways & night lights are 100% live-streamed via z=12/z=14 + airports + landmarks)
   void (async () => {
     try {
-      loadPill.textContent = 'Načítám 2D mapu ČR & prostory…';
       const [overviewRes, airspacesRes] = await Promise.all([
         fetch('./data/prague/overview.json'),
         fetch('./data/prague/airspaces.json'),
@@ -910,9 +900,6 @@ async function bootstrap(): Promise<void> {
       navMap.setAirspaces(airspacesJson.airspaces);
     } catch (err) {
       console.warn('Overview streaming warning:', err);
-    } finally {
-      loadPill.classList.add('done');
-      setTimeout(() => loadPill.remove(), 400);
     }
   })();
 
