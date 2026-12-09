@@ -346,6 +346,7 @@ async function bootstrap(): Promise<void> {
   const audio = new EngineAudio();
   const instruments = new InstrumentPanel(instrumentsEl, currentSpec);
   const hud = new FlightHud(hudSvg);
+  hud.setVisible(false);
 
   let topBarHandle!: ReturnType<typeof buildTopBar>;
   let mobileCtrl!: MobileFlightController;
@@ -975,7 +976,23 @@ async function bootstrap(): Promise<void> {
     }
 
     syncApUi();
-    instruments.update(telemetry, controls.state);
+    const activeLegForGlass = flightPlan.getActiveLeg(fdm.position.x, fdm.position.z);
+    instruments.update(telemetry, controls.state, {
+      acX: fdm.position.x,
+      acZ: fdm.position.z,
+      ilsReading,
+      activeIls,
+      activeLeg: activeLegForGlass,
+      destination: activeDestination,
+      windFromDeg: wind.fromDeg,
+      windSpeedKt: wind.speedKt,
+      fmaText: autopilot.state.fmaText,
+      apEngaged: autopilot.state.engaged,
+      hdgBugDeg: autopilot.state.hdgBugDeg,
+      altBugFt: autopilot.state.altBugFt,
+      spdBugKt: autopilot.state.spdBugKt,
+      atEngaged: autopilot.state.atEngaged,
+    });
     mobileCtrl.syncUi(
       telemetry.flapDeg,
       telemetry.gearPos,

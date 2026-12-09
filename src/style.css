@@ -360,6 +360,45 @@ body.mobile-mode .start-item {
   display: block;
 }
 
+.dial-row.has-glass {
+  gap: 6px;
+  padding: 5px 8px;
+}
+
+.dial-row.has-glass .dial-svg {
+  width: 92px;
+  height: 92px;
+}
+
+.glass-pfd-svg {
+  width: 184px;
+  height: 123px;
+  display: block;
+  flex-shrink: 0;
+}
+
+.glass-nd-svg {
+  width: 160px;
+  height: 123px;
+  display: block;
+  flex-shrink: 0;
+}
+
+@media (max-width: 1100px) {
+  .dial-row.has-glass .dial-svg {
+    width: 74px;
+    height: 74px;
+  }
+  .glass-pfd-svg {
+    width: 152px;
+    height: 102px;
+  }
+  .glass-nd-svg {
+    width: 132px;
+    height: 102px;
+  }
+}
+
 #pointer-hint {
   position: fixed;
   top: 48px;

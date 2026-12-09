@@ -114,7 +114,7 @@ export function buildTopBar(
       <button id="btn-simrate" class="bar-btn ap-top-btn simrate-btn" title="Rychlost simulace (1× / 2× / 4× / 8× / 16×) [Tab]">1×</button>
       <button id="btn-weather" class="bar-btn wx-btn" title="Počasí, dohled, výkon a čas dne">${ICO_WX}<span id="btn-weather-txt">${initialWeather.level} · ${formatTime(initialWeather.timeHours)}</span></button>
       <button id="btn-mobile" class="bar-btn icon-btn" title="Mobilní / gyroskopický kokpit">${ICO_MOBILE}</button>
-      <button id="btn-hud" class="bar-btn icon-btn active" title="HUD displej [H]">${ICO_HUD}</button>
+      <button id="btn-hud" class="bar-btn icon-btn" title="HUD displej [H]">${ICO_HUD}</button>
       <button id="btn-autoyaw" class="bar-btn icon-btn active" title="Auto-koordinace směrovky">${ICO_YAW}</button>
       <button id="btn-audio" class="bar-btn icon-btn" title="Zvuk motoru">${ICO_VOL_OFF}</button>
       <button id="btn-reset" class="bar-btn icon-btn" title="Reset pozice [Backspace]">${ICO_RESET}</button>
@@ -653,7 +653,7 @@ export function buildTopBar(
   });
 
   const btnHud = container.querySelector('#btn-hud') as HTMLButtonElement;
-  let hudOn = true;
+  let hudOn = false;
   btnHud.addEventListener('click', () => {
     hudOn = !hudOn;
     btnHud.classList.toggle('active', hudOn);
