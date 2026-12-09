@@ -1,7 +1,13 @@
 import { WAYPOINT_PASS_RADIUS_M } from '../nav/flightPlan';
 import { EUROPEAN_FIRS } from '../nav/europeRouting';
 import { EUROPE_WORLD_HALF_X, EUROPE_WORLD_HALF_Z } from '../world/europeAirports';
-import { EUROPE_BORDER_LINES, EUROPE_LANDMASS_POLYS } from '../world/europeMapGeo';
+import {
+  EUROPE_BORDER_LINES,
+  EUROPE_LANDMASS_POLYS,
+  EUROPE_MAJOR_CITIES,
+  EUROPE_MAJOR_RIVERS,
+  EUROPE_RELIEF_POLYS,
+} from '../world/europeMapGeo';
 import { DEG_TO_RAD, M_TO_FT, M_TO_NM, RAD_TO_DEG } from '../physics/atmosphere';
 import type { TerrainQuery } from '../physics/terrainQuery';
 import type {
@@ -179,7 +185,10 @@ export class NavMapPanel {
   private readonly mPerLat = 111320;
   private readonly mPerLon: number;
   private readonly euroLandPolys: number[][];
+  private readonly euroReliefPolys: { tier: 1 | 2; pts: number[] }[];
+  private readonly euroRiverLines: number[][];
   private readonly euroBorderLines: number[][];
+  private readonly euroCities: { name: string; tier: 1 | 2; x: number; z: number }[];
   private readonly euroFirLabels: { icao: string; name: string; x: number; z: number }[];
 
   constructor(
@@ -205,7 +214,15 @@ export class NavMapPanel {
       return out;
     };
     this.euroLandPolys = EUROPE_LANDMASS_POLYS.map(projectRing);
+    this.euroReliefPolys = EUROPE_RELIEF_POLYS.map((r) => ({ tier: r.tier, pts: projectRing(r.pts) }));
+    this.euroRiverLines = EUROPE_MAJOR_RIVERS.map(projectRing);
     this.euroBorderLines = EUROPE_BORDER_LINES.map(projectRing);
+    this.euroCities = EUROPE_MAJOR_CITIES.map((c) => ({
+      name: c.name,
+      tier: c.tier,
+      x: (c.lon - meta.originLon) * this.mPerLon,
+      z: -(c.lat - meta.originLat) * this.mPerLat,
+    }));
     this.euroFirLabels = EUROPEAN_FIRS.map((f) => ({
       icao: f.icao,
       name: f.name,
@@ -1042,10 +1059,10 @@ export class NavMapPanel {
     const minWZ = this.viewZ - (h * 0.5) / this.pxPerM - pad;
     const maxWZ = this.viewZ + (h * 0.5) / this.pxPerM + pad;
 
-    // 0a. Schematic European landmasses & islands
-    ctx.fillStyle = '#15222b';
-    ctx.strokeStyle = '#38556c';
-    ctx.lineWidth = 1.15;
+    // 0a. Detailed European landmasses & islands
+    ctx.fillStyle = '#16242d';
+    ctx.strokeStyle = '#3c5e78';
+    ctx.lineWidth = 1.2;
     for (let i = 0; i < this.euroLandPolys.length; i++) {
       const pts = this.euroLandPolys[i];
       if (pts.length < 6) continue;
@@ -1061,14 +1078,52 @@ export class NavMapPanel {
       ctx.stroke();
     }
 
-    // 0b. Subtle 5° lat/lon IFR graticule grid at regional/continental zoom
-    if (this.pxPerM < 0.0045) {
+    // 0a2. Multi-tier European mountain & highland relief shading (Alps, Pyrenees, Carpathians, Apennines, Dinaric, Scandes...)
+    for (let i = 0; i < this.euroReliefPolys.length; i++) {
+      const r = this.euroReliefPolys[i];
+      const pts = r.pts;
+      if (pts.length < 6) continue;
+      ctx.fillStyle = r.tier === 2 ? 'rgba(138, 114, 82, 0.28)' : 'rgba(96, 108, 78, 0.22)';
+      ctx.beginPath();
+      const [sx0, sy0] = this.worldToScreen(pts[0], pts[1]);
+      ctx.moveTo(sx0, sy0);
+      for (let k = 2; k < pts.length; k += 2) {
+        const [sx, sy] = this.worldToScreen(pts[k], pts[k + 1]);
+        ctx.lineTo(sx, sy);
+      }
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // 0a3. Major European rivers
+    if (this.pxPerM < 0.008) {
       ctx.save();
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.08)';
+      ctx.strokeStyle = 'rgba(56, 132, 184, 0.34)';
+      ctx.lineWidth = this.pxPerM < 0.0012 ? 1.0 : 1.4;
+      for (let i = 0; i < this.euroRiverLines.length; i++) {
+        const pts = this.euroRiverLines[i];
+        if (pts.length < 4) continue;
+        ctx.beginPath();
+        const [sx0, sy0] = this.worldToScreen(pts[0], pts[1]);
+        ctx.moveTo(sx0, sy0);
+        for (let k = 2; k < pts.length; k += 2) {
+          const [sx, sy] = this.worldToScreen(pts[k], pts[k + 1]);
+          ctx.lineTo(sx, sy);
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // 0b. Adaptive lat/lon IFR graticule grid (5° continental, 2° regional, 1° detailed)
+    if (this.pxPerM < 0.0085) {
+      const stepDeg = this.pxPerM < 0.00075 ? 5 : this.pxPerM < 0.0022 ? 2 : 1;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.09)';
       ctx.lineWidth = 1;
       ctx.font = '600 9px monospace';
-      ctx.fillStyle = 'rgba(148, 163, 184, 0.34)';
-      for (let lon = -15; lon <= 35; lon += 5) {
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.38)';
+      for (let lon = -15; lon <= 35; lon += stepDeg) {
         const wx = (lon - this.meta.originLon) * this.mPerLon;
         const [sx] = this.worldToScreen(wx, 0);
         if (sx < -10 || sx > w + 10) continue;
@@ -1079,7 +1134,7 @@ export class NavMapPanel {
         ctx.textAlign = 'left';
         ctx.fillText(`${Math.abs(lon)}°${lon >= 0 ? 'E' : 'W'}`, sx + 3, 12);
       }
-      for (let lat = 35; lat <= 65; lat += 5) {
+      for (let lat = 35; lat <= 70; lat += stepDeg) {
         const wz = -(lat - this.meta.originLat) * this.mPerLat;
         const [, sy] = this.worldToScreen(0, wz);
         if (sy < -10 || sy > h + 10) continue;
@@ -1123,6 +1178,31 @@ export class NavMapPanel {
         const [fx, fy] = this.worldToScreen(fir.x, fir.z);
         if (fx < -30 || fx > w + 30 || fy < -20 || fy > h + 20) continue;
         ctx.fillText(fir.icao, fx, fy);
+      }
+      ctx.restore();
+    }
+
+    // 0e. Major European cities (capitals & key cities for continental/regional orientation)
+    if (this.pxPerM < 0.011) {
+      const showTier2 = this.pxPerM >= 0.00055;
+      ctx.save();
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      for (let i = 0; i < this.euroCities.length; i++) {
+        const c = this.euroCities[i];
+        if (c.tier === 2 && !showTier2) continue;
+        const [cx, cy] = this.worldToScreen(c.x, c.z);
+        if (cx < -40 || cx > w + 40 || cy < -20 || cy > h + 20) continue;
+        ctx.fillStyle = c.tier === 1 ? 'rgba(226, 232, 240, 0.85)' : 'rgba(148, 163, 184, 0.72)';
+        ctx.beginPath();
+        ctx.arc(cx, cy, c.tier === 1 ? 2.4 : 1.7, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.font = c.tier === 1 ? '600 9.5px system-ui, sans-serif' : '500 8.5px system-ui, sans-serif';
+        ctx.strokeStyle = 'rgba(11, 20, 30, 0.88)';
+        ctx.lineWidth = 2.4;
+        ctx.strokeText(c.name, cx + 4.5, cy);
+        ctx.fillStyle = c.tier === 1 ? 'rgba(226, 232, 240, 0.86)' : 'rgba(176, 192, 208, 0.75)';
+        ctx.fillText(c.name, cx + 4.5, cy);
       }
       ctx.restore();
     }
