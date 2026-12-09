@@ -319,7 +319,7 @@ export class AutopilotPanel {
     this.btnHdg.classList.toggle('active', s.engaged && s.lateralMode === 'HDG');
     this.valHdg.textContent = `${String(dispHdg).padStart(3, '0')}°`;
     this.valHdg.classList.toggle('pending', this.pendingHdg !== null);
-    this.valAlt.textContent = `${dispAlt} ft`;
+    this.valAlt.textContent = `${dispAlt}`;
     this.valAlt.classList.toggle('pending', this.pendingAlt !== null);
 
     this.btnNav.disabled = !leg;
@@ -339,7 +339,7 @@ export class AutopilotPanel {
 
     this.atWrap.classList.toggle('hidden', !s.hasAutothrottle);
     this.btnAt.classList.toggle('active', s.atEngaged);
-    this.valSpd.textContent = `${dispSpd} kt`;
+    this.valSpd.textContent = `${dispSpd}`;
     this.valSpd.classList.toggle('pending', this.pendingSpd !== null);
 
     this.btnConfirm.disabled = !pending;

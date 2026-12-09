@@ -1498,8 +1498,9 @@ body.mobile-mode.mobile-bar-open .ap-panel {
 
 .ap-val {
   height: 26px;
-  min-width: 52px;
+  min-width: 46px;
   padding: 0 7px;
+  white-space: nowrap;
   font-family: monospace;
   font-size: 11.5px;
   font-weight: 700;

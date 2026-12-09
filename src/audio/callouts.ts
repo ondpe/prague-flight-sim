@@ -14,6 +14,8 @@ export class CockpitCallouts {
 
   private v1Called = false;
   private rotateCalled = false;
+  private positiveClimbCalled = false;
+  private wasOnGroundForTakeoff = true;
   private wasAirborneHigh = false;
   private lastAglFt = 0;
   private calledHeights = new Set<number>();
@@ -43,6 +45,8 @@ export class CockpitCallouts {
   reset(initialAglFt = 0): void {
     this.v1Called = false;
     this.rotateCalled = false;
+    this.positiveClimbCalled = initialAglFt > 50;
+    this.wasOnGroundForTakeoff = initialAglFt <= 50;
     this.wasAirborneHigh = initialAglFt > 180;
     this.lastAglFt = initialAglFt;
     this.calledHeights.clear();
@@ -76,6 +80,8 @@ export class CockpitCallouts {
 
     // 1. Takeoff roll callouts: V1 & Rotate
     if (t.onGround) {
+      this.wasOnGroundForTakeoff = true;
+      this.positiveClimbCalled = false;
       if (inputs.throttle > 0.55 && t.iasKt > 20) {
         const vr = Math.round(spec.speedsKt.vs1 * 1.18);
         const v1 = Math.round(vr * 0.90);
@@ -102,7 +108,14 @@ export class CockpitCallouts {
       return;
     }
 
-    // 2. Airborne: arm landing callouts once climbing past 220 ft AGL
+    // 2. Liftoff: "Positive climb" once safely climbing after takeoff
+    if (this.wasOnGroundForTakeoff && !this.positiveClimbCalled && aglFt >= 35 && t.vsiFpm > 250) {
+      this.positiveClimbCalled = true;
+      this.wasOnGroundForTakeoff = false;
+      this.trigger('POSITIVE CLIMB', 'Positive climb', audioEnabled, false);
+    }
+
+    // 3. Airborne: arm landing callouts once climbing past 220 ft AGL
     if (aglFt > 220) {
       this.wasAirborneHigh = true;
     }
