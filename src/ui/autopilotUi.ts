@@ -30,10 +30,14 @@ export class AutopilotPanel {
   private readonly atWrap: HTMLElement;
   private readonly btnAt: HTMLButtonElement;
   private readonly valSpd: HTMLButtonElement;
+  private readonly btnConfirm: HTMLButtonElement;
   private readonly statusEl: HTMLElement;
 
   open = false;
   private lastKey = '';
+  private pendingHdg: number | null = null;
+  private pendingAlt: number | null = null;
+  private pendingSpd: number | null = null;
 
   constructor(ap: AutopilotController, callbacks: AutopilotUiCallbacks) {
     this.ap = ap;
@@ -51,7 +55,7 @@ export class AutopilotPanel {
           <button id="ap-hdg-mode" class="bar-btn ap-btn" title="Režim udržování kurzu (Heading Select)">HDG</button>
           <button id="ap-hdg-m10" class="bar-btn ap-step" title="Kurz −10°">−10</button>
           <button id="ap-hdg-m1" class="bar-btn ap-step" title="Kurz −1°">−1</button>
-          <button id="ap-hdg-val" class="bar-btn ap-val" title="Klikem synchronizovat aktuální kurz">240°</button>
+          <button id="ap-hdg-val" class="bar-btn ap-val" title="Klikem přednastavit aktuální kurz">240°</button>
           <button id="ap-hdg-p1" class="bar-btn ap-step" title="Kurz +1°">+1</button>
           <button id="ap-hdg-p10" class="bar-btn ap-step" title="Kurz +10°">+10</button>
         </div>
@@ -59,7 +63,7 @@ export class AutopilotPanel {
         <div class="ap-group">
           <button id="ap-alt-m5" class="bar-btn ap-step" title="Výška −500 ft">−500</button>
           <button id="ap-alt-m1" class="bar-btn ap-step" title="Výška −100 ft">−100</button>
-          <button id="ap-alt-val" class="bar-btn ap-val" title="Klikem synchronizovat aktuální výšku">3000 ft</button>
+          <button id="ap-alt-val" class="bar-btn ap-val" title="Klikem přednastavit aktuální výšku">3000 ft</button>
           <button id="ap-alt-p1" class="bar-btn ap-step" title="Výška +100 ft">+100</button>
           <button id="ap-alt-p5" class="bar-btn ap-step" title="Výška +500 ft">+500</button>
         </div>
@@ -78,6 +82,7 @@ export class AutopilotPanel {
           <button id="ap-spd-p10" class="bar-btn ap-step" title="Rychlost +10 kt">+</button>
         </div>
 
+        <button id="ap-confirm" class="bar-btn ap-btn ap-confirm-btn" disabled title="Potvrdit a odeslat přednastavené hodnoty do autopilota">✓ Potvrdit</button>
         <button id="ap-close" class="bar-btn icon-btn" title="Skrýt panel AP">✕</button>
       </div>
       <div id="ap-status" class="ap-status hidden"></div>
@@ -94,10 +99,23 @@ export class AutopilotPanel {
     this.atWrap = this.el.querySelector('#ap-at-wrap') as HTMLElement;
     this.btnAt = this.el.querySelector('#ap-at-btn') as HTMLButtonElement;
     this.valSpd = this.el.querySelector('#ap-spd-val') as HTMLButtonElement;
+    this.btnConfirm = this.el.querySelector('#ap-confirm') as HTMLButtonElement;
     this.statusEl = this.el.querySelector('#ap-status') as HTMLElement;
 
     this.bindUi();
     this.sync();
+  }
+
+  clearPending(): void {
+    this.pendingHdg = null;
+    this.pendingAlt = null;
+    this.pendingSpd = null;
+    this.lastKey = '';
+    this.sync();
+  }
+
+  private hasPending(): boolean {
+    return this.pendingHdg !== null || this.pendingAlt !== null || this.pendingSpd !== null;
   }
 
   setOpen(open: boolean): void {
@@ -118,6 +136,24 @@ export class AutopilotPanel {
       this.cb.onStateChanged?.();
     };
 
+    const stageHdg = (deg: number) => {
+      const wrapped = Math.round(((deg % 360) + 360) % 360);
+      this.pendingHdg = wrapped === this.ap.state.hdgBugDeg ? null : wrapped;
+      this.sync();
+    };
+
+    const stageAlt = (ft: number) => {
+      const clamped = Math.max(500, Math.min(this.ap.state.maxAltFt, Math.round(ft / 100) * 100));
+      this.pendingAlt = clamped === this.ap.state.altBugFt ? null : clamped;
+      this.sync();
+    };
+
+    const stageSpd = (kt: number) => {
+      const clamped = Math.max(50, Math.min(420, Math.round(kt)));
+      this.pendingSpd = clamped === this.ap.state.spdBugKt ? null : clamped;
+      this.sync();
+    };
+
     this.btnMaster.addEventListener('click', () => {
       this.btnMaster.blur();
       this.ap.toggle(this.cb.getTelemetry());
@@ -132,54 +168,44 @@ export class AutopilotPanel {
 
     (this.el.querySelector('#ap-hdg-m10') as HTMLButtonElement).addEventListener('click', (e) => {
       (e.currentTarget as HTMLButtonElement).blur();
-      this.ap.nudgeHeading(-10);
-      notify();
+      stageHdg((this.pendingHdg ?? this.ap.state.hdgBugDeg) - 10);
     });
     (this.el.querySelector('#ap-hdg-m1') as HTMLButtonElement).addEventListener('click', (e) => {
       (e.currentTarget as HTMLButtonElement).blur();
-      this.ap.nudgeHeading(-1);
-      notify();
+      stageHdg((this.pendingHdg ?? this.ap.state.hdgBugDeg) - 1);
     });
     (this.el.querySelector('#ap-hdg-p1') as HTMLButtonElement).addEventListener('click', (e) => {
       (e.currentTarget as HTMLButtonElement).blur();
-      this.ap.nudgeHeading(1);
-      notify();
+      stageHdg((this.pendingHdg ?? this.ap.state.hdgBugDeg) + 1);
     });
     (this.el.querySelector('#ap-hdg-p10') as HTMLButtonElement).addEventListener('click', (e) => {
       (e.currentTarget as HTMLButtonElement).blur();
-      this.ap.nudgeHeading(10);
-      notify();
+      stageHdg((this.pendingHdg ?? this.ap.state.hdgBugDeg) + 10);
     });
     this.valHdg.addEventListener('click', () => {
       this.valHdg.blur();
-      this.ap.setHeadingBug(this.cb.getTelemetry().headingDeg);
-      notify();
+      stageHdg(this.cb.getTelemetry().headingDeg);
     });
 
     (this.el.querySelector('#ap-alt-m5') as HTMLButtonElement).addEventListener('click', (e) => {
       (e.currentTarget as HTMLButtonElement).blur();
-      this.ap.nudgeAltitude(-500);
-      notify();
+      stageAlt((this.pendingAlt ?? this.ap.state.altBugFt) - 500);
     });
     (this.el.querySelector('#ap-alt-m1') as HTMLButtonElement).addEventListener('click', (e) => {
       (e.currentTarget as HTMLButtonElement).blur();
-      this.ap.nudgeAltitude(-100);
-      notify();
+      stageAlt((this.pendingAlt ?? this.ap.state.altBugFt) - 100);
     });
     (this.el.querySelector('#ap-alt-p1') as HTMLButtonElement).addEventListener('click', (e) => {
       (e.currentTarget as HTMLButtonElement).blur();
-      this.ap.nudgeAltitude(100);
-      notify();
+      stageAlt((this.pendingAlt ?? this.ap.state.altBugFt) + 100);
     });
     (this.el.querySelector('#ap-alt-p5') as HTMLButtonElement).addEventListener('click', (e) => {
       (e.currentTarget as HTMLButtonElement).blur();
-      this.ap.nudgeAltitude(500);
-      notify();
+      stageAlt((this.pendingAlt ?? this.ap.state.altBugFt) + 500);
     });
     this.valAlt.addEventListener('click', () => {
       this.valAlt.blur();
-      this.ap.setAltitudeBug(this.cb.getTelemetry().altitudeFt);
-      notify();
+      stageAlt(this.cb.getTelemetry().altitudeFt);
     });
 
     this.btnNav.addEventListener('click', () => {
@@ -215,21 +241,37 @@ export class AutopilotPanel {
     this.btnAt.addEventListener('click', () => {
       this.btnAt.blur();
       this.ap.toggleAutothrottle(this.cb.getTelemetry());
+      this.pendingSpd = null;
       notify();
     });
     (this.el.querySelector('#ap-spd-m10') as HTMLButtonElement).addEventListener('click', (e) => {
       (e.currentTarget as HTMLButtonElement).blur();
-      this.ap.nudgeSpeed(-10);
-      notify();
+      stageSpd((this.pendingSpd ?? this.ap.state.spdBugKt) - 10);
     });
     (this.el.querySelector('#ap-spd-p10') as HTMLButtonElement).addEventListener('click', (e) => {
       (e.currentTarget as HTMLButtonElement).blur();
-      this.ap.nudgeSpeed(10);
-      notify();
+      stageSpd((this.pendingSpd ?? this.ap.state.spdBugKt) + 10);
     });
     this.valSpd.addEventListener('click', () => {
       this.valSpd.blur();
-      this.ap.setSpeedBug(this.cb.getTelemetry().iasKt);
+      stageSpd(this.cb.getTelemetry().iasKt);
+    });
+
+    this.btnConfirm.addEventListener('click', () => {
+      this.btnConfirm.blur();
+      if (!this.hasPending()) return;
+      if (this.pendingHdg !== null) {
+        this.ap.setHeadingBug(this.pendingHdg);
+        this.pendingHdg = null;
+      }
+      if (this.pendingAlt !== null) {
+        this.ap.setAltitudeBug(this.pendingAlt);
+        this.pendingAlt = null;
+      }
+      if (this.pendingSpd !== null) {
+        this.ap.setSpeedBug(this.pendingSpd);
+        this.pendingSpd = null;
+      }
       notify();
     });
 
@@ -242,7 +284,7 @@ export class AutopilotPanel {
     const s = this.ap.state;
     const ils = this.cb.getActiveIls();
     const leg = this.cb.getActiveNavLeg();
-    const key = `${s.available}_${s.engaged}_${s.lateralMode}_${s.aprPhase}_${s.hdgBugDeg}_${s.altBugFt}_${s.hasAutothrottle}_${s.atEngaged}_${s.spdBugKt}_${ils?.id ?? ''}_${leg?.waypoint.id ?? ''}_${s.cueText}`;
+    const key = `${s.available}_${s.engaged}_${s.lateralMode}_${s.aprPhase}_${s.hdgBugDeg}_${s.altBugFt}_${s.hasAutothrottle}_${s.atEngaged}_${s.spdBugKt}_${this.pendingHdg ?? ''}_${this.pendingAlt ?? ''}_${this.pendingSpd ?? ''}_${ils?.id ?? ''}_${leg?.waypoint.id ?? ''}_${s.cueText}`;
     if (key === this.lastKey) return;
     this.lastKey = key;
 
@@ -251,10 +293,17 @@ export class AutopilotPanel {
       return;
     }
 
+    const dispHdg = this.pendingHdg ?? s.hdgBugDeg;
+    const dispAlt = this.pendingAlt ?? s.altBugFt;
+    const dispSpd = this.pendingSpd ?? s.spdBugKt;
+    const pending = this.hasPending();
+
     this.btnMaster.classList.toggle('active', s.engaged);
     this.btnHdg.classList.toggle('active', s.engaged && s.lateralMode === 'HDG');
-    this.valHdg.textContent = `${String(s.hdgBugDeg).padStart(3, '0')}°`;
-    this.valAlt.textContent = `${s.altBugFt} ft`;
+    this.valHdg.textContent = `${String(dispHdg).padStart(3, '0')}°`;
+    this.valHdg.classList.toggle('pending', this.pendingHdg !== null);
+    this.valAlt.textContent = `${dispAlt} ft`;
+    this.valAlt.classList.toggle('pending', this.pendingAlt !== null);
 
     this.btnNav.disabled = !leg;
     this.btnNav.classList.toggle('active', s.engaged && s.lateralMode === 'NAV');
@@ -273,9 +322,16 @@ export class AutopilotPanel {
 
     this.atWrap.classList.toggle('hidden', !s.hasAutothrottle);
     this.btnAt.classList.toggle('active', s.atEngaged);
-    this.valSpd.textContent = `${s.spdBugKt} kt`;
+    this.valSpd.textContent = `${dispSpd} kt`;
+    this.valSpd.classList.toggle('pending', this.pendingSpd !== null);
 
-    if (s.cueText) {
+    this.btnConfirm.disabled = !pending;
+    this.btnConfirm.classList.toggle('pending', pending);
+
+    if (pending) {
+      this.statusEl.textContent = 'Změna přednastavena — klikni ✓ Potvrdit pro odeslání do AP';
+      this.statusEl.classList.remove('hidden');
+    } else if (s.cueText) {
       this.statusEl.textContent = s.cueText;
       this.statusEl.classList.remove('hidden');
     } else if (!s.engaged) {

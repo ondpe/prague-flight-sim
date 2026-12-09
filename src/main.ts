@@ -370,6 +370,7 @@ async function bootstrap(): Promise<void> {
   const resetAtcForCurrentPosition = (x: number, z: number, airborne: boolean, headingDeg: number) => {
     const w = weather.sampleWind(x, fdm.position.y, z, airborne ? 600 : 10);
     autopilot.resetPreselections();
+    apPanel?.clearPending();
     filedCruiseAltFt = null;
     navMap?.setIfrSummary(null);
     navMap?.setFiledPlanMeta(null);
@@ -487,7 +488,7 @@ async function bootstrap(): Promise<void> {
       const tel = fdm.getTelemetry(terrain, controls.state);
       if (res.apHeadingDeg !== undefined) {
         autopilot.setHeadingBug(res.apHeadingDeg);
-        if (!res.apArmIls && autopilot.state.engaged && autopilot.state.lateralMode === 'NAV') {
+        if (autopilot.state.engaged && autopilot.state.lateralMode === 'NAV') {
           autopilot.setLateralMode('HDG', tel, activeIls, null);
         }
         apChanged = true;
@@ -496,11 +497,10 @@ async function bootstrap(): Promise<void> {
         autopilot.setAltitudeBug(res.apAltitudeFt);
         apChanged = true;
       }
-      if (res.apArmIls && activeIls && autopilot.state.hasIls && autopilot.state.engaged) {
-        autopilot.setLateralMode('ILS', tel, activeIls, null);
-        apChanged = true;
+      if (apChanged) {
+        apPanel?.clearPending();
+        syncApUi();
       }
-      if (apChanged) syncApUi();
     }
     atcPanel?.sync();
   };
@@ -1020,6 +1020,9 @@ async function bootstrap(): Promise<void> {
     }
     if (atc.consumeNewAtcMessage()) {
       audio.playAtcChime();
+      if (simRate > 1) {
+        setSimRate(1);
+      }
     }
     atcPanel.sync();
     const ilsReading = activeIls
