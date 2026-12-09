@@ -202,9 +202,11 @@ export class AutopilotController {
     if (!this.state.hasAutothrottle) return false;
     this.state.atEngaged = !this.state.atEngaged;
     if (this.state.atEngaged) {
-      this.state.spdBugKt = Math.round(
-        clamp(telemetry.iasKt, this.spec.speedsKt.approach * 1.05, this.spec.speedsKt.vno * 0.94),
-      );
+      if (!this.spdPreselected) {
+        this.state.spdBugKt = Math.round(
+          clamp(telemetry.iasKt, this.spec.speedsKt.approach * 1.05, this.spec.speedsKt.vno * 0.94),
+        );
+      }
       this.thrIntegral = 0;
     }
     return this.state.atEngaged;
@@ -244,7 +246,7 @@ export class AutopilotController {
     activeLeg: ActiveNavLeg | null = null,
   ): void {
     const ap = this.spec.autopilot;
-    if (!ap || !this.state.engaged) {
+    if (!ap) {
       this.state.fmaText = '';
       this.state.cueText = '';
       return;
@@ -252,6 +254,27 @@ export class AutopilotController {
 
     if (fdm.crashed) {
       this.disengage();
+      return;
+    }
+
+    // Independent Autothrust (A/T) when AP lateral/vertical is OFF (e.g. manual flying with A/T)
+    if (!this.state.engaged) {
+      if (telemetry.onGround && this.state.atEngaged) {
+        this.state.atEngaged = false;
+      }
+      if (this.state.hasAutothrottle && this.state.atEngaged && !telemetry.onGround) {
+        let targetKt = this.state.spdBugKt;
+        if (telemetry.flapDeg > 2) {
+          targetKt = Math.min(targetKt, this.spec.speedsKt.vfe * 0.92);
+        }
+        const spdErr = targetKt - telemetry.iasKt;
+        this.thrIntegral = clamp(this.thrIntegral + spdErr * dt * 0.015, 0.08, 0.95);
+        inputs.throttle = clamp(this.thrIntegral + spdErr * 0.028, 0.02, 1.0);
+        this.state.fmaText = `A/THR ${Math.round(targetKt)} kt`;
+      } else {
+        this.state.fmaText = '';
+      }
+      this.state.cueText = '';
       return;
     }
 

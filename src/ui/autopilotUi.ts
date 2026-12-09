@@ -254,8 +254,11 @@ export class AutopilotPanel {
 
     this.btnAt.addEventListener('click', () => {
       this.btnAt.blur();
+      if (this.pendingSpd !== null) {
+        this.ap.setSpeedBug(this.pendingSpd);
+        this.pendingSpd = null;
+      }
       this.ap.toggleAutothrottle(this.cb.getTelemetry());
-      this.pendingSpd = null;
       notify();
     });
     (this.el.querySelector('#ap-spd-m10') as HTMLButtonElement).addEventListener('click', (e) => {

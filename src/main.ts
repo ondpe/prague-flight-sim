@@ -9,6 +9,7 @@ import citationCJ4Json from './aircraft/citationCJ4.json';
 import airbusA220Json from './aircraft/airbusA220.json';
 import airbusA320Json from './aircraft/airbusA320.json';
 import type { AircraftSpec } from './aircraft/types';
+import { CockpitCallouts } from './audio/callouts';
 import { EngineAudio } from './audio/engineSound';
 import { FlightControls } from './input/controls';
 import { detectTouchDevice, MobileFlightController } from './input/mobileControls';
@@ -367,6 +368,7 @@ async function bootstrap(): Promise<void> {
   const atc = new AtcSystem(airports, meta);
   atc.setAircraft(currentSpec.id);
   const audio = new EngineAudio();
+  const callouts = new CockpitCallouts();
   const instruments = new InstrumentPanel(instrumentsEl, currentSpec);
   const hud = new FlightHud(hudSvg);
   hud.setVisible(false);
@@ -390,6 +392,7 @@ async function bootstrap(): Promise<void> {
     const w = weather.sampleWind(x, fdm.position.y, z, airborne ? 600 : 10);
     autopilot.resetPreselections();
     apPanel?.clearPending();
+    callouts.reset(airborne ? 1500 : 0);
     filedCruiseAltFt = null;
     navMap?.setIfrSummary(null);
     navMap?.setFiledPlanMeta(null);
@@ -549,6 +552,7 @@ async function bootstrap(): Promise<void> {
     currentSpec.retractableGear,
     Boolean(currentSpec.speedBrakes),
     Boolean(currentSpec.speedBrakes?.hasArmedMode),
+    currentSpec.engine.type === 'jet',
   );
 
   navMap = new NavMapPanel(meta, terrain, airports, airportGround, {
@@ -735,6 +739,7 @@ async function bootstrap(): Promise<void> {
         next.retractableGear,
         Boolean(next.speedBrakes),
         Boolean(next.speedBrakes?.hasArmedMode),
+        next.engine.type === 'jet',
       );
       instruments.setAircraft(next);
       applyPreset(currentPreset);
@@ -1014,6 +1019,7 @@ async function bootstrap(): Promise<void> {
     distantTerrain.update(fdm.position.x, fdm.position.z, fdm.velocity.x, fdm.velocity.z);
 
     const telemetry = fdm.getTelemetry(terrain, controls.state, wind);
+    callouts.update(simDt, currentSpec, telemetry, controls.state, audio.enabled, paused, fdm.crashed);
     if (!paused) {
       const activeNavLeg = flightPlan.getActiveLeg(fdm.position.x, fdm.position.z);
       atc.update(

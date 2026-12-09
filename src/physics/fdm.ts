@@ -28,6 +28,8 @@ export interface ControlInputs {
   engineOn: boolean;
   /** Throttle [0..1] (keys 1..9 -> 0%..100%) */
   throttle: number;
+  /** Jet thrust reverser level on ground (0 = off, 1..3 via Shift+1..3) */
+  reverseThrust: number;
   /** Flap notch index */
   flapNotch: number;
   /** Desired gear down state (G key if retractable) */
@@ -312,14 +314,20 @@ export class FlightDynamicsModel {
     _vForce.y += dragY;
     _vForce.z += dragZ;
 
-    // 3. Engine: fixed-pitch piston propeller OR high-bypass turbofan jet
+    // 3. Engine: fixed-pitch piston propeller OR high-bypass turbofan jet (with ground thrust reverser)
     const fwdAirSpeed = Math.max(0, -vAirBody.z);
+    const fwdGroundSpeed = Math.max(0, -vGroundBody.z);
     const isJet = spec.engine.type === 'jet';
+    const revActive = isJet && this.onGround && inputs.engineOn && inputs.reverseThrust > 0;
+    const revFrac = revActive ? Math.max(0, Math.min(1, inputs.reverseThrust / 3)) : 0;
+
     const targetRpm = inputs.engineOn
-      ? isJet
-        ? spec.engine.idleRpm + inputs.throttle * (spec.engine.maxRpm - spec.engine.idleRpm)
-        : spec.engine.idleRpm +
-          inputs.throttle * (spec.engine.maxRpm - spec.engine.idleRpm) * (0.88 + 0.12 * Math.min(1, fwdAirSpeed / 50))
+      ? revActive
+        ? spec.engine.idleRpm + revFrac * 0.72 * (spec.engine.maxRpm - spec.engine.idleRpm)
+        : isJet
+          ? spec.engine.idleRpm + inputs.throttle * (spec.engine.maxRpm - spec.engine.idleRpm)
+          : spec.engine.idleRpm +
+            inputs.throttle * (spec.engine.maxRpm - spec.engine.idleRpm) * (0.88 + 0.12 * Math.min(1, fwdAirSpeed / 50))
       : fwdAirSpeed > 18
         ? Math.min(spec.engine.idleRpm * 0.75, isJet ? fwdAirSpeed * 0.12 : fwdAirSpeed * 12)
         : 0;
@@ -329,7 +337,15 @@ export class FlightDynamicsModel {
 
     let thrustN = 0;
     if (inputs.engineOn) {
-      if (isJet) {
+      if (revActive) {
+        const n1Span = Math.max(1, spec.engine.maxRpm - spec.engine.idleRpm);
+        const n1Frac = Math.max(0, (this.rpm - spec.engine.idleRpm) / n1Span);
+        const jetDensityFactor = Math.pow(Math.max(0.18, atm.densityRatio), 0.72);
+        // Smoothly taper reverse thrust below 5 m/s so aircraft stops cleanly without rolling backward
+        const lowSpdFade = Math.min(1, fwdGroundSpeed / 5.0);
+        const revThrustN = spec.engine.maxStaticThrustN * 0.42 * Math.pow(n1Frac, 1.35) * jetDensityFactor * lowSpdFade;
+        _vForce.z += revThrustN;
+      } else if (isJet) {
         const n1Span = Math.max(1, spec.engine.maxRpm - spec.engine.idleRpm);
         const n1Frac = Math.max(0, (this.rpm - spec.engine.idleRpm) / n1Span);
         const jetDensityFactor = Math.pow(Math.max(0.18, atm.densityRatio), 0.72);
@@ -337,6 +353,7 @@ export class FlightDynamicsModel {
         // Idle residual jet thrust (~4.5% static) + nonlinear N1^2.2 turbofan thrust curve
         const fracThrust = 0.045 + 0.955 * Math.pow(n1Frac, 2.2);
         thrustN = spec.engine.maxStaticThrustN * fracThrust * jetDensityFactor * speedLapse;
+        _vForce.z -= thrustN;
       } else {
         const densityPowerFactor = Math.max(0.15, (atm.densityRatio - 0.12) / 0.88);
         const rpmFrac = Math.max(
@@ -352,9 +369,9 @@ export class FlightDynamicsModel {
         if (inputs.throttle < 0.02) {
           thrustN = Math.min(thrustN, spec.massKg * 0.25);
         }
+        _vForce.z -= thrustN;
       }
-      _vForce.z -= thrustN;
-      if (spec.engine.torqueFactor !== 0) {
+      if (thrustN > 0 && spec.engine.torqueFactor !== 0) {
         const torqueRoll = thrustN * spec.engine.torqueFactor;
         _vTorque.z += torqueRoll;
         _vTorque.y += thrustN * spec.engine.torqueFactor * 0.35;
@@ -415,7 +432,11 @@ export class FlightDynamicsModel {
           }
 
           const lonSign = Math.tanh(vLon * 2.2);
-          const maxLonF = normalForce * rollMu + brakeEffort * spec.maxBrakeForceN;
+          // Realistic weight-dependent antiskid tire friction (scales with actual normal load on gear)
+          const brakeMu = ground.surface === 'paved' ? (isJet ? 0.27 : 0.35) : 0.16;
+          const tireLimitedBrakeF = normalForce * brakeMu;
+          const brakeF = brakeEffort * Math.min(spec.maxBrakeForceN * 0.45, tireLimitedBrakeF);
+          const maxLonF = normalForce * rollMu + brakeF;
           const fLonWheel = -lonSign * maxLonF;
           const fLatWheel = -Math.tanh(vLat * 1.8) * normalForce * wheel.latFriction;
 

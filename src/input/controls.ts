@@ -21,6 +21,7 @@ export class FlightControls {
     trim: 0,
     engineOn: true,
     throttle: 0,
+    reverseThrust: 0,
     flapNotch: 0,
     gearDown: true,
     speedBrakeMode: 'retracted',
@@ -38,6 +39,8 @@ export class FlightControls {
   retractableGear = false;
   hasSpeedBrakes = false;
   hasSpeedBrakeArmed = false;
+  hasReverser = false;
+  private lastOnGround = true;
 
   /** Right-mouse-button cockpit free-look angles in radians (relative to aircraft) */
   lookYawRad = 0;
@@ -79,14 +82,17 @@ export class FlightControls {
     retractableGear: boolean,
     hasSpeedBrakes = false,
     hasSpeedBrakeArmed = false,
+    hasReverser = false,
   ): void {
     this.maxFlapNotch = Math.max(0, flapDetentsCount - 1);
     this.retractableGear = retractableGear;
     this.hasSpeedBrakes = hasSpeedBrakes;
     this.hasSpeedBrakeArmed = hasSpeedBrakeArmed;
+    this.hasReverser = hasReverser;
     this.state.flapNotch = Math.min(this.state.flapNotch, this.maxFlapNotch);
     this.state.gearDown = true;
     this.state.speedBrakeMode = 'retracted';
+    this.state.reverseThrust = 0;
   }
 
   cycleSpeedBrakes(reverse = false): void {
@@ -113,12 +119,14 @@ export class FlightControls {
     this.state.trim = initialTrim;
     this.state.engineOn = true;
     this.state.throttle = initialThrottle;
+    this.state.reverseThrust = 0;
     this.state.flapNotch = 0;
     this.state.gearDown = true;
     this.state.speedBrakeMode = 'retracted';
     this.state.brakeLeft = 0;
     this.state.brakeRight = 0;
     this.state.parkingBrake = !airborne;
+    this.lastOnGround = !airborne;
   }
 
   private toggleMouseControl(): void {
@@ -238,13 +246,22 @@ export class FlightControls {
       // 0: Engine ON / OFF toggle
       if (code === 'Digit0' || code === 'Numpad0') {
         this.state.engineOn = !this.state.engineOn;
+        if (!this.state.engineOn) this.state.reverseThrust = 0;
         return;
       }
 
-      // 1-9: Throttle (1 = 0% idle, 9 = 100% full throttle)
+      // Shift+1..3 on ground: Jet thrust reverser (levels 1..3); 1..9 without Shift: Throttle 0..100%
       const digitMatch = /^(?:Digit|Numpad)([1-9])$/.exec(code);
       if (digitMatch) {
         const n = Number(digitMatch[1]);
+        if (e.shiftKey) {
+          if (n <= 3 && this.hasReverser && this.lastOnGround) {
+            this.state.reverseThrust = n;
+            this.state.throttle = 0;
+          }
+          return;
+        }
+        this.state.reverseThrust = 0;
         this.state.throttle = (n - 1) / 8;
         return;
       }
@@ -305,6 +322,11 @@ export class FlightControls {
 
   /** Called every render/sim tick to apply continuous keyboard, mouse, or mobile gyroscope inputs */
   update(dt: number, onGround = false): void {
+    this.lastOnGround = onGround;
+    if (!onGround && this.state.reverseThrust > 0) {
+      this.state.reverseThrust = 0;
+    }
+
     // Fallback arrow keys: Down = pull back (+pitch), Up = push (-pitch), Left/Right = roll
     const pitchKey = (this.keys.has('ArrowDown') ? 1 : 0) - (this.keys.has('ArrowUp') ? 1 : 0);
     const rollKey = (this.keys.has('ArrowRight') ? 1 : 0) - (this.keys.has('ArrowLeft') ? 1 : 0);
@@ -340,9 +362,9 @@ export class FlightControls {
     this.state.pitch = shapeAxis(this.stickPitch);
     this.state.roll = shapeAxis(this.stickRoll);
 
-    // Rudder: A/D on desktop; on mobile ground roll tilt steers nosewheel + rudder naturally!
+    // Rudder & Nosewheel steering: A/D on desktop; on ground, mouse (M) or mobile tilt steers nosewheel + rudder blended by speed!
     let targetYaw = (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0);
-    if (targetYaw === 0 && this.gyroActive && onGround) {
+    if (targetYaw === 0 && (this.pointerLocked || this.gyroActive) && onGround) {
       targetYaw = this.state.roll;
     }
     this.state.yaw += (targetYaw - this.state.yaw) * Math.min(1, dt * 10);

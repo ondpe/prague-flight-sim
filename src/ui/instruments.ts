@@ -884,10 +884,15 @@ export class InstrumentPanel {
     const isJet = this.spec.engine.type === 'jet';
     const powerLabel = isJet ? `N1 ${Math.round(t.rpm)}%` : `${rpmRounded} RPM`;
     const powerTitle = isJet ? 'Otáčky dmychadla N1' : 'Otáčky motoru';
+    const revBadge =
+      isJet && inputs.reverseThrust > 0
+        ? `<span class="badge warn" title="Reverz tahu [Shift+1..3]">◀ REV ${inputs.reverseThrust}</span>`
+        : '';
 
     const nextHtml = `
       <span class="badge ${inputs.engineOn ? 'ok' : 'danger'}" title="Motor [0]">⚡ ${inputs.engineOn ? 'ON' : 'OFF'}</span>
       <span class="badge" title="Tah motoru [1–9]">▲ ${thrPct}%</span>
+      ${revBadge}
       <span class="badge" title="${powerTitle}">${powerLabel}</span>
       <span class="badge ${flapDeg > 1 ? 'info' : ''}" title="Klapky [F/R]">◿ ${flapDeg}°</span>
       <span class="badge" title="Trim výškovky [W/S / kolečko]">↕ ${trimPct >= 0 ? '+' : ''}${trimPct}%</span>
