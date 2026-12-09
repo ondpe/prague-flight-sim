@@ -9,6 +9,7 @@ export interface ControlCallbacks {
   onHudToggle?: () => void;
   onAtcConfirm?: () => void;
   onSimRateCycle?: () => void;
+  onNdRangeCycle?: () => void;
   isAutopilotEngaged?: () => boolean;
 }
 
@@ -267,6 +268,8 @@ export class FlightControls {
         this.callbacks.onApToggle?.();
       } else if (code === 'KeyH') {
         this.callbacks.onHudToggle?.();
+      } else if (code === 'KeyX') {
+        this.callbacks.onNdRangeCycle?.();
       } else if (code === 'KeyT') {
         this.callbacks.onAtcConfirm?.();
       } else if (code === 'KeyP') {

@@ -338,6 +338,7 @@ async function bootstrap(): Promise<void> {
   let currentPreset = presets[0];
   let activeIls: IlsStation | null = ilsStations.find((s) => s.id === 'LKPR_24') ?? null;
   let activeDestination: FlightDestination | null = null;
+  let filedCruiseAltFt: number | null = null;
   let paused = false;
 
   const fdm = new FlightDynamicsModel(currentSpec);
@@ -369,6 +370,7 @@ async function bootstrap(): Promise<void> {
   const resetAtcForCurrentPosition = (x: number, z: number, airborne: boolean, headingDeg: number) => {
     const w = weather.sampleWind(x, fdm.position.y, z, airborne ? 600 : 10);
     autopilot.resetPreselections();
+    filedCruiseAltFt = null;
     navMap?.setIfrSummary(null);
     navMap?.setFiledPlanMeta(null);
     atc.resetForFlight(x, z, airborne, headingDeg, w.fromDeg, w.speedKt, weather.state.qnhHpa, activeDestination);
@@ -531,6 +533,9 @@ async function bootstrap(): Promise<void> {
     },
     onAtcConfirm: handleAtcConfirm,
     onSimRateCycle: cycleSimRate,
+    onNdRangeCycle: () => {
+      instruments.cycleNdRange();
+    },
     onPointerLockChange: (locked) => {
       pointerHintEl.classList.toggle('locked', locked);
     },
@@ -615,6 +620,7 @@ async function bootstrap(): Promise<void> {
     onClearFlightPlan: () => {
       flightPlan.clear();
       activeDestination = null;
+      filedCruiseAltFt = null;
       navMap.setDestination(null);
       navMap.setIfrSummary(null);
       navMap.setFiledPlanMeta(null);
@@ -625,6 +631,7 @@ async function bootstrap(): Promise<void> {
       const acX = fdm.position.x;
       const acZ = fdm.position.z;
       const originLabel = flightPlan.origin?.label ?? 'DEP';
+      const tel = fdm.getTelemetry(terrain, controls.state);
       const plan = generateIfrFlightPlan(
         acX,
         acZ,
@@ -634,15 +641,68 @@ async function bootstrap(): Promise<void> {
         currentSpec.serviceCeilingFt,
       );
 
-      // Rebuild flight plan with generated real European IFR fixes + final destination
+      // Build unified magenta IFR route: Origin -> SID -> Enroute fixes -> [STAR] -> IAF -> Destination
       flightPlan.clear();
       flightPlan.setOrigin(originLabel, acX, acZ);
-      for (const wp of plan.waypoints) {
-        flightPlan.addWaypoint(wp.x, wp.z, wp.ident, 'waypoint');
+
+      const dest = activeDestination;
+      const totalDistM = Math.hypot(dest.x - acX, dest.z - acZ);
+
+      // 1. Departure point (SID) 4.5 NM straight ahead along departure heading
+      let sidX = acX;
+      let sidZ = acZ;
+      if (totalDistM > 18 * 1852) {
+        const depRad = tel.headingDeg * DEG_TO_RAD;
+        const sidLenM = 4.5 * 1852;
+        sidX = Math.round(acX + Math.sin(depRad) * sidLenM);
+        sidZ = Math.round(acZ - Math.cos(depRad) * sidLenM);
+        flightPlan.addWaypoint(sidX, sidZ, 'SID', 'waypoint');
       }
+
+      // 2. Compute arrival IAF (10 NM final on destination runway centerline)
+      const rwyRad = dest.headingDeg * DEG_TO_RAD;
+      const rwyDirX = Math.sin(rwyRad);
+      const rwyDirZ = -Math.cos(rwyRad);
+      const iafDistM = 10 * 1852;
+      const iafX = Math.round(dest.x - rwyDirX * iafDistM);
+      const iafZ = Math.round(dest.z - rwyDirZ * iafDistM);
+
+      // 3. Enroute real European fixes (keep clean spacing from SID & IAF)
+      let prevX = sidX;
+      let prevZ = sidZ;
+      for (const wp of plan.waypoints) {
+        if (Math.hypot(wp.x - sidX, wp.z - sidZ) < 12000) continue;
+        if (Math.hypot(wp.x - iafX, wp.z - iafZ) < 16000) continue;
+        flightPlan.addWaypoint(wp.x, wp.z, wp.ident, 'waypoint');
+        prevX = wp.x;
+        prevZ = wp.z;
+      }
+
+      // 4. Arrival transition: add smooth STAR turn point if incoming angle onto final exceeds 75°, then IAF
+      if (totalDistM > 14 * 1852) {
+        const inDx = iafX - prevX;
+        const inDz = iafZ - prevZ;
+        const inLen = Math.hypot(inDx, inDz);
+        if (inLen > 4000) {
+          const dot = (inDx / inLen) * rwyDirX + (inDz / inLen) * rwyDirZ;
+          if (dot < Math.cos(75 * DEG_TO_RAD)) {
+            const rightX = -rwyDirZ;
+            const rightZ = rwyDirX;
+            const sideSign = (prevX - iafX) * rightX + (prevZ - iafZ) * rightZ >= 0 ? 1 : -1;
+            const starBackM = 13.5 * 1852;
+            const starAbeamM = 5.5 * 1852;
+            const starX = Math.round(dest.x - rwyDirX * starBackM + rightX * sideSign * starAbeamM);
+            const starZ = Math.round(dest.z - rwyDirZ * starBackM + rightZ * sideSign * starAbeamM);
+            flightPlan.addWaypoint(starX, starZ, 'STAR', 'waypoint');
+          }
+        }
+        flightPlan.addWaypoint(iafX, iafZ, 'IAF', 'waypoint');
+      }
+
+      // 5. Final Destination threshold
       flightPlan.setDestination(activeDestination);
 
-      const tel = fdm.getTelemetry(terrain, controls.state);
+      filedCruiseAltFt = plan.cruiseAltFt;
       const firTrail = plan.firs.map((f) => f.icao).join(' → ');
       navMap.setIfrSummary(`IFR podán · ${fmtAltOrFl(plan.cruiseAltFt)} · SQ ${plan.squawk} · ${firTrail}`);
       navMap.setFiledPlanMeta({
@@ -991,6 +1051,8 @@ async function bootstrap(): Promise<void> {
       activeIls,
       activeLeg: activeLegForGlass,
       destination: activeDestination,
+      flightPlan: flightPlan.getSnapshot(),
+      cruiseAltFt: filedCruiseAltFt,
       windFromDeg: wind.fromDeg,
       windSpeedKt: wind.speedKt,
       fmaText: autopilot.state.fmaText,

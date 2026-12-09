@@ -2,8 +2,8 @@ import type { AircraftSpec } from '../aircraft/types';
 import type { ActiveNavLeg } from '../nav/flightPlan';
 import type { IlsReading } from '../nav/ils';
 import type { AircraftTelemetry, ControlInputs } from '../physics/fdm';
-import { M_TO_NM, RAD_TO_DEG } from '../physics/atmosphere';
-import type { FlightDestination, IlsStation } from '../world/types';
+import { DEG_TO_RAD, M_TO_FT, M_TO_NM, RAD_TO_DEG } from '../physics/atmosphere';
+import type { FlightDestination, FlightPlanSnapshot, IlsStation } from '../world/types';
 
 export interface GlassNavContext {
   acX: number;
@@ -12,6 +12,8 @@ export interface GlassNavContext {
   activeIls: IlsStation | null;
   activeLeg: ActiveNavLeg | null;
   destination: FlightDestination | null;
+  flightPlan: FlightPlanSnapshot | null;
+  cruiseAltFt?: number | null;
   windFromDeg: number;
   windSpeedKt: number;
   fmaText: string;
@@ -21,6 +23,11 @@ export interface GlassNavContext {
   spdBugKt: number;
   atEngaged: boolean;
 }
+
+const ND_RANGES_NM = [10, 20, 40, 80, 160, 320] as const;
+const ND_CX = 100;
+const ND_CY = 166;
+const ND_ARC_R = 118;
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -53,6 +60,7 @@ export class InstrumentPanel {
   private readonly container: HTMLElement;
   private spec: AircraftSpec;
   private hasGlass = false;
+  private ndRangeIdx = 2; // Default 40 NM
 
   private asiNeedle!: SVGLineElement;
   private asiText!: SVGTextElement;
@@ -72,34 +80,68 @@ export class InstrumentPanel {
   // Glass Cockpit PFD refs
   private pfdHorizonG: SVGGElement | null = null;
   private pfdRollPtrG: SVGGElement | null = null;
-  private pfdFmaTxt: SVGTextElement | null = null;
+  private pfdSpdTapeG: SVGGElement | null = null;
+  private pfdAltTapeG: SVGGElement | null = null;
+  private pfdHdgTapeG: SVGGElement | null = null;
+  private pfdFmaSpdTxt: SVGTextElement | null = null;
+  private pfdFmaVertTxt: SVGTextElement | null = null;
+  private pfdFmaLatTxt: SVGTextElement | null = null;
+  private pfdFmaApTxt: SVGTextElement | null = null;
   private pfdIasTxt: SVGTextElement | null = null;
   private pfdSpdBugTxt: SVGTextElement | null = null;
   private pfdAltTxt: SVGTextElement | null = null;
   private pfdAltBugTxt: SVGTextElement | null = null;
+  private pfdVsBar: SVGLineElement | null = null;
   private pfdVsTxt: SVGTextElement | null = null;
   private pfdQnhTxt: SVGTextElement | null = null;
-  private pfdHdgTxt: SVGTextElement | null = null;
+  private pfdIlsTxt1: SVGTextElement | null = null;
+  private pfdIlsTxt2: SVGTextElement | null = null;
   private pfdLocG: SVGGElement | null = null;
   private pfdLocDiamond: SVGPolygonElement | null = null;
   private pfdGsG: SVGGElement | null = null;
   private pfdGsDiamond: SVGPolygonElement | null = null;
 
-  // Glass Cockpit ND (Nav) refs
+  // Glass Cockpit ND (ARC Nav Map) refs
   private ndCompassG: SVGGElement | null = null;
   private ndHdgBugG: SVGGElement | null = null;
-  private ndCoursePtrG: SVGGElement | null = null;
+  private ndRouteG: SVGGElement | null = null;
   private ndHdgBoxTxt: SVGTextElement | null = null;
   private ndGsTxt: SVGTextElement | null = null;
   private ndWindTxt: SVGTextElement | null = null;
+  private ndWindArrowG: SVGGElement | null = null;
   private ndWpNameTxt: SVGTextElement | null = null;
   private ndWpDistTxt: SVGTextElement | null = null;
-  private ndSrcTxt: SVGTextElement | null = null;
+  private ndRingInnerTxt: SVGTextElement | null = null;
+  private ndRingMidTxt: SVGTextElement | null = null;
+  private ndRangeBadgeTxt: SVGTextElement | null = null;
+  private ndVorTxt: SVGTextElement | null = null;
+  private lastRouteRedrawMs = 0;
 
   constructor(container: HTMLElement, spec: AircraftSpec) {
     this.container = container;
     this.spec = spec;
     this.render();
+  }
+
+  get ndRangeNm(): number {
+    return ND_RANGES_NM[this.ndRangeIdx];
+  }
+
+  /** Cycle ND map zoom range (10 -> 20 -> 40 -> 80 -> 160 -> 320 NM), bound to key X & ND click */
+  cycleNdRange(): number {
+    this.ndRangeIdx = (this.ndRangeIdx + 1) % ND_RANGES_NM.length;
+    this.updateNdRangeLabels();
+    this.lastRouteRedrawMs = 0;
+    return this.ndRangeNm;
+  }
+
+  private updateNdRangeLabels(): void {
+    const r = this.ndRangeNm;
+    const rInner = Math.round(r * 0.35);
+    const rMid = Math.round(r * 0.7);
+    if (this.ndRingInnerTxt) this.ndRingInnerTxt.textContent = String(rInner);
+    if (this.ndRingMidTxt) this.ndRingMidTxt.textContent = String(rMid);
+    if (this.ndRangeBadgeTxt) this.ndRangeBadgeTxt.textContent = `${r} NM [X]`;
   }
 
   setAircraft(spec: AircraftSpec): void {
@@ -122,6 +164,8 @@ export class InstrumentPanel {
     this.hasGlass = Boolean(this.spec.autopilot);
     this.pfdHorizonG = null;
     this.ndCompassG = null;
+    this.ndRouteG = null;
+    this.lastRouteRedrawMs = 0;
 
     const status = document.createElement('div');
     status.className = 'status-strip';
@@ -132,46 +176,80 @@ export class InstrumentPanel {
     row.className = this.hasGlass ? 'dial-row has-glass' : 'dial-row';
 
     if (this.hasGlass) {
+      // Analog dials flanking the two large central Glass Cockpit displays (PFD + ND)
+      row.appendChild(this.buildAsi());
+      row.appendChild(this.buildTurnSlip());
       row.appendChild(this.buildGlassPfd());
       row.appendChild(this.buildGlassNd());
+      row.appendChild(this.buildAltimeter());
+      row.appendChild(this.buildHeading());
+      row.appendChild(this.buildVsi());
+    } else {
+      row.appendChild(this.buildAsi());
+      row.appendChild(this.buildTurnSlip());
+      row.appendChild(this.buildAltimeter());
+      row.appendChild(this.buildHeading());
+      row.appendChild(this.buildVsi());
     }
-
-    row.appendChild(this.buildAsi());
-    row.appendChild(this.buildTurnSlip());
-    row.appendChild(this.buildAltimeter());
-    row.appendChild(this.buildHeading());
-    row.appendChild(this.buildVsi());
     this.container.appendChild(row);
   }
 
-  /** Glass Cockpit PFD: Artificial Horizon, Pitch Ladder, Bank Arc, IAS/ALT/VS, FMA, and ILS LOC/GS */
+  /** Airbus/Boeing-style square Glass Cockpit PFD (200x200): FMA, Attitude Sphere, Scrolling IAS/ALT/HDG Tapes & ILS */
   private buildGlassPfd(): SVGSVGElement {
-    const svg = el('svg', { viewBox: '0 0 212 142', class: 'glass-pfd-svg' });
+    const svg = el('svg', { viewBox: '0 0 200 200', class: 'glass-pfd-svg' });
 
-    // Outer bezel
+    // Metallic gray outer bezel + deep black CRT/LCD screen
     svg.appendChild(
-      el('rect', { x: 1.5, y: 1.5, width: 209, height: 139, rx: 7, fill: '#080e16', stroke: '#334155', 'stroke-width': 2 }),
+      el('rect', { x: 1, y: 1, width: 198, height: 198, rx: 9, fill: '#6c7a89', stroke: '#94a3b8', 'stroke-width': 1.2 }),
+    );
+    svg.appendChild(
+      el('rect', { x: 6, y: 6, width: 188, height: 188, rx: 6, fill: '#030712', stroke: '#1e293b', 'stroke-width': 1 }),
     );
 
-    // Clip path for artificial horizon window (cx=106, cy=72, w=104, h=86)
     const defs = el('defs', {});
-    const clip = el('clipPath', { id: 'pfd-ah-clip' });
-    clip.appendChild(el('rect', { x: 54, y: 24, width: 104, height: 92, rx: 5 }));
-    defs.appendChild(clip);
+    const ahClipPath = el('clipPath', { id: 'pfd-ah-clip' });
+    ahClipPath.appendChild(el('rect', { x: 48, y: 36, width: 96, height: 112, rx: 28 }));
+    defs.appendChild(ahClipPath);
+
+    const spdClipPath = el('clipPath', { id: 'pfd-spd-clip' });
+    spdClipPath.appendChild(el('rect', { x: 10, y: 40, width: 32, height: 110 }));
+    defs.appendChild(spdClipPath);
+
+    const altClipPath = el('clipPath', { id: 'pfd-alt-clip' });
+    altClipPath.appendChild(el('rect', { x: 150, y: 40, width: 32, height: 110 }));
+    defs.appendChild(altClipPath);
+
+    const hdgClipPath = el('clipPath', { id: 'pfd-hdg-clip' });
+    hdgClipPath.appendChild(el('rect', { x: 48, y: 170, width: 96, height: 19 }));
+    defs.appendChild(hdgClipPath);
     svg.appendChild(defs);
 
+    // 1. Top 4-column FMA strip (y=9..30)
+    svg.appendChild(el('line', { x1: 52, y1: 10, x2: 52, y2: 29, stroke: '#334155', 'stroke-width': 0.9 }));
+    svg.appendChild(el('line', { x1: 99, y1: 10, x2: 99, y2: 29, stroke: '#334155', 'stroke-width': 0.9 }));
+    svg.appendChild(el('line', { x1: 146, y1: 10, x2: 146, y2: 29, stroke: '#334155', 'stroke-width': 0.9 }));
+    this.pfdFmaSpdTxt = el('text', { x: 30, y: 21, fill: '#4ade80', 'font-size': 7.5, 'font-weight': '700', 'text-anchor': 'middle', 'font-family': 'monospace' }, 'MAN');
+    this.pfdFmaVertTxt = el('text', { x: 75.5, y: 21, fill: '#4ade80', 'font-size': 7.5, 'font-weight': '700', 'text-anchor': 'middle', 'font-family': 'monospace' }, 'ALT');
+    this.pfdFmaLatTxt = el('text', { x: 122.5, y: 21, fill: '#4ade80', 'font-size': 7.5, 'font-weight': '700', 'text-anchor': 'middle', 'font-family': 'monospace' }, 'HDG');
+    this.pfdFmaApTxt = el('text', { x: 170, y: 21, fill: '#e2e8f0', 'font-size': 7.2, 'font-weight': '700', 'text-anchor': 'middle', 'font-family': 'monospace' }, 'FD');
+    svg.appendChild(this.pfdFmaSpdTxt);
+    svg.appendChild(this.pfdFmaVertTxt);
+    svg.appendChild(this.pfdFmaLatTxt);
+    svg.appendChild(this.pfdFmaApTxt);
+
+    // 2. Center Artificial Horizon (cx=96, cy=92)
+    const ahCx = 96;
+    const ahCy = 92;
     const ahClip = el('g', { 'clip-path': 'url(#pfd-ah-clip)' });
-    const horizonG = el('g', { transform: 'translate(106 70) rotate(0) translate(0 0)' });
+    const horizonG = el('g', { transform: `translate(${ahCx} ${ahCy}) rotate(0) translate(0 0)` });
     this.pfdHorizonG = horizonG;
-    // Sky & ground halves
-    horizonG.appendChild(el('rect', { x: -160, y: -180, width: 320, height: 180, fill: '#1e5aa8' }));
-    horizonG.appendChild(el('rect', { x: -160, y: 0, width: 320, height: 180, fill: '#6c4524' }));
-    horizonG.appendChild(el('line', { x1: -160, y1: 0, x2: 160, y2: 0, stroke: '#f8fafc', 'stroke-width': 1.4 }));
-    // Pitch ladder ticks (2.4 px per degree)
+    horizonG.appendChild(el('rect', { x: -160, y: -180, width: 320, height: 180, fill: '#0b6e8e' }));
+    horizonG.appendChild(el('rect', { x: -160, y: 0, width: 320, height: 180, fill: '#7c491c' }));
+    horizonG.appendChild(el('line', { x1: -160, y1: 0, x2: 160, y2: 0, stroke: '#ffffff', 'stroke-width': 1.5 }));
     for (const deg of [-20, -15, -10, -5, 5, 10, 15, 20]) {
-      const y = -deg * 2.4;
+      const y = -deg * 2.5;
       const major = deg % 10 === 0;
-      const hw = major ? 18 : 9;
+      const hw = major ? 17 : 8;
       horizonG.appendChild(el('line', { x1: -hw, y1: y, x2: hw, y2: y, stroke: '#f8fafc', 'stroke-width': major ? 1.1 : 0.8 }));
       if (major) {
         horizonG.appendChild(el('text', { x: -hw - 3, y: y + 2.5, fill: '#f8fafc', 'font-size': 6.5, 'text-anchor': 'end', 'font-family': 'monospace' }, String(Math.abs(deg))));
@@ -180,167 +258,240 @@ export class InstrumentPanel {
     }
     ahClip.appendChild(horizonG);
 
-    // Top bank angle arc & roll pointer
+    // Top bank angle arc & yellow roll triangle
     for (const b of [-45, -30, -20, -10, 0, 10, 20, 30, 45]) {
-      const [bx1, by1] = polar(106, 70, b === 0 ? 40 : 41, b);
-      const [bx2, by2] = polar(106, 70, 45, b);
+      const [bx1, by1] = polar(ahCx, ahCy, b === 0 ? 45 : 46, b);
+      const [bx2, by2] = polar(ahCx, ahCy, 50, b);
       ahClip.appendChild(el('line', { x1: bx1, y1: by1, x2: bx2, y2: by2, stroke: '#f8fafc', 'stroke-width': b === 0 || Math.abs(b) === 30 ? 1.4 : 0.9 }));
     }
-    const rollPtrG = el('g', { transform: 'rotate(0 106 70)' });
+    const rollPtrG = el('g', { transform: `rotate(0 ${ahCx} ${ahCy})` });
     this.pfdRollPtrG = rollPtrG;
-    rollPtrG.appendChild(el('polygon', { points: '106,30 103,35 109,35', fill: '#facc15' }));
+    rollPtrG.appendChild(el('polygon', { points: `${ahCx},${ahCy - 45} ${ahCx - 3.5},${ahCy - 39} ${ahCx + 3.5},${ahCy - 39}`, fill: '#facc15' }));
     ahClip.appendChild(rollPtrG);
 
-    // Fixed yellow aircraft reference wings
-    ahClip.appendChild(el('path', { d: 'M 81 70 H 97 V 74', fill: 'none', stroke: '#facc15', 'stroke-width': 2.2 }));
-    ahClip.appendChild(el('path', { d: 'M 131 70 H 115 V 74', fill: 'none', stroke: '#facc15', 'stroke-width': 2.2 }));
-    ahClip.appendChild(el('rect', { x: 104.5, y: 68.5, width: 3, height: 3, fill: '#facc15' }));
+    // Fixed yellow Airbus-style aircraft reference symbol
+    ahClip.appendChild(el('path', { d: `M ${ahCx - 25} ${ahCy} H ${ahCx - 9} V ${ahCy + 4.5}`, fill: 'none', stroke: '#facc15', 'stroke-width': 2.3 }));
+    ahClip.appendChild(el('path', { d: `M ${ahCx + 25} ${ahCy} H ${ahCx + 9} V ${ahCy + 4.5}`, fill: 'none', stroke: '#facc15', 'stroke-width': 2.3 }));
+    ahClip.appendChild(el('rect', { x: ahCx - 2, y: ahCy - 2, width: 4, height: 4, fill: 'none', stroke: '#facc15', 'stroke-width': 1.4 }));
     svg.appendChild(ahClip);
+    svg.appendChild(el('rect', { x: 48, y: 36, width: 96, height: 112, rx: 28, fill: 'none', stroke: '#475569', 'stroke-width': 0.9 }));
 
-    // Horizon window border
-    svg.appendChild(el('rect', { x: 54, y: 24, width: 104, height: 92, rx: 5, fill: 'none', stroke: '#475569', 'stroke-width': 1 }));
-
-    // Top FMA strip
-    svg.appendChild(el('rect', { x: 6, y: 5, width: 200, height: 15, rx: 3, fill: '#0d1726', stroke: '#1e293b', 'stroke-width': 0.8 }));
-    this.pfdFmaTxt = el('text', { x: 106, y: 15.5, fill: '#4ade80', 'font-size': 8.2, 'font-weight': '700', 'text-anchor': 'middle', 'font-family': 'monospace' }, 'PFD · MANUAL');
-    svg.appendChild(this.pfdFmaTxt);
-
-    // Left Airspeed panel
-    svg.appendChild(el('rect', { x: 6, y: 24, width: 44, height: 92, rx: 3, fill: '#0b1220', stroke: '#334155', 'stroke-width': 1 }));
-    svg.appendChild(el('text', { x: 28, y: 34, fill: '#94a3b8', 'font-size': 6.5, 'text-anchor': 'middle', 'font-family': 'monospace' }, 'IAS KT'));
-    this.pfdSpdBugTxt = el('text', { x: 28, y: 45, fill: '#38bdf8', 'font-size': 7.5, 'font-weight': '700', 'text-anchor': 'middle', 'font-family': 'monospace' }, '');
+    // 3. Left Scrolling Airspeed Tape (x=10..42, y=40..150, 0.9 px per knot)
+    svg.appendChild(el('rect', { x: 10, y: 40, width: 32, height: 110, fill: '#17202e', stroke: '#475569', 'stroke-width': 0.9 }));
+    this.pfdSpdBugTxt = el('text', { x: 26, y: 36, fill: '#38bdf8', 'font-size': 7.5, 'font-weight': '700', 'text-anchor': 'middle', 'font-family': 'monospace' }, '');
     svg.appendChild(this.pfdSpdBugTxt);
-    svg.appendChild(el('rect', { x: 9, y: 58, width: 38, height: 22, rx: 2.5, fill: '#020617', stroke: '#6df5a0', 'stroke-width': 1.2 }));
-    this.pfdIasTxt = el('text', { x: 28, y: 73, fill: '#6df5a0', 'font-size': 12.5, 'font-weight': '700', 'text-anchor': 'middle', 'font-family': 'monospace' }, '0');
+    const spdClip = el('g', { 'clip-path': 'url(#pfd-spd-clip)' });
+    const spdTapeG = el('g', {});
+    this.pfdSpdTapeG = spdTapeG;
+    for (let kt = 0; kt <= 440; kt += 10) {
+      const y = -kt * 0.9;
+      const major = kt % 20 === 0;
+      spdTapeG.appendChild(el('line', { x1: major ? 35 : 38, y1: y, x2: 42, y2: y, stroke: '#cbd5e1', 'stroke-width': major ? 1.1 : 0.7 }));
+      if (major) {
+        spdTapeG.appendChild(el('text', { x: 33, y: y + 2.8, fill: '#e2e8f0', 'font-size': 7.5, 'text-anchor': 'end', 'font-family': 'monospace' }, String(kt)));
+      }
+    }
+    spdClip.appendChild(spdTapeG);
+    svg.appendChild(spdClip);
+    // Fixed IAS digital box
+    svg.appendChild(el('rect', { x: 9, y: 84, width: 33, height: 17, rx: 1.5, fill: '#020617', stroke: '#facc15', 'stroke-width': 1.2 }));
+    svg.appendChild(el('polygon', { points: '42,92.5 46,89.5 46,95.5', fill: '#facc15' }));
+    this.pfdIasTxt = el('text', { x: 25.5, y: 96, fill: '#4ade80', 'font-size': 10, 'font-weight': '700', 'text-anchor': 'middle', 'font-family': 'monospace' }, '0');
     svg.appendChild(this.pfdIasTxt);
 
-    // Right Altitude & V/S panel
-    svg.appendChild(el('rect', { x: 162, y: 24, width: 44, height: 92, rx: 3, fill: '#0b1220', stroke: '#334155', 'stroke-width': 1 }));
-    svg.appendChild(el('text', { x: 184, y: 34, fill: '#94a3b8', 'font-size': 6.5, 'text-anchor': 'middle', 'font-family': 'monospace' }, 'ALT FT'));
-    this.pfdAltBugTxt = el('text', { x: 184, y: 45, fill: '#38bdf8', 'font-size': 7.5, 'font-weight': '700', 'text-anchor': 'middle', 'font-family': 'monospace' }, '');
+    // 4. Right Scrolling Altitude Tape (x=150..182, y=40..150, 0.04 px per ft = 20 px per 500 ft)
+    svg.appendChild(el('rect', { x: 150, y: 40, width: 32, height: 110, fill: '#17202e', stroke: '#475569', 'stroke-width': 0.9 }));
+    this.pfdAltBugTxt = el('text', { x: 166, y: 36, fill: '#38bdf8', 'font-size': 7.5, 'font-weight': '700', 'text-anchor': 'middle', 'font-family': 'monospace' }, '');
     svg.appendChild(this.pfdAltBugTxt);
-    svg.appendChild(el('rect', { x: 164, y: 58, width: 40, height: 22, rx: 2.5, fill: '#020617', stroke: '#6df5a0', 'stroke-width': 1.2 }));
-    this.pfdAltTxt = el('text', { x: 184, y: 73, fill: '#6df5a0', 'font-size': 10.5, 'font-weight': '700', 'text-anchor': 'middle', 'font-family': 'monospace' }, '0');
+    const altClip = el('g', { 'clip-path': 'url(#pfd-alt-clip)' });
+    const altTapeG = el('g', {});
+    this.pfdAltTapeG = altTapeG;
+    for (let ft = 0; ft <= 45000; ft += 250) {
+      const y = -ft * 0.04;
+      const major = ft % 500 === 0;
+      altTapeG.appendChild(el('line', { x1: 150, y1: y, x2: major ? 156 : 153, y2: y, stroke: '#cbd5e1', 'stroke-width': major ? 1.1 : 0.7 }));
+      if (major) {
+        const lbl = ft >= 10000 ? `${Math.round(ft / 100)}` : String(ft).padStart(3, '0');
+        altTapeG.appendChild(el('text', { x: 158, y: y + 2.6, fill: '#e2e8f0', 'font-size': 6.8, 'text-anchor': 'start', 'font-family': 'monospace' }, lbl));
+      }
+    }
+    altClip.appendChild(altTapeG);
+    svg.appendChild(altClip);
+    // Fixed ALT digital box
+    svg.appendChild(el('rect', { x: 149, y: 84, width: 34, height: 17, rx: 1.5, fill: '#020617', stroke: '#facc15', 'stroke-width': 1.2 }));
+    this.pfdAltTxt = el('text', { x: 166, y: 95.8, fill: '#4ade80', 'font-size': 8.5, 'font-weight': '700', 'text-anchor': 'middle', 'font-family': 'monospace' }, '0');
     svg.appendChild(this.pfdAltTxt);
-    this.pfdVsTxt = el('text', { x: 184, y: 95, fill: '#e2e8f0', 'font-size': 7.5, 'font-weight': '600', 'text-anchor': 'middle', 'font-family': 'monospace' }, '0 fpm');
+
+    // 5. Far-right VSI strip (x=185..192, y=46..144)
+    svg.appendChild(el('rect', { x: 185, y: 46, width: 7, height: 98, fill: '#111827', stroke: '#334155', 'stroke-width': 0.7 }));
+    svg.appendChild(el('line', { x1: 185, y1: 95, x2: 192, y2: 95, stroke: '#facc15', 'stroke-width': 1 }));
+    this.pfdVsBar = el('line', { x1: 188.5, y1: 95, x2: 188.5, y2: 95, stroke: '#4ade80', 'stroke-width': 3.2, 'stroke-linecap': 'round' });
+    svg.appendChild(this.pfdVsBar);
+    this.pfdVsTxt = el('text', { x: 170, y: 161, fill: '#4ade80', 'font-size': 7, 'font-weight': '600', 'text-anchor': 'middle', 'font-family': 'monospace' }, '0 fpm');
     svg.appendChild(this.pfdVsTxt);
-    this.pfdQnhTxt = el('text', { x: 184, y: 111, fill: '#38bdf8', 'font-size': 6.8, 'text-anchor': 'middle', 'font-family': 'monospace' }, `QNH ${this.currentQnhHpa}`);
+
+    // 6. Bottom Scrolling Heading Tape (x=48..144, y=170..189, 1.5 px per deg)
+    svg.appendChild(el('rect', { x: 48, y: 170, width: 96, height: 19, fill: '#17202e', stroke: '#475569', 'stroke-width': 0.9 }));
+    const hdgClip = el('g', { 'clip-path': 'url(#pfd-hdg-clip)' });
+    const hdgTapeG = el('g', {});
+    this.pfdHdgTapeG = hdgTapeG;
+    for (let deg = -60; deg <= 420; deg += 5) {
+      const x = deg * 1.5;
+      const major = deg % 10 === 0;
+      hdgTapeG.appendChild(el('line', { x1: x, y1: 170, x2: x, y2: major ? 175.5 : 173.5, stroke: '#e2e8f0', 'stroke-width': major ? 1.1 : 0.7 }));
+      if (major) {
+        const norm = (((deg % 360) + 360) % 360) / 10;
+        hdgTapeG.appendChild(el('text', { x, y: 185, fill: '#e2e8f0', 'font-size': 7.5, 'font-weight': '600', 'text-anchor': 'middle', 'font-family': 'monospace' }, String(norm).padStart(2, '0')));
+      }
+    }
+    hdgClip.appendChild(hdgTapeG);
+    svg.appendChild(hdgClip);
+    svg.appendChild(el('polygon', { points: '96,170 93,165 99,165', fill: '#facc15' }));
+    svg.appendChild(el('line', { x1: 96, y1: 170, x2: 96, y2: 189, stroke: '#facc15', 'stroke-width': 1.2 }));
+
+    // 7. Bottom-left ILS info & Bottom-right QNH
+    this.pfdIlsTxt1 = el('text', { x: 10, y: 168, fill: '#e879f9', 'font-size': 6.8, 'font-weight': '700', 'font-family': 'monospace' }, '');
+    this.pfdIlsTxt2 = el('text', { x: 10, y: 177, fill: '#e879f9', 'font-size': 6.5, 'font-family': 'monospace' }, '');
+    svg.appendChild(this.pfdIlsTxt1);
+    svg.appendChild(this.pfdIlsTxt2);
+    this.pfdQnhTxt = el('text', { x: 190, y: 185, fill: '#38bdf8', 'font-size': 7.2, 'font-weight': '700', 'text-anchor': 'end', 'font-family': 'monospace' }, `QNH ${this.currentQnhHpa}`);
     svg.appendChild(this.pfdQnhTxt);
 
-    // Bottom heading strip
-    svg.appendChild(el('rect', { x: 54, y: 120, width: 104, height: 16, rx: 3, fill: '#0b1220', stroke: '#334155', 'stroke-width': 0.9 }));
-    this.pfdHdgTxt = el('text', { x: 106, y: 131.5, fill: '#f8fafc', 'font-size': 9.5, 'font-weight': '700', 'text-anchor': 'middle', 'font-family': 'monospace' }, 'HDG 000°');
-    svg.appendChild(this.pfdHdgTxt);
-
-    // ILS Localizer scale (bottom of horizon window)
+    // 8. ILS Localizer scale (below attitude sphere, y=156)
     const locG = el('g', { display: 'none' });
     this.pfdLocG = locG;
-    locG.appendChild(el('line', { x1: 72, y1: 110, x2: 140, y2: 110, stroke: 'rgba(226,232,240,0.45)', 'stroke-width': 0.9 }));
+    locG.appendChild(el('line', { x1: 62, y1: 156, x2: 130, y2: 156, stroke: 'rgba(226,232,240,0.45)', 'stroke-width': 0.9 }));
     for (const dx of [-28, -14, 14, 28]) {
-      locG.appendChild(el('circle', { cx: 106 + dx, cy: 110, r: 1.7, fill: 'none', stroke: '#e2e8f0', 'stroke-width': 0.9 }));
+      locG.appendChild(el('circle', { cx: 96 + dx, cy: 156, r: 1.8, fill: 'none', stroke: '#e2e8f0', 'stroke-width': 0.9 }));
     }
-    locG.appendChild(el('line', { x1: 106, y1: 106, x2: 106, y2: 114, stroke: '#facc15', 'stroke-width': 1.1 }));
-    this.pfdLocDiamond = el('polygon', { points: '106,106 110,110 106,114 102,110', fill: '#e879f9', stroke: '#ffffff', 'stroke-width': 0.6 });
+    locG.appendChild(el('line', { x1: 96, y1: 152, x2: 96, y2: 160, stroke: '#facc15', 'stroke-width': 1.1 }));
+    this.pfdLocDiamond = el('polygon', { points: '96,152 100,156 96,160 92,156', fill: '#e879f9', stroke: '#ffffff', 'stroke-width': 0.6 });
     locG.appendChild(this.pfdLocDiamond);
     svg.appendChild(locG);
 
-    // ILS Glideslope scale (right inside horizon window)
+    // 9. ILS Glideslope scale (right of attitude sphere, x=145)
     const gsG = el('g', { display: 'none' });
     this.pfdGsG = gsG;
-    gsG.appendChild(el('line', { x1: 151, y1: 42, x2: 151, y2: 98, stroke: 'rgba(226,232,240,0.45)', 'stroke-width': 0.9 }));
-    for (const dy of [-24, -12, 12, 24]) {
-      gsG.appendChild(el('circle', { cx: 151, cy: 70 + dy, r: 1.7, fill: 'none', stroke: '#e2e8f0', 'stroke-width': 0.9 }));
+    gsG.appendChild(el('line', { x1: 146, y1: 62, x2: 146, y2: 122, stroke: 'rgba(226,232,240,0.45)', 'stroke-width': 0.9 }));
+    for (const dy of [-26, -13, 13, 26]) {
+      gsG.appendChild(el('circle', { cx: 146, cy: 92 + dy, r: 1.8, fill: 'none', stroke: '#e2e8f0', 'stroke-width': 0.9 }));
     }
-    gsG.appendChild(el('line', { x1: 147, y1: 70, x2: 155, y2: 70, stroke: '#facc15', 'stroke-width': 1.1 }));
-    this.pfdGsDiamond = el('polygon', { points: '151,66 155,70 151,74 147,70', fill: '#e879f9', stroke: '#ffffff', 'stroke-width': 0.6 });
+    gsG.appendChild(el('line', { x1: 142, y1: 92, x2: 150, y2: 92, stroke: '#facc15', 'stroke-width': 1.1 }));
+    this.pfdGsDiamond = el('polygon', { points: '146,88 150,92 146,96 142,92', fill: '#e879f9', stroke: '#ffffff', 'stroke-width': 0.6 });
     gsG.appendChild(this.pfdGsDiamond);
     svg.appendChild(gsG);
 
     return svg;
   }
 
-  /** Glass Cockpit ND (Navigation Display): Rotating Compass Rose, HDG Bug, Active Waypoint/Course, Wind & GS */
+  /** Airbus/Boeing-style square Glass Cockpit ND (200x200) in ARC mode with live magenta flight plan & X-key zoom */
   private buildGlassNd(): SVGSVGElement {
-    const svg = el('svg', { viewBox: '0 0 184 142', class: 'glass-nd-svg' });
+    const svg = el('svg', { viewBox: '0 0 200 200', class: 'glass-nd-svg' });
+    svg.setAttribute('title', 'Navigační displej ND — klikni nebo stiskni [X] pro změnu přiblížení');
+    svg.addEventListener('click', () => this.cycleNdRange());
 
+    // Metallic gray outer bezel + deep black CRT/LCD screen
     svg.appendChild(
-      el('rect', { x: 1.5, y: 1.5, width: 181, height: 139, rx: 7, fill: '#080e16', stroke: '#334155', 'stroke-width': 2 }),
+      el('rect', { x: 1, y: 1, width: 198, height: 198, rx: 9, fill: '#6c7a89', stroke: '#94a3b8', 'stroke-width': 1.2 }),
+    );
+    svg.appendChild(
+      el('rect', { x: 6, y: 6, width: 188, height: 188, rx: 6, fill: '#030712', stroke: '#1e293b', 'stroke-width': 1 }),
     );
 
-    // Top-left GS & Wind
-    this.ndGsTxt = el('text', { x: 8, y: 15, fill: '#4ade80', 'font-size': 8.2, 'font-weight': '700', 'font-family': 'monospace' }, 'GS 0');
-    svg.appendChild(this.ndGsTxt);
-    this.ndWindTxt = el('text', { x: 8, y: 25, fill: '#94a3b8', 'font-size': 7.2, 'font-family': 'monospace' }, 'WND 000°/0');
-    svg.appendChild(this.ndWindTxt);
+    const defs = el('defs', {});
+    const ndClip = el('clipPath', { id: 'nd-arc-clip' });
+    ndClip.appendChild(el('rect', { x: 8, y: 31, width: 184, height: 154, rx: 3 }));
+    defs.appendChild(ndClip);
+    svg.appendChild(defs);
 
-    // Top-right Active Waypoint / Destination
-    this.ndWpNameTxt = el('text', { x: 176, y: 15, fill: '#f0abfc', 'font-size': 8.2, 'font-weight': '700', 'text-anchor': 'end', 'font-family': 'monospace' }, 'NO FPL');
+    // Top-left GS / TAS & Wind with rotating wind arrow
+    this.ndGsTxt = el('text', { x: 11, y: 17, fill: '#4ade80', 'font-size': 7.5, 'font-weight': '700', 'font-family': 'monospace' }, 'GS 0  TAS 0');
+    svg.appendChild(this.ndGsTxt);
+    this.ndWindTxt = el('text', { x: 11, y: 26, fill: '#4ade80', 'font-size': 7.2, 'font-family': 'monospace' }, '000°/0');
+    svg.appendChild(this.ndWindTxt);
+    const windArrG = el('g', { transform: 'translate(16 33) rotate(0)' });
+    this.ndWindArrowG = windArrG;
+    windArrG.appendChild(el('line', { x1: 0, y1: -5, x2: 0, y2: 5, stroke: '#4ade80', 'stroke-width': 1.2 }));
+    windArrG.appendChild(el('polygon', { points: '0,6 -2.5,2 2.5,2', fill: '#4ade80' }));
+    svg.appendChild(windArrG);
+
+    // Top-right Active Waypoint & DME
+    this.ndWpNameTxt = el('text', { x: 189, y: 17, fill: '#f0abfc', 'font-size': 7.8, 'font-weight': '700', 'text-anchor': 'end', 'font-family': 'monospace' }, 'NO FPL');
     svg.appendChild(this.ndWpNameTxt);
-    this.ndWpDistTxt = el('text', { x: 176, y: 25, fill: '#cbd5e1', 'font-size': 7.2, 'text-anchor': 'end', 'font-family': 'monospace' }, '');
+    this.ndWpDistTxt = el('text', { x: 189, y: 26, fill: '#4ade80', 'font-size': 7.2, 'text-anchor': 'end', 'font-family': 'monospace' }, '');
     svg.appendChild(this.ndWpDistTxt);
 
-    // Compass rose centered at (92, 79), radius 45
-    const cx = 92;
-    const cy = 79;
-    const r = 45;
-    svg.appendChild(el('circle', { cx, cy, r, fill: '#060b12', stroke: '#334155', 'stroke-width': 1.2 }));
-    svg.appendChild(el('circle', { cx, cy, r: r * 0.52, fill: 'none', stroke: 'rgba(148,163,184,0.22)', 'stroke-width': 0.8, 'stroke-dasharray': '3 3' }));
+    // Clipped ARC Map area
+    const mapArea = el('g', { 'clip-path': 'url(#nd-arc-clip)' });
 
-    const compassG = el('g', { transform: `rotate(0 ${cx} ${cy})` });
+    // Concentric dashed range rings around aircraft (ND_CX, ND_CY)
+    const rInner = ND_ARC_R * 0.35;
+    const rMid = ND_ARC_R * 0.70;
+    mapArea.appendChild(el('circle', { cx: ND_CX, cy: ND_CY, r: rInner, fill: 'none', stroke: 'rgba(203,213,225,0.42)', 'stroke-width': 0.9, 'stroke-dasharray': '4 3' }));
+    mapArea.appendChild(el('circle', { cx: ND_CX, cy: ND_CY, r: rMid, fill: 'none', stroke: 'rgba(203,213,225,0.48)', 'stroke-width': 0.9, 'stroke-dasharray': '4 3' }));
+    mapArea.appendChild(el('circle', { cx: ND_CX, cy: ND_CY, r: ND_ARC_R, fill: 'none', stroke: '#e2e8f0', 'stroke-width': 1.2 }));
+
+    // Range ring labels
+    const [ix, iy] = polar(ND_CX, ND_CY, rInner, 315);
+    const [mx, my] = polar(ND_CX, ND_CY, rMid, 315);
+    this.ndRingInnerTxt = el('text', { x: ix - 2, y: iy + 3, fill: '#38bdf8', 'font-size': 6.8, 'font-weight': '700', 'text-anchor': 'end', 'font-family': 'monospace' }, '14');
+    this.ndRingMidTxt = el('text', { x: mx - 2, y: my + 3, fill: '#38bdf8', 'font-size': 6.8, 'font-weight': '700', 'text-anchor': 'end', 'font-family': 'monospace' }, '28');
+    mapArea.appendChild(this.ndRingInnerTxt);
+    mapArea.appendChild(this.ndRingMidTxt);
+
+    // Rotating compass arc ticks + labels + cyan HDG bug
+    const compassG = el('g', { transform: `rotate(0 ${ND_CX} ${ND_CY})` });
     this.ndCompassG = compassG;
-    const cardLabels: Record<number, string> = {
-      0: 'N', 30: '3', 60: '6', 90: 'E', 120: '12', 150: '15',
-      180: 'S', 210: '21', 240: '24', 270: 'W', 300: '30', 330: '33',
-    };
-    for (let deg = 0; deg < 360; deg += 10) {
-      const major = deg % 30 === 0;
-      const [x1, y1] = polar(cx, cy, major ? r - 6 : r - 3.5, deg);
-      const [x2, y2] = polar(cx, cy, r, deg);
-      compassG.appendChild(el('line', { x1, y1, x2, y2, stroke: '#cbd5e1', 'stroke-width': major ? 1.2 : 0.7 }));
-      if (cardLabels[deg]) {
-        const [tx, ty] = polar(cx, cy, r - 12, deg);
+    for (let deg = 0; deg < 360; deg += 5) {
+      const major = deg % 10 === 0;
+      const [x1, y1] = polar(ND_CX, ND_CY, ND_ARC_R, deg);
+      const [x2, y2] = polar(ND_CX, ND_CY, major ? ND_ARC_R + 5 : ND_ARC_R + 2.8, deg);
+      compassG.appendChild(el('line', { x1, y1, x2, y2, stroke: '#f8fafc', 'stroke-width': major ? 1.1 : 0.7 }));
+      if (major) {
+        const [tx, ty] = polar(ND_CX, ND_CY, ND_ARC_R + 11.5, deg);
+        const lbl = deg === 0 ? '0' : String(deg / 10);
         compassG.appendChild(
           el('text', {
             x: tx,
-            y: ty + 2.6,
-            fill: deg % 90 === 0 ? '#7dd3fc' : '#e2e8f0',
-            'font-size': deg % 90 === 0 ? 7.8 : 6.8,
-            'font-weight': '700',
+            y: ty + 2.5,
+            fill: '#f8fafc',
+            'font-size': deg % 30 === 0 ? 7.8 : 6.6,
+            'font-weight': deg % 30 === 0 ? '700' : '500',
             'text-anchor': 'middle',
             'font-family': 'monospace',
             transform: `rotate(${deg} ${tx.toFixed(1)} ${ty.toFixed(1)})`,
-          }, cardLabels[deg]),
+          }, lbl),
         );
       }
     }
-
-    // Cyan AP Heading Bug on the compass ring
-    const hdgBugG = el('g', { transform: `rotate(0 ${cx} ${cy})` });
+    const hdgBugG = el('g', { transform: `rotate(0 ${ND_CX} ${ND_CY})` });
     this.ndHdgBugG = hdgBugG;
-    hdgBugG.appendChild(el('polygon', { points: `${cx},${cy - r + 1} ${cx - 4},${cy - r - 4} ${cx + 4},${cy - r - 4}`, fill: '#38bdf8' }));
+    hdgBugG.appendChild(el('polygon', { points: `${ND_CX},${ND_CY - ND_ARC_R} ${ND_CX - 4},${ND_CY - ND_ARC_R - 6} ${ND_CX + 4},${ND_CY - ND_ARC_R - 6}`, fill: '#38bdf8' }));
     compassG.appendChild(hdgBugG);
+    mapArea.appendChild(compassG);
 
-    // Magenta Course / Bearing pointer inside the compass rose
-    const coursePtrG = el('g', { transform: `rotate(0 ${cx} ${cy})`, display: 'none' });
-    this.ndCoursePtrG = coursePtrG;
-    coursePtrG.appendChild(el('line', { x1: cx, y1: cy - r + 7, x2: cx, y2: cy + r - 12, stroke: '#f0abfc', 'stroke-width': 1.6, 'stroke-dasharray': '4 3' }));
-    coursePtrG.appendChild(el('polygon', { points: `${cx},${cy - r + 6} ${cx - 3.5},${cy - r + 13} ${cx + 3.5},${cy - r + 13}`, fill: '#f0abfc' }));
-    compassG.appendChild(coursePtrG);
+    // Dynamic Magenta Flight Plan Route Layer (populated in update())
+    this.ndRouteG = el('g', {});
+    mapArea.appendChild(this.ndRouteG);
 
-    svg.appendChild(compassG);
+    // Fixed yellow center lubber line & aircraft symbol at (ND_CX, ND_CY)
+    mapArea.appendChild(el('line', { x1: ND_CX, y1: ND_CY - ND_ARC_R - 2, x2: ND_CX, y2: ND_CY - ND_ARC_R + 7, stroke: '#facc15', 'stroke-width': 1.8 }));
+    mapArea.appendChild(el('path', { d: `M ${ND_CX} ${ND_CY - 8} L ${ND_CX} ${ND_CY + 8} M ${ND_CX - 9} ${ND_CY - 1} L ${ND_CX + 9} ${ND_CY - 1} M ${ND_CX - 4} ${ND_CY + 6} L ${ND_CX + 4} ${ND_CY + 6}`, stroke: '#facc15', 'stroke-width': 1.8, 'stroke-linecap': 'round' }));
 
-    // Top digital heading box
-    svg.appendChild(el('rect', { x: cx - 18, y: 20, width: 36, height: 14, rx: 2.5, fill: '#020617', stroke: '#facc15', 'stroke-width': 1.1 }));
-    this.ndHdgBoxTxt = el('text', { x: cx, y: 30, fill: '#facc15', 'font-size': 9, 'font-weight': '700', 'text-anchor': 'middle', 'font-family': 'monospace' }, '000°');
+    svg.appendChild(mapArea);
+
+    // Top digital heading readout box
+    svg.appendChild(el('rect', { x: ND_CX - 18, y: 11, width: 36, height: 13, rx: 2, fill: '#020617', stroke: '#facc15', 'stroke-width': 1 }));
+    this.ndHdgBoxTxt = el('text', { x: ND_CX, y: 20.5, fill: '#facc15', 'font-size': 8.5, 'font-weight': '700', 'text-anchor': 'middle', 'font-family': 'monospace' }, '000°');
     svg.appendChild(this.ndHdgBoxTxt);
 
-    // Fixed yellow center aircraft symbol
-    svg.appendChild(el('path', { d: `M ${cx} ${cy - 8} L ${cx} ${cy + 8} M ${cx - 9} ${cy} L ${cx + 9} ${cy} M ${cx - 3.5} ${cy + 6} L ${cx + 3.5} ${cy + 6}`, stroke: '#facc15', 'stroke-width': 1.8, 'stroke-linecap': 'round' }));
+    // Bottom-left ILS/VOR1 & Bottom-right Range badge
+    this.ndVorTxt = el('text', { x: 11, y: 190, fill: '#4ade80', 'font-size': 7, 'font-weight': '600', 'font-family': 'monospace' }, 'ARC MAP');
+    svg.appendChild(this.ndVorTxt);
+    this.ndRangeBadgeTxt = el('text', { x: 189, y: 190, fill: '#38bdf8', 'font-size': 7.4, 'font-weight': '700', 'text-anchor': 'end', 'font-family': 'monospace' }, '40 NM [X]');
+    svg.appendChild(this.ndRangeBadgeTxt);
 
-    // Bottom Nav / ILS source line
-    this.ndSrcTxt = el('text', { x: 92, y: 136, fill: '#7dd3fc', 'font-size': 7.5, 'font-weight': '600', 'text-anchor': 'middle', 'font-family': 'monospace' }, 'ND · HDG');
-    svg.appendChild(this.ndSrcTxt);
-
+    this.updateNdRangeLabels();
     return svg;
   }
 
@@ -563,95 +714,141 @@ export class InstrumentPanel {
 
     // Glass Cockpit PFD & ND update
     if (this.hasGlass && this.pfdHorizonG && this.ndCompassG) {
+      const ahCx = 96;
+      const ahCy = 92;
       const pitchClamped = Math.max(-35, Math.min(35, t.pitchDeg));
-      const pitchPx = pitchClamped * 2.4;
+      const pitchPx = pitchClamped * 2.5;
       this.pfdHorizonG.setAttribute(
         'transform',
-        `translate(106 70) rotate(${(-t.rollDeg).toFixed(1)}) translate(0 ${pitchPx.toFixed(1)})`,
+        `translate(${ahCx} ${ahCy}) rotate(${(-t.rollDeg).toFixed(1)}) translate(0 ${pitchPx.toFixed(1)})`,
       );
       const rollPtrDeg = Math.max(-45, Math.min(45, -t.rollDeg));
-      this.pfdRollPtrG?.setAttribute('transform', `rotate(${rollPtrDeg.toFixed(1)} 106 70)`);
+      this.pfdRollPtrG?.setAttribute('transform', `rotate(${rollPtrDeg.toFixed(1)} ${ahCx} ${ahCy})`);
+
+      // Scrolling PFD Speed, Altitude, and Heading tapes
+      const iasClamped = Math.max(0, Math.min(440, t.iasKt));
+      this.pfdSpdTapeG?.setAttribute('transform', `translate(0 ${(92.5 + iasClamped * 0.9).toFixed(1)})`);
+      const altClamped = Math.max(0, Math.min(45000, t.altitudeFt));
+      this.pfdAltTapeG?.setAttribute('transform', `translate(0 ${(92.5 + altClamped * 0.04).toFixed(1)})`);
+      const normHdg = ((t.headingDeg % 360) + 360) % 360;
+      this.pfdHdgTapeG?.setAttribute('transform', `translate(${(96 - normHdg * 1.5).toFixed(1)} 0)`);
 
       if (this.pfdIasTxt) this.pfdIasTxt.textContent = `${Math.round(t.iasKt)}`;
       if (this.pfdAltTxt) this.pfdAltTxt.textContent = `${Math.round(t.altitudeFt)}`;
-      if (this.pfdHdgTxt) this.pfdHdgTxt.textContent = `HDG ${hdgStr}`;
+
+      // Far-right VSI bar
+      const vsClamped = Math.max(-3000, Math.min(3000, t.vsiFpm));
+      const vsEndY = 95 - (vsClamped / 3000) * 44;
+      this.pfdVsBar?.setAttribute('y2', vsEndY.toFixed(1));
       if (this.pfdVsTxt) {
         const vsR = Math.round(t.vsiFpm / 50) * 50;
-        this.pfdVsTxt.textContent = `${vsR >= 0 ? '+' : ''}${vsR} fpm`;
+        this.pfdVsTxt.textContent = `${vsR >= 0 ? '+' : ''}${vsR}`;
       }
 
       if (glassCtx) {
-        if (this.pfdFmaTxt) {
-          this.pfdFmaTxt.textContent = glassCtx.fmaText ? glassCtx.fmaText.slice(0, 32) : 'PFD · MANUAL';
-          this.pfdFmaTxt.setAttribute('fill', glassCtx.apEngaged ? '#4ade80' : '#94a3b8');
+        // 4-column FMA annunciator
+        const fma = glassCtx.fmaText || '';
+        if (this.pfdFmaSpdTxt) {
+          this.pfdFmaSpdTxt.textContent = glassCtx.atEngaged ? 'SPEED' : 'MAN';
+          this.pfdFmaSpdTxt.setAttribute('fill', glassCtx.atEngaged ? '#4ade80' : '#94a3b8');
         }
-        if (this.pfdSpdBugTxt) {
-          this.pfdSpdBugTxt.textContent = glassCtx.atEngaged ? `▸${glassCtx.spdBugKt}` : '';
+        if (this.pfdFmaVertTxt) {
+          const vert = fma.includes('GS') ? 'G/S' : fma.includes('VS') ? 'V/S' : fma.includes('ALT') ? 'ALT' : '---';
+          this.pfdFmaVertTxt.textContent = glassCtx.apEngaged ? vert : '---';
+          this.pfdFmaVertTxt.setAttribute('fill', glassCtx.apEngaged ? '#4ade80' : '#64748b');
         }
-        if (this.pfdAltBugTxt) {
-          this.pfdAltBugTxt.textContent = glassCtx.apEngaged ? `▸${glassCtx.altBugFt}` : '';
+        if (this.pfdFmaLatTxt) {
+          const lat = fma.includes('APP') || fma.includes('LOC') ? 'LOC' : fma.includes('NAV') ? 'NAV' : fma.includes('HDG') ? 'HDG' : '---';
+          this.pfdFmaLatTxt.textContent = glassCtx.apEngaged ? lat : '---';
+          this.pfdFmaLatTxt.setAttribute('fill', glassCtx.apEngaged ? '#4ade80' : '#64748b');
+        }
+        if (this.pfdFmaApTxt) {
+          this.pfdFmaApTxt.textContent = glassCtx.apEngaged ? (glassCtx.atEngaged ? 'AP1 A/T' : 'AP1') : 'FD';
+          this.pfdFmaApTxt.setAttribute('fill', glassCtx.apEngaged ? '#ffffff' : '#64748b');
         }
 
-        // ILS Localizer & Glideslope diamonds on PFD
+        if (this.pfdSpdBugTxt) {
+          this.pfdSpdBugTxt.textContent = glassCtx.atEngaged ? `${glassCtx.spdBugKt}` : '';
+        }
+        if (this.pfdAltBugTxt) {
+          this.pfdAltBugTxt.textContent = glassCtx.apEngaged ? `${glassCtx.altBugFt}` : '';
+        }
+
+        // ILS Localizer & Glideslope diamonds on PFD + bottom-left ILS ident
         const ils = glassCtx.ilsReading;
         if (ils && ils.locValid && this.pfdLocG && this.pfdLocDiamond) {
           this.pfdLocG.setAttribute('display', 'inline');
-          const locX = 106 + Math.max(-1, Math.min(1, ils.locNorm)) * 28;
-          this.pfdLocDiamond.setAttribute('points', `${locX.toFixed(1)},106 ${(locX + 4).toFixed(1)},110 ${locX.toFixed(1)},114 ${(locX - 4).toFixed(1)},110`);
+          const locX = 96 + Math.max(-1, Math.min(1, ils.locNorm)) * 28;
+          this.pfdLocDiamond.setAttribute('points', `${locX.toFixed(1)},152 ${(locX + 4).toFixed(1)},156 ${locX.toFixed(1)},160 ${(locX - 4).toFixed(1)},156`);
         } else {
           this.pfdLocG?.setAttribute('display', 'none');
         }
         if (ils && ils.gsValid && this.pfdGsG && this.pfdGsDiamond) {
           this.pfdGsG.setAttribute('display', 'inline');
-          const gsY = 70 - Math.max(-1, Math.min(1, ils.gsNorm)) * 24;
-          this.pfdGsDiamond.setAttribute('points', `151,${(gsY - 4).toFixed(1)} 155,${gsY.toFixed(1)} 151,${(gsY + 4).toFixed(1)} 147,${gsY.toFixed(1)}`);
+          const gsY = 92 - Math.max(-1, Math.min(1, ils.gsNorm)) * 26;
+          this.pfdGsDiamond.setAttribute('points', `146,${(gsY - 4).toFixed(1)} 150,${gsY.toFixed(1)} 146,${(gsY + 4).toFixed(1)} 142,${gsY.toFixed(1)}`);
         } else {
           this.pfdGsG?.setAttribute('display', 'none');
         }
 
-        // ND Compass Rose & HDG Bug
-        this.ndCompassG.setAttribute('transform', `rotate(${(-t.headingDeg).toFixed(1)} 92 79)`);
-        this.ndHdgBugG?.setAttribute('transform', `rotate(${glassCtx.hdgBugDeg.toFixed(1)} 92 79)`);
+        if (glassCtx.activeIls) {
+          if (this.pfdIlsTxt1) this.pfdIlsTxt1.textContent = `${glassCtx.activeIls.ident} ${glassCtx.activeIls.freqMhz.toFixed(2)}`;
+          if (this.pfdIlsTxt2) this.pfdIlsTxt2.textContent = ils && ils.inRange ? `${ils.dmeNm.toFixed(1)} NM` : glassCtx.activeIls.icao;
+        } else {
+          if (this.pfdIlsTxt1) this.pfdIlsTxt1.textContent = '';
+          if (this.pfdIlsTxt2) this.pfdIlsTxt2.textContent = '';
+        }
+
+        // ND ARC Compass, HDG Bug, GS/TAS & Wind Arrow
+        this.ndCompassG.setAttribute('transform', `rotate(${(-t.headingDeg).toFixed(1)} ${ND_CX} ${ND_CY})`);
+        this.ndHdgBugG?.setAttribute('transform', `rotate(${glassCtx.hdgBugDeg.toFixed(1)} ${ND_CX} ${ND_CY})`);
         if (this.ndHdgBoxTxt) this.ndHdgBoxTxt.textContent = hdgStr;
-        if (this.ndGsTxt) this.ndGsTxt.textContent = `GS ${Math.round(t.gsKt)} KT`;
+        if (this.ndGsTxt) this.ndGsTxt.textContent = `GS ${Math.round(t.gsKt)}  TAS ${Math.round(t.tasKt)}`;
         if (this.ndWindTxt) {
           this.ndWindTxt.textContent =
             glassCtx.windSpeedKt < 2
-              ? 'WND CALM'
-              : `WND ${String(Math.round(glassCtx.windFromDeg) % 360).padStart(3, '0')}°/${Math.round(glassCtx.windSpeedKt)}`;
+              ? 'CALM'
+              : `${String(Math.round(glassCtx.windFromDeg) % 360).padStart(3, '0')}°/${Math.round(glassCtx.windSpeedKt)}`;
+        }
+        if (this.ndWindArrowG) {
+          const relWindDeg = glassCtx.windFromDeg - t.headingDeg;
+          this.ndWindArrowG.setAttribute('transform', `translate(16 33) rotate(${relWindDeg.toFixed(1)})`);
+          this.ndWindArrowG.setAttribute('display', glassCtx.windSpeedKt < 2 ? 'none' : 'inline');
         }
 
-        // Active waypoint / destination bearing & DME on ND
+        // Active waypoint / destination header on ND
         const leg = glassCtx.activeLeg;
         const dest = glassCtx.destination;
         if (leg) {
           const distNm = leg.distM * M_TO_NM;
           const brgStr = String(Math.round(leg.bearingDeg) % 360).padStart(3, '0');
-          if (this.ndWpNameTxt) this.ndWpNameTxt.textContent = leg.waypoint.label;
-          if (this.ndWpDistTxt) this.ndWpDistTxt.textContent = `${brgStr}° · ${distNm.toFixed(1)} NM`;
-          this.ndCoursePtrG?.setAttribute('display', 'inline');
-          this.ndCoursePtrG?.setAttribute('transform', `rotate(${leg.bearingDeg.toFixed(1)} 92 79)`);
+          if (this.ndWpNameTxt) this.ndWpNameTxt.textContent = `${leg.waypoint.label} ${brgStr}°`;
+          if (this.ndWpDistTxt) this.ndWpDistTxt.textContent = `${distNm.toFixed(1)} NM`;
         } else if (dest) {
           const brg = ((Math.atan2(dest.x - glassCtx.acX, -(dest.z - glassCtx.acZ)) * RAD_TO_DEG) + 360) % 360;
           const distNm = Math.hypot(dest.x - glassCtx.acX, dest.z - glassCtx.acZ) * M_TO_NM;
           const brgStr = String(Math.round(brg) % 360).padStart(3, '0');
-          if (this.ndWpNameTxt) this.ndWpNameTxt.textContent = `${dest.icao} ${dest.runwayIdent}`;
-          if (this.ndWpDistTxt) this.ndWpDistTxt.textContent = `${brgStr}° · ${distNm.toFixed(1)} NM`;
-          this.ndCoursePtrG?.setAttribute('display', 'inline');
-          this.ndCoursePtrG?.setAttribute('transform', `rotate(${brg.toFixed(1)} 92 79)`);
+          if (this.ndWpNameTxt) this.ndWpNameTxt.textContent = `${dest.icao} ${dest.runwayIdent} ${brgStr}°`;
+          if (this.ndWpDistTxt) this.ndWpDistTxt.textContent = `${distNm.toFixed(1)} NM`;
         } else {
           if (this.ndWpNameTxt) this.ndWpNameTxt.textContent = 'NO FPL';
           if (this.ndWpDistTxt) this.ndWpDistTxt.textContent = '';
-          this.ndCoursePtrG?.setAttribute('display', 'none');
         }
 
-        if (this.ndSrcTxt) {
+        if (this.ndVorTxt) {
           if (glassCtx.activeIls) {
-            const dme = ils && ils.inRange ? ` · ${ils.dmeNm.toFixed(1)} NM` : '';
-            this.ndSrcTxt.textContent = `ILS ${glassCtx.activeIls.icao} ${glassCtx.activeIls.runwayIdent} ${glassCtx.activeIls.freqMhz.toFixed(2)}${dme}`;
+            const dme = ils && ils.inRange ? ` ${ils.dmeNm.toFixed(1)}NM` : '';
+            this.ndVorTxt.textContent = `ILS ${glassCtx.activeIls.ident}${dme}`;
           } else {
-            this.ndSrcTxt.textContent = `HDG BUG ${String(glassCtx.hdgBugDeg).padStart(3, '0')}°`;
+            this.ndVorTxt.textContent = `HDG ${String(glassCtx.hdgBugDeg).padStart(3, '0')}°`;
           }
+        }
+
+        // Render heading-up magenta flight plan route on ND (throttled ~15 Hz for crispness & zero GC jank)
+        const nowMs = performance.now();
+        if (this.ndRouteG && nowMs - this.lastRouteRedrawMs > 65) {
+          this.lastRouteRedrawMs = nowMs;
+          this.renderNdRoute(glassCtx, t.headingDeg);
         }
       }
     }
@@ -701,6 +898,142 @@ export class InstrumentPanel {
     if (nextHtml !== this.lastStatusHtml) {
       this.lastStatusHtml = nextHtml;
       this.statusEl.innerHTML = nextHtml;
+    }
+  }
+
+  /** Render heading-up magenta flight plan polyline, waypoint diamonds, labels, and T/D on the ARC ND */
+  private renderNdRoute(ctx: GlassNavContext, headingDeg: number): void {
+    const g = this.ndRouteG;
+    if (!g) return;
+    g.innerHTML = '';
+
+    const fpl = ctx.flightPlan;
+    if (!fpl || fpl.waypoints.length === 0) return;
+
+    const pxPerM = ND_ARC_R / (this.ndRangeNm * 1852);
+    const hdgRad = headingDeg * DEG_TO_RAD;
+    const sinH = Math.sin(hdgRad);
+    const cosH = Math.cos(hdgRad);
+
+    const toNd = (wx: number, wz: number): [number, number] => {
+      const dx = wx - ctx.acX;
+      const dz = wz - ctx.acZ;
+      const fwd = dx * sinH - dz * cosH;
+      const right = dx * cosH + dz * sinH;
+      return [ND_CX + right * pxPerM, ND_CY - fwd * pxPerM];
+    };
+
+    const wps = fpl.waypoints;
+    const activeIdx = fpl.activeIndex;
+    const nodes: { x: number; z: number; passed: boolean; skipped: boolean }[] = [];
+    if (fpl.origin) {
+      nodes.push({ x: fpl.origin.x, z: fpl.origin.z, passed: true, skipped: false });
+    }
+    for (let i = 0; i < wps.length; i++) {
+      nodes.push({ x: wps[i].x, z: wps[i].z, passed: wps[i].passed, skipped: wps[i].skipped });
+    }
+
+    // 1. Solid magenta planned route segments (same magenta line as NavMap!)
+    for (let i = 0; i < nodes.length - 1; i++) {
+      const p0 = nodes[i];
+      const p1 = nodes[i + 1];
+      if (p1.skipped) continue;
+      const [x0, y0] = toNd(p0.x, p0.z);
+      const [x1, y1] = toNd(p1.x, p1.z);
+      g.appendChild(
+        el('line', {
+          x1: x0.toFixed(1),
+          y1: y0.toFixed(1),
+          x2: x1.toFixed(1),
+          y2: y1.toFixed(1),
+          stroke: p1.passed ? 'rgba(148, 163, 184, 0.35)' : '#e879f9',
+          'stroke-width': p1.passed ? 1.1 : 1.9,
+          'stroke-dasharray': p1.passed ? '3 3' : 'none',
+        }),
+      );
+    }
+
+    // 2. Dashed magenta direct-to line from aircraft nose to active waypoint
+    if (activeIdx >= 0 && activeIdx < wps.length) {
+      const awp = wps[activeIdx];
+      const [ax, ay] = toNd(awp.x, awp.z);
+      g.appendChild(
+        el('line', {
+          x1: ND_CX,
+          y1: ND_CY,
+          x2: ax.toFixed(1),
+          y2: ay.toFixed(1),
+          stroke: '#ff52e5',
+          'stroke-width': 1.5,
+          'stroke-dasharray': '4 3',
+        }),
+      );
+    }
+
+    // 3. Top of Descent (T/D) amber marker along the route if in range
+    if (ctx.destination && ctx.cruiseAltFt) {
+      const dest = ctx.destination;
+      const appBaseFt = dest.elevationM * M_TO_FT + 3000;
+      if (ctx.cruiseAltFt > appBaseFt + 1500) {
+        const todDistM = Math.max(24, (ctx.cruiseAltFt - appBaseFt) / 300 + 10) * 1852;
+        const activeWps = wps.filter((w) => !w.skipped);
+        const pts: [number, number][] = [];
+        if (fpl.origin) pts.push([fpl.origin.x, fpl.origin.z]);
+        for (const w of activeWps) pts.push([w.x, w.z]);
+
+        let remM = todDistM;
+        for (let i = pts.length - 1; i >= 1; i--) {
+          const segLen = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+          if (segLen >= remM && segLen > 1) {
+            const frac = remM / segLen;
+            const txW = pts[i][0] + (pts[i - 1][0] - pts[i][0]) * frac;
+            const tzW = pts[i][1] + (pts[i - 1][1] - pts[i][1]) * frac;
+            const [tx, ty] = toNd(txW, tzW);
+            if (tx >= 8 && tx <= 192 && ty >= 32 && ty <= 184) {
+              g.appendChild(el('circle', { cx: tx.toFixed(1), cy: ty.toFixed(1), r: 3.2, fill: '#030712', stroke: '#fbbf24', 'stroke-width': 1.4 }));
+              g.appendChild(el('text', { x: (tx + 5).toFixed(1), y: (ty + 2.5).toFixed(1), fill: '#fbbf24', 'font-size': 6.6, 'font-weight': '700', 'font-family': 'monospace' }, 'T/D'));
+            }
+            break;
+          }
+          remM -= segLen;
+        }
+      }
+    }
+
+    // 4. Waypoint diamonds / destination rings & labels
+    for (let i = 0; i < wps.length; i++) {
+      const wp = wps[i];
+      if (wp.skipped) continue;
+      const [sx, sy] = toNd(wp.x, wp.z);
+      if (sx < 6 || sx > 194 || sy < 30 || sy > 186) continue;
+      const isActive = i === activeIdx;
+      const color = isActive ? '#ff52e5' : wp.passed ? '#64748b' : '#f0abfc';
+
+      if (wp.destination) {
+        g.appendChild(el('circle', { cx: sx.toFixed(1), cy: sy.toFixed(1), r: isActive ? 4.2 : 3.4, fill: 'none', stroke: color, 'stroke-width': 1.5 }));
+      } else {
+        const r = isActive ? 3.8 : 3.0;
+        g.appendChild(
+          el('polygon', {
+            points: `${sx.toFixed(1)},${(sy - r).toFixed(1)} ${(sx + r).toFixed(1)},${sy.toFixed(1)} ${sx.toFixed(1)},${(sy + r).toFixed(1)} ${(sx - r).toFixed(1)},${sy.toFixed(1)}`,
+            fill: isActive ? '#ff52e5' : '#030712',
+            stroke: color,
+            'stroke-width': 1.3,
+          }),
+        );
+      }
+
+      const shortLbl = wp.label.length > 9 ? wp.label.slice(0, 9) : wp.label;
+      g.appendChild(
+        el('text', {
+          x: (sx + 5.5).toFixed(1),
+          y: (sy + 2.4).toFixed(1),
+          fill: isActive ? '#ffffff' : color,
+          'font-size': 6.6,
+          'font-weight': isActive ? '700' : '600',
+          'font-family': 'monospace',
+        }, shortLbl),
+      );
     }
   }
 }

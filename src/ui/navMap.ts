@@ -1658,84 +1658,11 @@ export class NavMapPanel {
         ctx.fillText(wp.label, wx + 9, wy - 7);
       }
 
-      // Expected SID (departure), STAR/ILS (arrival), and Top of Descent (T/D) markers
+      // Top of Descent (T/D) marker along the unified magenta flight plan route
       if (this.destination) {
         const dest = this.destination;
         const activeWps = this.flightPlan.waypoints.filter((w) => !w.skipped);
 
-        // 3a. Expected Departure Path (SID): climbout 4.5 NM along departure runway heading -> first waypoint
-        if (this.filedPlanMeta && activeWps.length > 0) {
-          const { depX, depZ, depHdgDeg } = this.filedPlanMeta;
-          const depRad = depHdgDeg * DEG_TO_RAD;
-          const sidLenM = 4.5 * 1852;
-          const sidX = depX + Math.sin(depRad) * sidLenM;
-          const sidZ = depZ - Math.cos(depRad) * sidLenM;
-          const [d0x, d0y] = this.worldToScreen(depX, depZ);
-          const [s1x, s1y] = this.worldToScreen(sidX, sidZ);
-          const [w1x, w1y] = this.worldToScreen(activeWps[0].x, activeWps[0].z);
-
-          ctx.save();
-          ctx.setLineDash([4, 4]);
-          ctx.strokeStyle = 'rgba(56, 189, 248, 0.88)';
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.moveTo(d0x, d0y);
-          ctx.lineTo(s1x, s1y);
-          ctx.lineTo(w1x, w1y);
-          ctx.stroke();
-
-          ctx.fillStyle = '#38bdf8';
-          ctx.beginPath();
-          ctx.arc(s1x, s1y, 3.5, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.font = '700 9.5px monospace';
-          ctx.textAlign = 'left';
-          ctx.strokeStyle = 'rgba(7, 11, 18, 0.9)';
-          ctx.lineWidth = 2.6;
-          ctx.strokeText('SID', s1x + 6, s1y - 4);
-          ctx.fillText('SID', s1x + 6, s1y - 4);
-          ctx.restore();
-        }
-
-        // 3b. Expected Arrival / Approach Path (STAR -> 10 NM IAF -> ILS Final)
-        const rwyRad = dest.headingDeg * DEG_TO_RAD;
-        const dirX = Math.sin(rwyRad);
-        const dirZ = -Math.cos(rwyRad);
-        const iafDistM = 10 * 1852;
-        const iafX = dest.x - dirX * iafDistM;
-        const iafZ = dest.z - dirZ * iafDistM;
-        const prevNode = activeWps.length >= 2
-          ? activeWps[activeWps.length - 2]
-          : this.flightPlan.origin;
-
-        if (prevNode) {
-          const [px, py] = this.worldToScreen(prevNode.x, prevNode.z);
-          const [ix, iy] = this.worldToScreen(iafX, iafZ);
-          const [dx, dy] = this.worldToScreen(dest.x, dest.z);
-          ctx.save();
-          ctx.setLineDash([5, 4]);
-          ctx.strokeStyle = 'rgba(56, 189, 248, 0.85)';
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.moveTo(px, py);
-          ctx.lineTo(ix, iy);
-          ctx.lineTo(dx, dy);
-          ctx.stroke();
-
-          ctx.fillStyle = '#38bdf8';
-          ctx.beginPath();
-          ctx.arc(ix, iy, 4, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.font = '700 9.5px monospace';
-          ctx.textAlign = 'left';
-          ctx.strokeStyle = 'rgba(7, 11, 18, 0.9)';
-          ctx.lineWidth = 2.6;
-          ctx.strokeText('IAF', ix + 7, iy + 3);
-          ctx.fillText('IAF', ix + 7, iy + 3);
-          ctx.restore();
-        }
-
-        // 3c. Top of Descent (T/D) marker along the route
         const cruiseAltFt = this.filedPlanMeta?.cruiseAltFt ?? 12000;
         const appBaseFt = dest.elevationM * M_TO_FT + 3000;
         if (cruiseAltFt > appBaseFt + 1500) {
