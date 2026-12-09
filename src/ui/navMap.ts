@@ -1,5 +1,7 @@
 import { WAYPOINT_PASS_RADIUS_M } from '../nav/flightPlan';
+import { EUROPEAN_FIRS } from '../nav/europeRouting';
 import { EUROPE_WORLD_HALF_X, EUROPE_WORLD_HALF_Z } from '../world/europeAirports';
+import { EUROPE_BORDER_LINES, EUROPE_LANDMASS_POLYS } from '../world/europeMapGeo';
 import { DEG_TO_RAD, M_TO_FT, M_TO_NM, RAD_TO_DEG } from '../physics/atmosphere';
 import type { TerrainQuery } from '../physics/terrainQuery';
 import type {
@@ -175,6 +177,9 @@ export class NavMapPanel {
 
   private readonly mPerLat = 111320;
   private readonly mPerLon: number;
+  private readonly euroLandPolys: number[][];
+  private readonly euroBorderLines: number[][];
+  private readonly euroFirLabels: { icao: string; name: string; x: number; z: number }[];
 
   constructor(
     meta: RegionMetadata,
@@ -190,6 +195,23 @@ export class NavMapPanel {
     this.callbacks = callbacks;
     this.mPerLon = 111320 * Math.cos((meta.originLat * Math.PI) / 180);
 
+    const projectRing = (coords: [number, number][]): number[] => {
+      const out: number[] = [];
+      for (let i = 0; i < coords.length; i++) {
+        const [lat, lon] = coords[i];
+        out.push((lon - meta.originLon) * this.mPerLon, -(lat - meta.originLat) * this.mPerLat);
+      }
+      return out;
+    };
+    this.euroLandPolys = EUROPE_LANDMASS_POLYS.map(projectRing);
+    this.euroBorderLines = EUROPE_BORDER_LINES.map(projectRing);
+    this.euroFirLabels = EUROPEAN_FIRS.map((f) => ({
+      icao: f.icao,
+      name: f.name,
+      x: (f.lon - meta.originLon) * this.mPerLon,
+      z: -(f.lat - meta.originLat) * this.mPerLat,
+    }));
+
     document.getElementById('nav-drawer')?.remove();
     document.getElementById('nav-context-menu')?.remove();
 
@@ -199,16 +221,16 @@ export class NavMapPanel {
     this.drawer.innerHTML = `
       <div class="nav-header">
         <div class="nav-title">
-          <strong>ČR</strong>
-          <span class="nav-sub" title="Klik na letiště: start/cíl • Pravý klik nebo +WP: waypoint">510×310 km • ${airports.length} letišť</span>
+          <strong>Evropa</strong>
+          <span class="nav-sub" title="Klik na letiště: start/cíl/IFR • Pravý klik nebo +WP: waypoint">Evropa + detail ČR • ${airports.length} letišť</span>
         </div>
         <div class="nav-actions">
           <button id="nav-btn-wp" class="bar-btn nav-wp-btn" title="Přidávat waypointy kliknutím na mapu">+WP</button>
-          <button id="nav-btn-asp" class="bar-btn icon-btn active" title="Vzdušné prostory ČR">${ICO_AIRSPACE}</button>
+          <button id="nav-btn-asp" class="bar-btn icon-btn active" title="Vzdušné prostory">${ICO_AIRSPACE}</button>
           <button id="nav-btn-rds" class="bar-btn icon-btn active" title="Dálnice a hlavní silnice">${ICO_ROAD}</button>
           <button id="nav-btn-flw" class="bar-btn icon-btn" title="Sledovat polohu letadla">${ICO_FOLLOW}</button>
           <button id="nav-btn-center" class="bar-btn icon-btn" title="Vycentrovat na letadlo">${ICO_TARGET}</button>
-          <button id="nav-btn-all" class="bar-btn icon-btn" title="Zobrazit celou ČR">${ICO_FIT}</button>
+          <button id="nav-btn-all" class="bar-btn icon-btn" title="Přepnout pohled ČR / Evropa">${ICO_FIT}</button>
           <button id="nav-close-btn" class="bar-btn icon-btn" title="Zavřít mapu [N]">${ICO_CLOSE}</button>
         </div>
       </div>
@@ -997,7 +1019,8 @@ export class NavMapPanel {
     const h = this.cssH;
     if (w <= 0 || h <= 0) return;
 
-    ctx.fillStyle = '#0f171e';
+    // Ocean background
+    ctx.fillStyle = '#0b141e';
     ctx.fillRect(0, 0, w, h);
 
     const pad = 2500;
@@ -1006,14 +1029,99 @@ export class NavMapPanel {
     const minWZ = this.viewZ - (h * 0.5) / this.pxPerM - pad;
     const maxWZ = this.viewZ + (h * 0.5) / this.pxPerM + pad;
 
-    // Full Czech Republic 510×310 km region boundary
-    const [bx0, bz0] = this.worldToScreen(-this.meta.halfSizeX, -this.meta.halfSizeZ);
-    const [bx1, bz1] = this.worldToScreen(this.meta.halfSizeX, this.meta.halfSizeZ);
-    ctx.fillStyle = '#152026';
-    ctx.fillRect(bx0, bz0, bx1 - bx0, bz1 - bz0);
-    ctx.strokeStyle = 'rgba(148,163,184,0.32)';
+    // 0a. Schematic European landmasses & islands
+    ctx.fillStyle = '#15222b';
+    ctx.strokeStyle = '#38556c';
+    ctx.lineWidth = 1.15;
+    for (let i = 0; i < this.euroLandPolys.length; i++) {
+      const pts = this.euroLandPolys[i];
+      if (pts.length < 6) continue;
+      ctx.beginPath();
+      const [sx0, sy0] = this.worldToScreen(pts[0], pts[1]);
+      ctx.moveTo(sx0, sy0);
+      for (let k = 2; k < pts.length; k += 2) {
+        const [sx, sy] = this.worldToScreen(pts[k], pts[k + 1]);
+        ctx.lineTo(sx, sy);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // 0b. Subtle 5° lat/lon IFR graticule grid at regional/continental zoom
+    if (this.pxPerM < 0.0045) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.08)';
+      ctx.lineWidth = 1;
+      ctx.font = '600 9px monospace';
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.34)';
+      for (let lon = -15; lon <= 35; lon += 5) {
+        const wx = (lon - this.meta.originLon) * this.mPerLon;
+        const [sx] = this.worldToScreen(wx, 0);
+        if (sx < -10 || sx > w + 10) continue;
+        ctx.beginPath();
+        ctx.moveTo(sx, 0);
+        ctx.lineTo(sx, h);
+        ctx.stroke();
+        ctx.textAlign = 'left';
+        ctx.fillText(`${Math.abs(lon)}°${lon >= 0 ? 'E' : 'W'}`, sx + 3, 12);
+      }
+      for (let lat = 35; lat <= 65; lat += 5) {
+        const wz = -(lat - this.meta.originLat) * this.mPerLat;
+        const [, sy] = this.worldToScreen(0, wz);
+        if (sy < -10 || sy > h + 10) continue;
+        ctx.beginPath();
+        ctx.moveTo(0, sy);
+        ctx.lineTo(w, sy);
+        ctx.stroke();
+        ctx.textAlign = 'left';
+        ctx.fillText(`${lat}°N`, 5, sy - 3);
+      }
+      ctx.restore();
+    }
+
+    // 0c. Schematic national borders across Europe
+    ctx.save();
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
     ctx.lineWidth = 1;
-    ctx.strokeRect(bx0, bz0, bx1 - bx0, bz1 - bz0);
+    ctx.setLineDash([4, 4]);
+    for (let i = 0; i < this.euroBorderLines.length; i++) {
+      const pts = this.euroBorderLines[i];
+      if (pts.length < 4) continue;
+      ctx.beginPath();
+      const [sx0, sy0] = this.worldToScreen(pts[0], pts[1]);
+      ctx.moveTo(sx0, sy0);
+      for (let k = 2; k < pts.length; k += 2) {
+        const [sx, sy] = this.worldToScreen(pts[k], pts[k + 1]);
+        ctx.lineTo(sx, sy);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // 0d. Subtle European FIR sector ICAO labels at continental/regional zoom
+    if (this.pxPerM < 0.0028) {
+      ctx.save();
+      ctx.font = '700 10px monospace';
+      ctx.fillStyle = 'rgba(125, 211, 252, 0.28)';
+      ctx.textAlign = 'center';
+      for (let i = 0; i < this.euroFirLabels.length; i++) {
+        const fir = this.euroFirLabels[i];
+        const [fx, fy] = this.worldToScreen(fir.x, fir.z);
+        if (fx < -30 || fx > w + 30 || fy < -20 || fy > h + 20) continue;
+        ctx.fillText(fir.icao, fx, fy);
+      }
+      ctx.restore();
+    }
+
+    // Subtle highlight of high-detail Czechia overview region when zoomed in
+    if (this.pxPerM >= 0.0012) {
+      const [bx0, bz0] = this.worldToScreen(-this.meta.halfSizeX, -this.meta.halfSizeZ);
+      const [bx1, bz1] = this.worldToScreen(this.meta.halfSizeX, this.meta.halfSizeZ);
+      ctx.strokeStyle = 'rgba(148,163,184,0.18)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(bx0, bz0, bx1 - bx0, bz1 - bz0);
+    }
 
     // 1. Major urban silhouettes & major rivers/lakes
     const drawIndexed = (list: IndexedPoly[], fill: string) => {
@@ -1292,6 +1400,7 @@ export class NavMapPanel {
 
       const hasIls = ap.runways.some((r) => r.ends.some((e) => e.ils !== null));
       const hasPaved = ap.runways.some((r) => r.surface === 'paved');
+      if (this.pxPerM < 0.0012 && !hasIls) continue;
 
       for (const rwy of ap.runways) {
         const [e0, e1] = rwy.ends;

@@ -145,7 +145,7 @@ export function buildTopBar(
         <button id="btn-help-close" class="bar-btn icon-btn" title="Zavřít [Esc]">${ICO_CLOSE}</button>
       </div>
       <div class="help-grid">
-        <div><b>N</b></div><div>Mapa ČR (klik na letiště: start/cíl • pravý klik: přesun)</div>
+        <div><b>N</b></div><div>Navigační mapa Evropy (klik na letiště: start/cíl/IFR • pravý klik: přesun)</div>
         <div><b>H</b></div><div>HUD displej zap / vyp</div>
         <div><b>M</b></div><div>Myš jako knipl (Pointer Lock; Esc uvolní)</div>
         <div><b>Pravé tlačítko</b></div><div>Rozhlížení (mimo řízení myší nebo se zapnutým AP)</div>

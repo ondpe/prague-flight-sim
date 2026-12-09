@@ -743,7 +743,7 @@ async function bootstrap(): Promise<void> {
       <div id="crash-stats" class="crash-stats"></div>
       <div class="crash-actions">
         <button id="btn-crash-reset" class="bar-btn mob-go-btn">↻ Znovu na start</button>
-        <button id="btn-crash-map" class="bar-btn">Mapa ČR</button>
+        <button id="btn-crash-map" class="bar-btn">Navigační mapa</button>
       </div>
     </div>
   `;
