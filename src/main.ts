@@ -13,6 +13,7 @@ import { EngineAudio } from './audio/engineSound';
 import { FlightControls } from './input/controls';
 import { detectTouchDevice, MobileFlightController } from './input/mobileControls';
 import { AtcSystem } from './nav/atc';
+import { fmtAltOrFl, generateIfrFlightPlan } from './nav/europeRouting';
 import { AutopilotController } from './nav/autopilot';
 import { FlightPlanManager } from './nav/flightPlan';
 import { buildIlsStations, computeIlsReading } from './nav/ils';
@@ -328,7 +329,7 @@ async function bootstrap(): Promise<void> {
   const fdm = new FlightDynamicsModel(currentSpec);
   const autopilot = new AutopilotController(currentSpec);
   const flightPlan = new FlightPlanManager();
-  const atc = new AtcSystem(airports);
+  const atc = new AtcSystem(airports, meta);
   atc.setAircraft(currentSpec.id);
   const audio = new EngineAudio();
   const instruments = new InstrumentPanel(instrumentsEl, currentSpec);
@@ -351,6 +352,7 @@ async function bootstrap(): Promise<void> {
 
   const resetAtcForCurrentPosition = (x: number, z: number, airborne: boolean, headingDeg: number) => {
     const w = weather.sampleWind(x, fdm.position.y, z, airborne ? 600 : 10);
+    navMap?.setIfrSummary(null);
     atc.resetForFlight(x, z, airborne, headingDeg, w.fromDeg, w.speedKt, weather.state.qnhHpa, activeDestination);
     atcPanel?.sync();
   };
@@ -592,7 +594,32 @@ async function bootstrap(): Promise<void> {
       flightPlan.clear();
       activeDestination = null;
       navMap.setDestination(null);
+      navMap.setIfrSummary(null);
       syncFlightPlanUi();
+    },
+    onGenerateAndFileIfr: () => {
+      if (!activeDestination) return;
+      const acX = fdm.position.x;
+      const acZ = fdm.position.z;
+      const originLabel = flightPlan.origin?.label ?? 'DEP';
+      const plan = generateIfrFlightPlan(acX, acZ, originLabel, activeDestination, meta);
+
+      // Rebuild flight plan with generated real European IFR fixes + final destination
+      flightPlan.clear();
+      flightPlan.setOrigin(originLabel, acX, acZ);
+      for (const wp of plan.waypoints) {
+        flightPlan.addWaypoint(wp.x, wp.z, wp.ident, 'waypoint');
+      }
+      flightPlan.setDestination(activeDestination);
+
+      const firTrail = plan.firs.map((f) => f.icao).join(' → ');
+      navMap.setIfrSummary(`IFR podán · ${fmtAltOrFl(plan.cruiseAltFt)} · SQ ${plan.squawk} · ${firTrail}`);
+      syncFlightPlanUi();
+
+      const tel = fdm.getTelemetry(terrain, controls.state);
+      const leg = flightPlan.getActiveLeg(acX, acZ);
+      atc.fileFlightPlan(plan, acX, acZ, tel, weather.state.qnhHpa, leg);
+      atcPanel?.sync();
     },
   });
 

@@ -28,6 +28,7 @@ export interface NavMapCallbacks {
   onSkipWaypoint: () => void;
   onRemoveWaypoint: (id: string) => void;
   onClearFlightPlan: () => void;
+  onGenerateAndFileIfr: () => void;
 }
 
 interface ThresholdCandidate {
@@ -168,6 +169,7 @@ export class NavMapPanel {
   private readonly trail: [number, number][] = [];
   private destination: FlightDestination | null = null;
   private flightPlan: FlightPlanSnapshot = { origin: null, waypoints: [], activeIndex: -1 };
+  private ifrSummary: string | null = null;
   private hoveredHit: ThresholdCandidate | null = null;
   private cursorInfo = '';
 
@@ -336,16 +338,27 @@ export class NavMapPanel {
       .join('<span class="fpl-arrow">→</span>');
 
     const hasActive = this.flightPlan.activeIndex >= 0;
+    const hasDest = Boolean(this.destination);
+    const ifrMetaHtml = this.ifrSummary
+      ? `<div class="fpl-ifr-meta">${this.ifrSummary}</div>`
+      : '';
     this.fplEl.innerHTML = `
-      <div class="fpl-legs">
-        ${originTxt}${originTxt ? '<span class="fpl-arrow">→</span>' : ''}${chipsHtml}
+      <div class="fpl-main">
+        <div class="fpl-legs">
+          ${originTxt}${originTxt ? '<span class="fpl-arrow">→</span>' : ''}${chipsHtml}
+        </div>
+        ${ifrMetaHtml}
       </div>
       <div class="fpl-actions">
+        ${hasDest ? `<button id="fpl-ifr-btn" class="bar-btn fpl-btn fpl-ifr-btn" type="button" title="Vygenerovat reálnou IFR trasu (waypointy, FIRy, FL) a podat ATC">📋 Podat IFR</button>` : ''}
         <button id="fpl-skip-btn" class="bar-btn fpl-btn" type="button" ${hasActive ? '' : 'disabled'} title="Přeskočit aktuální waypoint">⏭ Skip</button>
         <button id="fpl-clear-btn" class="bar-btn fpl-btn" type="button" title="Smazat letový plán">✕</button>
       </div>
     `;
 
+    this.fplEl.querySelector('#fpl-ifr-btn')?.addEventListener('click', () => {
+      this.callbacks.onGenerateAndFileIfr();
+    });
     this.fplEl.querySelector('#fpl-skip-btn')?.addEventListener('click', () => {
       this.callbacks.onSkipWaypoint();
     });
@@ -359,6 +372,11 @@ export class NavMapPanel {
         if (id) this.callbacks.onRemoveWaypoint(id);
       });
     });
+  }
+
+  setIfrSummary(summary: string | null): void {
+    this.ifrSummary = summary;
+    this.renderFlightPlanBar();
   }
 
   clearTrail(): void {
@@ -899,6 +917,10 @@ export class NavMapPanel {
     if (nearby.length > 0) {
       addHeader(`${nearby[0].airport.icao} • ${nearby[0].airport.name}`);
       const best = nearby[0];
+      addItem(`📋 IFR letový plán: RWY ${best.end.ident}`, 'Navrhnout trasu, FIRy + podat ATC', () => {
+        this.callbacks.onSetDestinationThreshold(best.airport, best.runway, best.end);
+        this.callbacks.onGenerateAndFileIfr();
+      });
       addItem(`➕ Waypoint přes: ${best.airport.icao}`, 'Průlet v okruhu 5 km', () => {
         this.callbacks.onAddWaypoint(best.airport.x, best.airport.z, best.airport.icao, 'airport');
       });
