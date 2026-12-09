@@ -916,10 +916,10 @@ export class InstrumentPanel {
 
     const pxPerM = ND_ARC_R / (this.ndRangeNm * 1852);
 
-    // 0. Predictive flight-path trend vector (bends dynamically with current turn rate & ground speed)
+    // 0. Predictive flight-path trend vector (5 / 10 / 15 min intervals, bends dynamically with turn rate)
     const gsMps = gsKt * KT_TO_MPS;
     if (gsMps > 8) {
-      const stepSec = this.ndRangeNm <= 20 ? 30 : this.ndRangeNm <= 80 ? 60 : 120;
+      const stepSec = 300; // 5, 10, 15 min
       const totalSec = stepSec * 3;
       const omega = turnRateDegS * DEG_TO_RAD;
       const maxTheta = Math.PI * 1.05;
@@ -935,7 +935,7 @@ export class InstrumentPanel {
         return [ND_CX + right * pxPerM, ND_CY - fwd * pxPerM, theta];
       };
 
-      const segs = 24;
+      const segs = 36;
       let dPath = `M ${ND_CX.toFixed(1)} ${ND_CY.toFixed(1)}`;
       for (let i = 1; i <= segs; i++) {
         const [px, py] = samplePos((totalSec * i) / segs);
