@@ -1,4 +1,5 @@
 import { WAYPOINT_PASS_RADIUS_M } from '../nav/flightPlan';
+import { EUROPE_WORLD_HALF_X, EUROPE_WORLD_HALF_Z } from '../world/europeAirports';
 import { DEG_TO_RAD, M_TO_FT, M_TO_NM, RAD_TO_DEG } from '../physics/atmosphere';
 import type { TerrainQuery } from '../physics/terrainQuery';
 import type {
@@ -280,7 +281,7 @@ export class NavMapPanel {
 
   private zoomBy(factor: number): void {
     this.hideContextMenu();
-    this.pxPerM = Math.max(0.00055, Math.min(0.22, this.pxPerM * factor));
+    this.pxPerM = Math.max(0.00014, Math.min(0.22, this.pxPerM * factor));
     this.baseDirty = true;
     this.renderFrame(true);
   }
@@ -530,9 +531,17 @@ export class NavMapPanel {
       this.btnFollow.classList.remove('active');
       this.viewX = 0;
       this.viewZ = 0;
-      const fitX = ((this.cssW || 400) * 0.94) / (this.meta.halfSizeX * 2);
-      const fitZ = ((this.cssH || 400) * 0.94) / (this.meta.halfSizeZ * 2);
-      this.pxPerM = Math.max(0.00055, Math.min(fitX, fitZ));
+      const czFit = Math.min(
+        ((this.cssW || 400) * 0.94) / (this.meta.halfSizeX * 2),
+        ((this.cssH || 400) * 0.94) / (this.meta.halfSizeZ * 2),
+      );
+      const euFit = Math.min(
+        ((this.cssW || 400) * 0.92) / (EUROPE_WORLD_HALF_X * 1.9),
+        ((this.cssH || 400) * 0.92) / (EUROPE_WORLD_HALF_Z * 1.9),
+      );
+      // Toggle between Czechia detail fit and full Europe overview
+      const alreadyCz = Math.abs(this.pxPerM - czFit) / czFit < 0.18;
+      this.pxPerM = Math.max(0.00014, alreadyCz ? euFit : czFit);
       this.baseDirty = true;
       this.renderFrame(true);
     });
@@ -648,7 +657,7 @@ export class NavMapPanel {
         this.hideContextMenu();
         const [wxBefore, wzBefore] = this.clientToWorld(e.clientX, e.clientY);
         const factor = e.deltaY < 0 ? 1.24 : 1 / 1.24;
-        this.pxPerM = Math.max(0.00055, Math.min(0.22, this.pxPerM * factor));
+        this.pxPerM = Math.max(0.00014, Math.min(0.22, this.pxPerM * factor));
         const [wxAfter, wzAfter] = this.clientToWorld(e.clientX, e.clientY);
         this.viewX += wxBefore - wxAfter;
         this.viewZ += wzBefore - wzAfter;
@@ -745,7 +754,7 @@ export class NavMapPanel {
           const midY = (t0.clientY + t1.clientY) * 0.5;
           const curDist = Math.max(10, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
           const [wxBefore, wzBefore] = this.clientToWorld(midX, midY);
-          this.pxPerM = Math.max(0.00055, Math.min(0.22, pinchStartPxPerM * (curDist / pinchStartDist)));
+          this.pxPerM = Math.max(0.00014, Math.min(0.22, pinchStartPxPerM * (curDist / pinchStartDist)));
           const [wxAfter, wzAfter] = this.clientToWorld(midX, midY);
           this.viewX += wxBefore - wxAfter;
           this.viewZ += wzBefore - wzAfter;
@@ -763,8 +772,8 @@ export class NavMapPanel {
         const [wx, wz] = this.clientToWorld(t.clientX, t.clientY);
         const hits = this.findNearbyThresholds(t.clientX, t.clientY, 26);
         if (this.addWpMode) {
-          const clampedX = Math.max(-this.meta.halfSizeX + 1000, Math.min(this.meta.halfSizeX - 1000, wx));
-          const clampedZ = Math.max(-this.meta.halfSizeZ + 1000, Math.min(this.meta.halfSizeZ - 1000, wz));
+          const clampedX = Math.max(-EUROPE_WORLD_HALF_X + 1000, Math.min(EUROPE_WORLD_HALF_X - 1000, wx));
+          const clampedZ = Math.max(-EUROPE_WORLD_HALF_Z + 1000, Math.min(EUROPE_WORLD_HALF_Z - 1000, wz));
           if (hits.length > 0) {
             this.callbacks.onAddWaypoint(hits[0].airport.x, hits[0].airport.z, hits[0].airport.icao, 'airport');
           } else {
@@ -854,8 +863,8 @@ export class NavMapPanel {
     includeTeleportAir: boolean,
     nearby: ThresholdCandidate[],
   ): void {
-    const clampedX = Math.max(-this.meta.halfSizeX + 1000, Math.min(this.meta.halfSizeX - 1000, wx));
-    const clampedZ = Math.max(-this.meta.halfSizeZ + 1000, Math.min(this.meta.halfSizeZ - 1000, wz));
+    const clampedX = Math.max(-EUROPE_WORLD_HALF_X + 1000, Math.min(EUROPE_WORLD_HALF_X - 1000, wx));
+    const clampedZ = Math.max(-EUROPE_WORLD_HALF_Z + 1000, Math.min(EUROPE_WORLD_HALF_Z - 1000, wz));
 
     this.ctxMenu.innerHTML = '';
 

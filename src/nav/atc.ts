@@ -1,6 +1,7 @@
 import { DEG_TO_RAD, M_TO_FT, M_TO_NM, RAD_TO_DEG } from '../physics/atmosphere';
 import type { AircraftTelemetry } from '../physics/fdm';
 import type { AirportData, FlightDestination } from '../world/types';
+import { EUROPE_CONTROLLED_AIRPORTS } from '../world/europeAirports';
 import type { ActiveNavLeg } from './flightPlan';
 
 export interface ControlledFacility {
@@ -13,6 +14,7 @@ export interface ControlledFacility {
 }
 
 export const CONTROLLED_AIRPORTS: Record<string, ControlledFacility> = {
+  ...EUROPE_CONTROLLED_AIRPORTS,
   LKPR: {
     icao: 'LKPR',
     cityCz: 'Praha',

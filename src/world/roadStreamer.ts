@@ -5,6 +5,7 @@ import { DETAIL_DEM_ZOOM, type TerrainQuery } from '../physics/terrainQuery';
 import type { DynamicTilePayload, MapPeakLabel, MapPlaceLabel } from './types';
 import { appendSmoothRibbon } from './ribbon';
 import { createSmoothTerrainMaterial, type TerrainSeasonUniforms } from './terrainShader';
+import { EUROPE_WORLD_HALF_X, EUROPE_WORLD_HALF_Z } from './europeAirports';
 
 const TILE_ZOOM = DETAIL_DEM_ZOOM; // 12 (~6.3 km per tile across Czechia, ~24.5 m DEM)
 const TILE_N = 2 ** TILE_ZOOM;
@@ -666,7 +667,8 @@ export class CzechRoadStreamer {
     this.lastCenterTileKey = centerKey;
 
     const now = performance.now();
-    const { halfSizeX, halfSizeZ } = this.terrain.meta;
+    const halfSizeX = EUROPE_WORLD_HALF_X;
+    const halfSizeZ = EUROPE_WORLD_HALF_Z;
     const scoreTile = (cx: number, cz: number) => {
       const dx = cx - aircraftX;
       const dz = cz - aircraftZ;
@@ -780,7 +782,8 @@ export class CzechRoadStreamer {
       const bytes = await maybeGunzip(raw);
       const tile = new VectorTile(new PbfReader(bytes));
 
-      const { halfSizeX, halfSizeZ } = this.terrain.meta;
+      const halfSizeX = EUROPE_WORLD_HALF_X;
+      const halfSizeZ = EUROPE_WORLD_HALF_Z;
       const roads: { c: StreamRoadCode; p: number[] }[] = [];
       const urbanPolys: number[][] = [];
       const waterPolys: number[][] = [];

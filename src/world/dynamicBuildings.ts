@@ -3,6 +3,7 @@ import { PbfReader } from 'pbf';
 import { VectorTile } from '@mapbox/vector-tile';
 import type { TerrainQuery } from '../physics/terrainQuery';
 import type { BuildingMode } from './types';
+import { EUROPE_WORLD_HALF_X, EUROPE_WORLD_HALF_Z } from './europeAirports';
 import type { PerformanceStats } from './terrainMesh';
 import { appendSmoothRibbon } from './ribbon';
 import { maybeGunzip } from './roadStreamer';
@@ -360,7 +361,8 @@ export class DynamicCzechBuildingsStreamer {
     this.lastCenterKey = centerKey;
 
     const now = performance.now();
-    const { halfSizeX, halfSizeZ } = this.terrain.meta;
+    const halfSizeX = EUROPE_WORLD_HALF_X;
+    const halfSizeZ = EUROPE_WORLD_HALF_Z;
     const scoreTile = (cx: number, cz: number) => {
       const dx = cx - camPos.x;
       const dz = cz - camPos.z;

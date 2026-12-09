@@ -33,6 +33,7 @@ import { NightWorldSystem } from './world/nightLife';
 import { CzechRoadStreamer } from './world/roadStreamer';
 import { BaseTerrainWorld } from './world/terrainMesh';
 import { applyTerrainSeason, createTerrainSeasonUniforms } from './world/terrainShader';
+import { buildEuropeanAirports } from './world/europeAirports';
 import { WeatherSystem } from './world/weather';
 import type {
   AirportData,
@@ -124,6 +125,16 @@ function buildPresets(meta: RegionMetadata, airports: AirportData[], ilsStations
     ['LKSZ', '33L', 'LKSZ Sazená • Vzlet'],
     ['LKLT', '', 'LKLT Letňany • Vzlet'],
     ['LKTC', '', 'LKTC Točná • Vzlet'],
+    // Curated European major hubs (all 35 European airports are also searchable below)
+    ['LOWW', '29', 'LOWW Vídeň • Vzlet'],
+    ['LOWI', '26', 'LOWI Innsbruck (Alpy) • Vzlet'],
+    ['EDDM', '26R', 'EDDM Mnichov • Vzlet'],
+    ['EDDF', '25C', 'EDDF Frankfurt • Vzlet'],
+    ['LSZH', '16', 'LSZH Curych • Vzlet'],
+    ['EGLL', '27R', 'EGLL Londýn Heathrow • Vzlet'],
+    ['LFPG', '26R', 'LFPG Paříž CDG • Vzlet'],
+    ['LIRF', '16R', 'LIRF Řím Fiumicino • Vzlet'],
+    ['LEBL', '24R', 'LEBL Barcelona • Vzlet'],
   ] as const) {
     const found = prefEnd ? findEnd(icao, prefEnd) : null;
     const ap = found?.ap ?? airports.find((a) => a.icao === icao);
@@ -146,8 +157,10 @@ function buildPresets(meta: RegionMetadata, airports: AirportData[], ilsStations
     }
   }
 
-  // 3. ILS 5 NM Final approach presets across Czechia
+  // 3. ILS 5 NM Final approach presets (Czechia + iconic European approaches)
+  const featuredEuroIls = new Set(['LOWI_26', 'LOWW_29', 'EDDM_26R', 'LSZH_14', 'EGLL_27R', 'LFMN_04L']);
   for (const st of ilsStations) {
+    if (!st.icao.startsWith('LK') && !featuredEuroIls.has(st.id)) continue;
     const distM = 4.8 * 1852;
     const altM = st.elevationM + 15 + distM * Math.tan(st.glideslopeDeg * DEG_TO_RAD);
     presets.push({
@@ -207,8 +220,13 @@ async function bootstrap(): Promise<void> {
   loadPill.textContent = 'Načítám terén…';
   document.body.appendChild(loadPill);
 
-  // PHASE 1: Instant terrain + 126 airports + taxiways
-  const { meta, elevBuffer, airports, airportGround } = await loadCoreData();
+  // PHASE 1: Instant terrain + Czech airports + 35 major European hubs + taxiways
+  const { meta, elevBuffer, airports: coreAirports, airportGround } = await loadCoreData();
+  const seenIcaos = new Set(coreAirports.map((a) => a.icao));
+  const airports: AirportData[] = [
+    ...coreAirports,
+    ...buildEuropeanAirports(meta).filter((a) => !seenIcaos.has(a.icao)),
+  ];
   const terrain = new TerrainQuery(meta, elevBuffer, airports, airportGround);
   const ilsStations = buildIlsStations(airports);
   const presets = buildPresets(meta, airports, ilsStations);
