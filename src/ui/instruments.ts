@@ -2,7 +2,7 @@ import type { AircraftSpec } from '../aircraft/types';
 import type { ActiveNavLeg } from '../nav/flightPlan';
 import type { IlsReading } from '../nav/ils';
 import type { AircraftTelemetry, ControlInputs } from '../physics/fdm';
-import { DEG_TO_RAD, M_TO_FT, M_TO_NM, RAD_TO_DEG } from '../physics/atmosphere';
+import { DEG_TO_RAD, KT_TO_MPS, M_TO_FT, M_TO_NM, RAD_TO_DEG } from '../physics/atmosphere';
 import type { FlightDestination, FlightPlanSnapshot, IlsStation } from '../world/types';
 
 export interface GlassNavContext {
@@ -846,11 +846,11 @@ export class InstrumentPanel {
           }
         }
 
-        // Render heading-up magenta flight plan route on ND (throttled ~15 Hz for crispness & zero GC jank)
+        // Render heading-up magenta flight plan route + predictive trend vector on ND (~15 Hz)
         const nowMs = performance.now();
         if (this.ndRouteG && nowMs - this.lastRouteRedrawMs > 65) {
           this.lastRouteRedrawMs = nowMs;
-          this.renderNdRoute(glassCtx, t.headingDeg);
+          this.renderNdRoute(glassCtx, t.headingDeg, t.gsKt, t.turnRateDegS);
         }
       }
     }
@@ -908,16 +908,88 @@ export class InstrumentPanel {
     }
   }
 
-  /** Render heading-up magenta flight plan polyline, waypoint diamonds, labels, and T/D on the ARC ND */
-  private renderNdRoute(ctx: GlassNavContext, headingDeg: number): void {
+  /** Render heading-up predictive flight-path trend curve + magenta flight plan route & T/D on the ARC ND */
+  private renderNdRoute(ctx: GlassNavContext, headingDeg: number, gsKt: number, turnRateDegS: number): void {
     const g = this.ndRouteG;
     if (!g) return;
     g.innerHTML = '';
 
+    const pxPerM = ND_ARC_R / (this.ndRangeNm * 1852);
+
+    // 0. Predictive flight-path trend vector (bends dynamically with current turn rate & ground speed)
+    const gsMps = gsKt * KT_TO_MPS;
+    if (gsMps > 8) {
+      const stepSec = this.ndRangeNm <= 20 ? 30 : this.ndRangeNm <= 80 ? 60 : 120;
+      const totalSec = stepSec * 3;
+      const omega = turnRateDegS * DEG_TO_RAD;
+      const maxTheta = Math.PI * 1.05;
+
+      const samplePos = (tau: number): [number, number, number] => {
+        if (Math.abs(omega) < 1e-4) {
+          return [ND_CX, ND_CY - gsMps * tau * pxPerM, 0];
+        }
+        const theta = Math.max(-maxTheta, Math.min(maxTheta, omega * tau));
+        const rM = gsMps / omega;
+        const fwd = rM * Math.sin(theta);
+        const right = rM * (1 - Math.cos(theta));
+        return [ND_CX + right * pxPerM, ND_CY - fwd * pxPerM, theta];
+      };
+
+      const segs = 24;
+      let dPath = `M ${ND_CX.toFixed(1)} ${ND_CY.toFixed(1)}`;
+      for (let i = 1; i <= segs; i++) {
+        const [px, py] = samplePos((totalSec * i) / segs);
+        dPath += ` L ${px.toFixed(1)} ${py.toFixed(1)}`;
+      }
+      g.appendChild(
+        el('path', {
+          d: dPath,
+          fill: 'none',
+          stroke: '#4ade80',
+          'stroke-width': 1.45,
+          'stroke-dasharray': '4 2.5',
+          opacity: 0.92,
+        }),
+      );
+
+      // Minute / 30s time ticks & compact labels along the trend arc
+      for (let m = 1; m <= 3; m++) {
+        const tau = stepSec * m;
+        if (Math.abs(omega * tau) > maxTheta) break;
+        const [tx, ty, theta] = samplePos(tau);
+        if (tx < 10 || tx > 190 || ty < 32 || ty > 184) continue;
+        // Short perpendicular tick across the curved trend vector
+        const nx = Math.cos(theta);
+        const ny = Math.sin(theta);
+        g.appendChild(
+          el('line', {
+            x1: (tx - nx * 3.5).toFixed(1),
+            y1: (ty - ny * 3.5).toFixed(1),
+            x2: (tx + nx * 3.5).toFixed(1),
+            y2: (ty + ny * 3.5).toFixed(1),
+            stroke: '#4ade80',
+            'stroke-width': 1.3,
+          }),
+        );
+        const lbl = tau < 60 ? `${tau}s` : tau % 60 === 0 ? `${tau / 60}m` : `${(tau / 60).toFixed(1)}m`;
+        const side = omega >= 0 ? 1 : -1;
+        g.appendChild(
+          el('text', {
+            x: (tx + side * 5.5).toFixed(1),
+            y: (ty + 2.2).toFixed(1),
+            fill: '#86efac',
+            'font-size': 6.0,
+            'font-weight': '600',
+            'text-anchor': side > 0 ? 'start' : 'end',
+            'font-family': 'monospace',
+          }, lbl),
+        );
+      }
+    }
+
     const fpl = ctx.flightPlan;
     if (!fpl || fpl.waypoints.length === 0) return;
 
-    const pxPerM = ND_ARC_R / (this.ndRangeNm * 1852);
     const hdgRad = headingDeg * DEG_TO_RAD;
     const sinH = Math.sin(hdgRad);
     const cosH = Math.cos(hdgRad);
