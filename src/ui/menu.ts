@@ -52,6 +52,8 @@ const ICO_RESET = `<svg class="ui-ico" viewBox="0 0 24 24"><path d="M3 12a9 9 0 
 const ICO_HELP = `<svg class="ui-ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`;
 const ICO_CLOSE = `<svg class="ui-ico" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>`;
 const ICO_LIVE = `<svg class="ui-ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>`;
+const ICO_FS_ENTER = `<svg class="ui-ico" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>`;
+const ICO_FS_EXIT = `<svg class="ui-ico" viewBox="0 0 24 24"><path d="M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3"/></svg>`;
 
 function normalizeSearch(s: string): string {
   return s
@@ -116,6 +118,7 @@ export function buildTopBar(
       <button id="btn-autoyaw" class="bar-btn icon-btn active" title="Auto-koordinace směrovky">${ICO_YAW}</button>
       <button id="btn-audio" class="bar-btn icon-btn" title="Zvuk motoru">${ICO_VOL_OFF}</button>
       <button id="btn-reset" class="bar-btn icon-btn" title="Reset pozice [Backspace]">${ICO_RESET}</button>
+      <button id="btn-fullscreen" class="bar-btn icon-btn" title="Celá obrazovka [F11]">${ICO_FS_ENTER}</button>
       <button id="btn-help" class="bar-btn icon-btn" title="Ovládání">${ICO_HELP}</button>
     </div>
   `;
@@ -680,6 +683,34 @@ export function buildTopBar(
     btnReset.blur();
     callbacks.onReset();
   });
+
+  const btnFullscreen = container.querySelector('#btn-fullscreen') as HTMLButtonElement;
+  const syncFullscreenBtn = () => {
+    const doc = document as Document & { webkitFullscreenElement?: Element | null };
+    const isFs = Boolean(doc.fullscreenElement || doc.webkitFullscreenElement);
+    btnFullscreen.classList.toggle('active', isFs);
+    btnFullscreen.innerHTML = isFs ? ICO_FS_EXIT : ICO_FS_ENTER;
+    btnFullscreen.title = isFs ? 'Ukončit celou obrazovku [Esc / F11]' : 'Celá obrazovka [F11]';
+  };
+  btnFullscreen.addEventListener('click', () => {
+    btnFullscreen.blur();
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    const root = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+    const isFs = Boolean(doc.fullscreenElement || doc.webkitFullscreenElement);
+    if (isFs) {
+      Promise.resolve(doc.exitFullscreen?.() ?? doc.webkitExitFullscreen?.()).catch(() => {});
+    } else {
+      Promise.resolve(root.requestFullscreen?.() ?? root.webkitRequestFullscreen?.()).catch(() => {});
+    }
+  });
+  document.addEventListener('fullscreenchange', syncFullscreenBtn);
+  document.addEventListener('webkitfullscreenchange', syncFullscreenBtn);
+  syncFullscreenBtn();
 
   const btnHelp = container.querySelector('#btn-help') as HTMLButtonElement;
   const btnHelpClose = helpModal.querySelector('#btn-help-close') as HTMLButtonElement;
