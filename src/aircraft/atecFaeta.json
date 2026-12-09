@@ -3,12 +3,29 @@
   "name": "ATEC 321 Faeta NG",
   "description": "Český karbonový UL dolnoplošník (Rotax 912 ULS, 100 hp, pevný podvozek)",
   "massKg": 475,
-  "inertia": [680, 1120, 520],
-  "eyeOffset": [-0.20, 0.28, -0.04],
+  "inertia": [
+    680,
+    1120,
+    520
+  ],
+  "eyeOffset": [
+    -0.2,
+    0.28,
+    -0.04
+  ],
   "wingspanM": 9.6,
   "chordM": 1.08,
-  "fuselageDragArea": [1.35, 1.65, 0.145],
-  "flapDetentsDeg": [0, 15, 30, 40],
+  "fuselageDragArea": [
+    1.35,
+    1.65,
+    0.145
+  ],
+  "flapDetentsDeg": [
+    0,
+    15,
+    30,
+    40
+  ],
   "flapClMax": 0.62,
   "flapCdMax": 0.088,
   "flapPitchMoment": -115,
@@ -32,10 +49,18 @@
       "cl0": 0.25,
       "clAlpha": 5.35,
       "clMax": 1.56,
-      "stallDeg": 15.0,
-      "cd0": 0.010,
-      "pos": [-2.25, -0.18, 0.08],
-      "normal": [0, 1, 0],
+      "stallDeg": 15,
+      "cd0": 0.01,
+      "pos": [
+        -2.25,
+        -0.18,
+        0.08
+      ],
+      "normal": [
+        0,
+        1,
+        0
+      ],
       "incidenceDeg": 1.1,
       "controlCl": 0.48
     },
@@ -46,10 +71,18 @@
       "cl0": 0.25,
       "clAlpha": 5.35,
       "clMax": 1.56,
-      "stallDeg": 15.0,
-      "cd0": 0.010,
-      "pos": [2.25, -0.18, 0.08],
-      "normal": [0, 1, 0],
+      "stallDeg": 15,
+      "cd0": 0.01,
+      "pos": [
+        2.25,
+        -0.18,
+        0.08
+      ],
+      "normal": [
+        0,
+        1,
+        0
+      ],
       "incidenceDeg": 1.1,
       "controlCl": 0.48
     },
@@ -60,33 +93,53 @@
       "cl0": -0.04,
       "clAlpha": 4.35,
       "clMax": 1.15,
-      "stallDeg": 16.0,
-      "cd0": 0.010,
-      "pos": [0, 0.14, 3.85],
-      "normal": [0, 1, 0],
+      "stallDeg": 16,
+      "cd0": 0.01,
+      "pos": [
+        0,
+        0.14,
+        3.85
+      ],
+      "normal": [
+        0,
+        1,
+        0
+      ],
       "incidenceDeg": -1.35,
       "controlCl": 0.96
     },
     "vTail": {
       "area": 1.12,
-      "aspectRatio": 2.0,
+      "aspectRatio": 2,
       "oswald": 0.76,
-      "cl0": 0.0,
+      "cl0": 0,
       "clAlpha": 3.5,
       "clMax": 1.05,
-      "stallDeg": 18.0,
-      "cd0": 0.010,
-      "pos": [0, 0.62, 3.95],
-      "normal": [1, 0, 0],
-      "incidenceDeg": 0.0,
+      "stallDeg": 18,
+      "cd0": 0.01,
+      "pos": [
+        0,
+        0.62,
+        3.95
+      ],
+      "normal": [
+        1,
+        0,
+        0
+      ],
+      "incidenceDeg": 0,
       "controlCl": 0.74
     }
   },
   "gear": [
     {
       "name": "nose",
-      "pos": [0, -1.08, -1.38],
-      "travelM": 0.20,
+      "pos": [
+        0,
+        -1.08,
+        -1.38
+      ],
+      "travelM": 0.2,
       "springK": 20000,
       "damperC": 2600,
       "rollFriction": 0.019,
@@ -95,7 +148,11 @@
     },
     {
       "name": "left",
-      "pos": [-0.96, -1.04, 0.36],
+      "pos": [
+        -0.96,
+        -1.04,
+        0.36
+      ],
       "travelM": 0.22,
       "springK": 27000,
       "damperC": 3400,
@@ -104,7 +161,11 @@
     },
     {
       "name": "right",
-      "pos": [0.96, -1.04, 0.36],
+      "pos": [
+        0.96,
+        -1.04,
+        0.36
+      ],
       "travelM": 0.22,
       "springK": 27000,
       "damperC": 3400,
@@ -128,5 +189,6 @@
     "maxBankDeg": 22,
     "maxClimbFpm": 900,
     "maxDescentFpm": 800
-  }
+  },
+  "serviceCeilingFt": 14000
 }

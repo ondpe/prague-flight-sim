@@ -3,12 +3,28 @@
   "name": "Cessna Citation CJ4",
   "description": "Lehký dvoumotorový business jet (2× Williams FJ44-4A, 32 kN, zatahovací podvozek [G])",
   "massKg": 6800,
-  "inertia": [36000, 58000, 26000],
-  "eyeOffset": [-0.36, 0.42, -3.6],
+  "inertia": [
+    36000,
+    58000,
+    26000
+  ],
+  "eyeOffset": [
+    -0.36,
+    0.42,
+    -3.6
+  ],
   "wingspanM": 15.5,
   "chordM": 2.05,
-  "fuselageDragArea": [7.5, 9.8, 0.56],
-  "flapDetentsDeg": [0, 15, 35],
+  "fuselageDragArea": [
+    7.5,
+    9.8,
+    0.56
+  ],
+  "flapDetentsDeg": [
+    0,
+    15,
+    35
+  ],
   "flapClMax": 0.65,
   "flapCdMax": 0.085,
   "flapPitchMoment": -2800,
@@ -23,7 +39,7 @@
     "maxRpm": 100,
     "propEfficiency": 0.85,
     "maxStaticThrustN": 32200,
-    "torqueFactor": 0.0
+    "torqueFactor": 0
   },
   "surfaces": {
     "leftWing": {
@@ -35,8 +51,16 @@
       "clMax": 1.48,
       "stallDeg": 15.5,
       "cd0": 0.009,
-      "pos": [-3.8, -0.35, 0.25],
-      "normal": [0, 1, 0],
+      "pos": [
+        -3.8,
+        -0.35,
+        0.25
+      ],
+      "normal": [
+        0,
+        1,
+        0
+      ],
       "incidenceDeg": 1.2,
       "controlCl": 0.36
     },
@@ -49,22 +73,38 @@
       "clMax": 1.48,
       "stallDeg": 15.5,
       "cd0": 0.009,
-      "pos": [3.8, -0.35, 0.25],
-      "normal": [0, 1, 0],
+      "pos": [
+        3.8,
+        -0.35,
+        0.25
+      ],
+      "normal": [
+        0,
+        1,
+        0
+      ],
       "incidenceDeg": 1.2,
       "controlCl": 0.36
     },
     "hTail": {
       "area": 6.4,
       "aspectRatio": 4.8,
-      "oswald": 0.80,
+      "oswald": 0.8,
       "cl0": -0.04,
       "clAlpha": 4.4,
       "clMax": 1.15,
-      "stallDeg": 16.0,
+      "stallDeg": 16,
       "cd0": 0.009,
-      "pos": [0, 2.1, 7.6],
-      "normal": [0, 1, 0],
+      "pos": [
+        0,
+        2.1,
+        7.6
+      ],
+      "normal": [
+        0,
+        1,
+        0
+      ],
       "incidenceDeg": -1.45,
       "controlCl": 0.85
     },
@@ -72,21 +112,33 @@
       "area": 4.8,
       "aspectRatio": 1.85,
       "oswald": 0.78,
-      "cl0": 0.0,
+      "cl0": 0,
       "clAlpha": 3.55,
       "clMax": 1.05,
-      "stallDeg": 18.0,
+      "stallDeg": 18,
       "cd0": 0.009,
-      "pos": [0, 1.55, 7.4],
-      "normal": [1, 0, 0],
-      "incidenceDeg": 0.0,
+      "pos": [
+        0,
+        1.55,
+        7.4
+      ],
+      "normal": [
+        1,
+        0,
+        0
+      ],
+      "incidenceDeg": 0,
       "controlCl": 0.68
     }
   },
   "gear": [
     {
       "name": "nose",
-      "pos": [0, -1.65, -5.2],
+      "pos": [
+        0,
+        -1.65,
+        -5.2
+      ],
       "travelM": 0.32,
       "springK": 240000,
       "damperC": 32000,
@@ -96,7 +148,11 @@
     },
     {
       "name": "left",
-      "pos": [-2.25, -1.60, 0.72],
+      "pos": [
+        -2.25,
+        -1.6,
+        0.72
+      ],
       "travelM": 0.34,
       "springK": 360000,
       "damperC": 46000,
@@ -105,7 +161,11 @@
     },
     {
       "name": "right",
-      "pos": [2.25, -1.60, 0.72],
+      "pos": [
+        2.25,
+        -1.6,
+        0.72
+      ],
       "travelM": 0.34,
       "springK": 360000,
       "damperC": 46000,
@@ -136,5 +196,6 @@
     "liftDumpCl": -0.45,
     "flightDeployFraction": 0.62,
     "pitchMoment": 3500
-  }
+  },
+  "serviceCeilingFt": 45000
 }

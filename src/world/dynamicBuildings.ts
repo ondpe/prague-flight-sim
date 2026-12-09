@@ -388,6 +388,7 @@ export class DynamicCzechBuildingsStreamer {
         const [tLat, tLon] = tilePixelToLatLon(tx, ty, 2048, 2048, 4096, BLDG_TILE_ZOOM);
         const [cx, cz] = this.latLonToXZ(tLat, tLon);
         if (Math.abs(cx) > halfSizeX || Math.abs(cz) > halfSizeZ) continue;
+        if (!this.terrain.hasDemTileAt(cx, cz)) continue;
 
         this.pending.add(key);
         this.queue.push({ tx, ty, key, cx, cz, score: scoreTile(cx, cz) });
@@ -529,7 +530,9 @@ export class DynamicCzechBuildingsStreamer {
 
             // Hillside terrain heuristic: sample center + 4 footprint corners so hills never swallow houses
             // and downhill foundations always extend cleanly into the slope (zero floating, zero buried roofs)
-            const cY = this.terrain.sampleRawHeight(cx, cz);
+            const hintTx = item.tx >> 2;
+            const hintTy = item.ty >> 2;
+            const cY = this.terrain.sampleNearestLoadedHeight(cx, cz, hintTx, hintTy);
             const hw = w * 0.42;
             const hd = d * 0.42;
             const cosY = Math.cos(yaw);
@@ -538,10 +541,10 @@ export class DynamicCzechBuildingsStreamer {
             const uz = hw * sinY;
             const vx = -hd * sinY;
             const vz = hd * cosY;
-            const h1 = this.terrain.sampleRawHeight(cx + ux + vx, cz + uz + vz);
-            const h2 = this.terrain.sampleRawHeight(cx + ux - vx, cz + uz - vz);
-            const h3 = this.terrain.sampleRawHeight(cx - ux + vx, cz - uz + vz);
-            const h4 = this.terrain.sampleRawHeight(cx - ux - vx, cz - uz - vz);
+            const h1 = this.terrain.sampleNearestLoadedHeight(cx + ux + vx, cz + uz + vz, hintTx, hintTy);
+            const h2 = this.terrain.sampleNearestLoadedHeight(cx + ux - vx, cz + uz - vz, hintTx, hintTy);
+            const h3 = this.terrain.sampleNearestLoadedHeight(cx - ux + vx, cz - uz + vz, hintTx, hintTy);
+            const h4 = this.terrain.sampleNearestLoadedHeight(cx - ux - vx, cz - uz - vz, hintTx, hintTy);
             const maxGroundY = Math.max(cY, h1, h2, h3, h4);
             const minGroundY = Math.min(cY, h1, h2, h3, h4);
 
@@ -652,16 +655,18 @@ export class DynamicCzechBuildingsStreamer {
             if (onAirport || flat.length < 4) continue;
             if (isServiceRoad && polylineLengthM(flat) < 48) continue;
 
+            const sampleH = (x: number, z: number) =>
+              this.terrain.sampleNearestLoadedHeight(x, z, item.tx >> 2, item.ty >> 2);
             if (isMinor) {
-              appendSmoothRibbon(flat, 3.1, (x, z) => this.terrain.sampleRawHeight(x, z) + 0.54, minorPos, 0, 10, 95);
+              appendSmoothRibbon(flat, 3.1, (x, z) => sampleH(x, z) + 0.54, minorPos, 0, 10, 95);
             } else if (isServiceRoad) {
-              appendSmoothRibbon(flat, 2.2, (x, z) => this.terrain.sampleRawHeight(x, z) + 0.50, servicePos, 0, 12, 95);
+              appendSmoothRibbon(flat, 2.2, (x, z) => sampleH(x, z) + 0.50, servicePos, 0, 12, 95);
             } else if (isRailYard) {
-              appendSmoothRibbon(flat, 3.2, (x, z) => this.terrain.sampleRawHeight(x, z) + 0.64, railYardPos, 0, 10, 95);
-              appendSmoothRibbon(flat, 0.9, (x, z) => this.terrain.sampleRawHeight(x, z) + 0.69, railSteelPos, 0, 10, 95);
+              appendSmoothRibbon(flat, 3.2, (x, z) => sampleH(x, z) + 0.64, railYardPos, 0, 10, 95);
+              appendSmoothRibbon(flat, 0.9, (x, z) => sampleH(x, z) + 0.69, railSteelPos, 0, 10, 95);
             } else if (isTram) {
-              appendSmoothRibbon(flat, 2.0, (x, z) => this.terrain.sampleRawHeight(x, z) + 0.59, tramBedPos, 0, 10, 95);
-              appendSmoothRibbon(flat, 0.55, (x, z) => this.terrain.sampleRawHeight(x, z) + 0.63, tramRailPos, 0, 10, 95);
+              appendSmoothRibbon(flat, 2.0, (x, z) => sampleH(x, z) + 0.59, tramBedPos, 0, 10, 95);
+              appendSmoothRibbon(flat, 0.55, (x, z) => sampleH(x, z) + 0.63, tramRailPos, 0, 10, 95);
             }
           }
         }

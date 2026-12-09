@@ -3,13 +3,30 @@
   "name": "TL-3000 Sirius",
   "description": "Český cestovní UL hornoplošník z Hradce Králové (Rotax 912 ULS, 100 hp)",
   "massKg": 510,
-  "inertia": [780, 1280, 620],
-  "eyeOffset": [-0.21, 0.28, -0.05],
+  "inertia": [
+    780,
+    1280,
+    620
+  ],
+  "eyeOffset": [
+    -0.21,
+    0.28,
+    -0.05
+  ],
   "wingspanM": 9.4,
   "chordM": 1.24,
-  "fuselageDragArea": [1.55, 1.85, 0.185],
-  "flapDetentsDeg": [0, 15, 30, 40],
-  "flapClMax": 0.60,
+  "fuselageDragArea": [
+    1.55,
+    1.85,
+    0.185
+  ],
+  "flapDetentsDeg": [
+    0,
+    15,
+    30,
+    40
+  ],
+  "flapClMax": 0.6,
   "flapCdMax": 0.092,
   "flapPitchMoment": -140,
   "retractableGear": false,
@@ -22,7 +39,7 @@
     "maxRpm": 5500,
     "propEfficiency": 0.81,
     "maxStaticThrustN": 1850,
-    "torqueFactor": 0.010
+    "torqueFactor": 0.01
   },
   "surfaces": {
     "leftWing": {
@@ -34,8 +51,16 @@
       "clMax": 1.54,
       "stallDeg": 15.5,
       "cd0": 0.0115,
-      "pos": [-2.3, 0.34, 0.09],
-      "normal": [0, 1, 0],
+      "pos": [
+        -2.3,
+        0.34,
+        0.09
+      ],
+      "normal": [
+        0,
+        1,
+        0
+      ],
       "incidenceDeg": 1.15,
       "controlCl": 0.44
     },
@@ -48,8 +73,16 @@
       "clMax": 1.54,
       "stallDeg": 15.5,
       "cd0": 0.0115,
-      "pos": [2.3, 0.34, 0.09],
-      "normal": [0, 1, 0],
+      "pos": [
+        2.3,
+        0.34,
+        0.09
+      ],
+      "normal": [
+        0,
+        1,
+        0
+      ],
       "incidenceDeg": 1.15,
       "controlCl": 0.44
     },
@@ -60,10 +93,18 @@
       "cl0": -0.04,
       "clAlpha": 4.3,
       "clMax": 1.15,
-      "stallDeg": 16.0,
+      "stallDeg": 16,
       "cd0": 0.011,
-      "pos": [0, 0.14, 3.95],
-      "normal": [0, 1, 0],
+      "pos": [
+        0,
+        0.14,
+        3.95
+      ],
+      "normal": [
+        0,
+        1,
+        0
+      ],
       "incidenceDeg": -1.4,
       "controlCl": 0.94
     },
@@ -71,21 +112,33 @@
       "area": 1.22,
       "aspectRatio": 1.95,
       "oswald": 0.75,
-      "cl0": 0.0,
+      "cl0": 0,
       "clAlpha": 3.45,
       "clMax": 1.05,
-      "stallDeg": 18.0,
+      "stallDeg": 18,
       "cd0": 0.011,
-      "pos": [0, 0.66, 4.05],
-      "normal": [1, 0, 0],
-      "incidenceDeg": 0.0,
+      "pos": [
+        0,
+        0.66,
+        4.05
+      ],
+      "normal": [
+        1,
+        0,
+        0
+      ],
+      "incidenceDeg": 0,
       "controlCl": 0.73
     }
   },
   "gear": [
     {
       "name": "nose",
-      "pos": [0, -1.16, -1.42],
+      "pos": [
+        0,
+        -1.16,
+        -1.42
+      ],
       "travelM": 0.21,
       "springK": 22000,
       "damperC": 2800,
@@ -95,7 +148,11 @@
     },
     {
       "name": "left",
-      "pos": [-1.02, -1.10, 0.38],
+      "pos": [
+        -1.02,
+        -1.1,
+        0.38
+      ],
       "travelM": 0.23,
       "springK": 29000,
       "damperC": 3600,
@@ -104,7 +161,11 @@
     },
     {
       "name": "right",
-      "pos": [1.02, -1.10, 0.38],
+      "pos": [
+        1.02,
+        -1.1,
+        0.38
+      ],
       "travelM": 0.23,
       "springK": 29000,
       "damperC": 3600,
@@ -128,5 +189,6 @@
     "maxBankDeg": 20,
     "maxClimbFpm": 800,
     "maxDescentFpm": 750
-  }
+  },
+  "serviceCeilingFt": 14000
 }

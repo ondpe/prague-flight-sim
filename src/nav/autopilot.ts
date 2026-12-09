@@ -18,6 +18,7 @@ export interface AutopilotState {
   aprPhase: ApAprPhase;
   hdgBugDeg: number;
   altBugFt: number;
+  maxAltFt: number;
   vsBugFpm: number;
   atEngaged: boolean;
   spdBugKt: number;
@@ -58,6 +59,7 @@ export class AutopilotController {
     aprPhase: 'OFF',
     hdgBugDeg: 240,
     altBugFt: 3000,
+    maxAltFt: 39000,
     vsBugFpm: 0,
     atEngaged: false,
     spdBugKt: 110,
@@ -85,6 +87,8 @@ export class AutopilotController {
     this.state.available = Boolean(ap);
     this.state.hasIls = Boolean(ap?.hasIlsApproach);
     this.state.hasAutothrottle = Boolean(ap?.hasAutothrottle);
+    this.state.maxAltFt = spec.serviceCeilingFt;
+    this.state.altBugFt = clamp(this.state.altBugFt, 500, spec.serviceCeilingFt);
     this.state.spdBugKt = Math.round(spec.speedsKt.cruise * 0.85);
     this.resetPreselections();
     this.disengage();
@@ -129,11 +133,11 @@ export class AutopilotController {
       this.state.verticalMode = 'VS';
       this.state.vsBugFpm =
         Math.round(clamp(telemetry.vsiFpm, -ap.maxDescentFpm, ap.maxClimbFpm) / 100) * 100;
-      this.state.altBugFt = Math.max(500, Math.round(telemetry.altitudeFt / 100) * 100);
+      this.state.altBugFt = clamp(Math.round(telemetry.altitudeFt / 100) * 100, 500, this.state.maxAltFt);
     } else {
       this.state.verticalMode = 'ALT';
       this.state.vsBugFpm = 0;
-      this.state.altBugFt = Math.max(500, Math.round(telemetry.altitudeFt / 100) * 100);
+      this.state.altBugFt = clamp(Math.round(telemetry.altitudeFt / 100) * 100, 500, this.state.maxAltFt);
     }
 
     this.pitchIntegral = 0;
@@ -172,7 +176,7 @@ export class AutopilotController {
   }
 
   setAltitudeBug(ft: number): void {
-    this.state.altBugFt = clamp(Math.round(ft / 100) * 100, 500, 36000);
+    this.state.altBugFt = clamp(Math.round(ft / 100) * 100, 500, this.state.maxAltFt);
     this.altPreselected = true;
     this.state.verticalMode = 'ALT';
   }

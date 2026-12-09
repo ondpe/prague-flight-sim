@@ -154,4 +154,36 @@ export class EngineAudio {
     src.start(now);
     src.stop(now + 0.45);
   }
+
+  private uiCtx: AudioContext | null = null;
+
+  /** Subtle two-tone cockpit SELCAL/VHF notification chime on new ATC messages */
+  playAtcChime(): void {
+    try {
+      const ctx = this.ctx ?? (this.uiCtx ??= new AudioContext());
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+        if (ctx.state === 'suspended') return;
+      }
+      const now = ctx.currentTime;
+      const playTone = (freq: number, startOff: number, dur: number, peak: number) => {
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now + startOff);
+        g.gain.setValueAtTime(0.0001, now + startOff);
+        g.gain.linearRampToValueAtTime(peak, now + startOff + 0.012);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + startOff + dur);
+        osc.connect(g);
+        g.connect(ctx.destination);
+        osc.start(now + startOff);
+        osc.stop(now + startOff + dur + 0.01);
+      };
+      // Crisp aviation two-tone chime (A5 -> D6)
+      playTone(880, 0, 0.095, 0.075);
+      playTone(1174.66, 0.085, 0.13, 0.065);
+    } catch {
+      // Ignore autoplay blocks before first user gesture
+    }
+  }
 }

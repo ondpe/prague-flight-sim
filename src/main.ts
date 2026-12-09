@@ -354,6 +354,7 @@ async function bootstrap(): Promise<void> {
     const w = weather.sampleWind(x, fdm.position.y, z, airborne ? 600 : 10);
     autopilot.resetPreselections();
     navMap?.setIfrSummary(null);
+    navMap?.setFiledPlanMeta(null);
     atc.resetForFlight(x, z, airborne, headingDeg, w.fromDeg, w.speedKt, weather.state.qnhHpa, activeDestination);
     atcPanel?.sync();
   };
@@ -482,7 +483,7 @@ async function bootstrap(): Promise<void> {
     atcPanel?.sync();
   };
 
-  const SIM_RATES = [1, 2, 4] as const;
+  const SIM_RATES = [1, 2, 4, 8, 16] as const;
   let simRate: (typeof SIM_RATES)[number] = 1;
 
   const setSimRate = (rate: (typeof SIM_RATES)[number]) => {
@@ -596,6 +597,7 @@ async function bootstrap(): Promise<void> {
       activeDestination = null;
       navMap.setDestination(null);
       navMap.setIfrSummary(null);
+      navMap.setFiledPlanMeta(null);
       syncFlightPlanUi();
     },
     onGenerateAndFileIfr: () => {
@@ -603,7 +605,14 @@ async function bootstrap(): Promise<void> {
       const acX = fdm.position.x;
       const acZ = fdm.position.z;
       const originLabel = flightPlan.origin?.label ?? 'DEP';
-      const plan = generateIfrFlightPlan(acX, acZ, originLabel, activeDestination, meta);
+      const plan = generateIfrFlightPlan(
+        acX,
+        acZ,
+        originLabel,
+        activeDestination,
+        meta,
+        currentSpec.serviceCeilingFt,
+      );
 
       // Rebuild flight plan with generated real European IFR fixes + final destination
       flightPlan.clear();
@@ -613,11 +622,17 @@ async function bootstrap(): Promise<void> {
       }
       flightPlan.setDestination(activeDestination);
 
+      const tel = fdm.getTelemetry(terrain, controls.state);
       const firTrail = plan.firs.map((f) => f.icao).join(' → ');
       navMap.setIfrSummary(`IFR podán · ${fmtAltOrFl(plan.cruiseAltFt)} · SQ ${plan.squawk} · ${firTrail}`);
+      navMap.setFiledPlanMeta({
+        depX: acX,
+        depZ: acZ,
+        depHdgDeg: tel.headingDeg,
+        cruiseAltFt: plan.cruiseAltFt,
+      });
       syncFlightPlanUi();
 
-      const tel = fdm.getTelemetry(terrain, controls.state);
       const leg = flightPlan.getActiveLeg(acX, acZ);
       atc.fileFlightPlan(plan, acX, acZ, tel, weather.state.qnhHpa, leg);
       atcPanel?.sync();
@@ -835,23 +850,25 @@ async function bootstrap(): Promise<void> {
     if (!paused) {
       controls.update(frameDt, fdm.onGround);
       accumulator += simDt;
+      const stepDt = simRate >= 8 ? 1 / 60 : FIXED_DT;
+      const maxSubSteps = simRate >= 8 ? 48 : 28;
       let subSteps = 0;
-      while (accumulator >= FIXED_DT && subSteps < 28) {
+      while (accumulator >= stepDt && subSteps < maxSubSteps) {
         if (flightPlan.updatePosition(fdm.position.x, fdm.position.z)) {
           syncFlightPlanUi();
         }
         if (autopilot.state.engaged) {
           const stepTel = fdm.getTelemetry(terrain, controls.state, wind);
           const activeNavLeg = flightPlan.getActiveLeg(fdm.position.x, fdm.position.z);
-          autopilot.update(FIXED_DT, fdm, stepTel, controls.state, activeIls, activeNavLeg);
+          autopilot.update(stepDt, fdm, stepTel, controls.state, activeIls, activeNavLeg);
           controls.stickRoll = controls.state.roll;
           controls.stickPitch = controls.state.pitch;
         }
-        fdm.step(FIXED_DT, controls.state, terrain, wind);
-        accumulator -= FIXED_DT;
+        fdm.step(stepDt, controls.state, terrain, wind);
+        accumulator -= stepDt;
         subSteps++;
       }
-      if (subSteps >= 28) accumulator = 0;
+      if (subSteps >= maxSubSteps) accumulator = 0;
     }
 
     // Trigger crash modal, audio thud & brief camera shake once on impact
@@ -919,6 +936,9 @@ async function bootstrap(): Promise<void> {
         activeDestination,
         activeNavLeg,
       );
+    }
+    if (atc.consumeNewAtcMessage()) {
+      audio.playAtcChime();
     }
     atcPanel.sync();
     const ilsReading = activeIls

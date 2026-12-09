@@ -110,6 +110,8 @@ export interface AircraftSpec {
     approach: number;
     maxDial: number;
   };
+  /** Certified service ceiling in feet MSL (used for AP max altitude & IFR cruise FL) */
+  serviceCeilingFt: number;
   /** Optional onboard autopilot capabilities (undefined = manual flight only) */
   autopilot?: {
     hasIlsApproach: boolean;

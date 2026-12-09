@@ -982,13 +982,15 @@ export class CzechRoadStreamer {
         const railAxisPos: number[] = [];
         const tramAxisPos: number[] = [];
 
+        const sampleH = (x: number, z: number) => this.terrain.sampleNearestLoadedHeight(x, z, item.tx, item.ty);
+
         for (let i = 0; i < roads.length; i++) {
           const rd = roads[i];
           const tier = this.roadTiers[rd.c];
           appendSmoothRibbon(
             rd.p,
             tier.halfW,
-            (x, z) => this.terrain.sampleRawHeight(x, z) + tier.yOff,
+            (x, z) => sampleH(x, z) + tier.yOff,
             rdPos[rd.c],
             tier.smoothIters,
             tier.minSegM,
@@ -998,7 +1000,7 @@ export class CzechRoadStreamer {
             appendSmoothRibbon(
               rd.p,
               1.6,
-              (x, z) => this.terrain.sampleRawHeight(x, z) + tier.yOff + 0.05,
+              (x, z) => sampleH(x, z) + tier.yOff + 0.05,
               hwyMedianPos,
               tier.smoothIters,
               tier.minSegM,
@@ -1008,7 +1010,7 @@ export class CzechRoadStreamer {
             appendSmoothRibbon(
               rd.p,
               1.4,
-              (x, z) => this.terrain.sampleRawHeight(x, z) + tier.yOff + 0.06,
+              (x, z) => sampleH(x, z) + tier.yOff + 0.06,
               railAxisPos,
               0,
               12,
@@ -1018,7 +1020,7 @@ export class CzechRoadStreamer {
             appendSmoothRibbon(
               rd.p,
               0.55,
-              (x, z) => this.terrain.sampleRawHeight(x, z) + tier.yOff + 0.04,
+              (x, z) => sampleH(x, z) + tier.yOff + 0.04,
               tramAxisPos,
               0,
               12,

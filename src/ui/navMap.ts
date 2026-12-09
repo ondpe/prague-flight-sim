@@ -172,6 +172,7 @@ export class NavMapPanel {
   private destination: FlightDestination | null = null;
   private flightPlan: FlightPlanSnapshot = { origin: null, waypoints: [], activeIndex: -1 };
   private ifrSummary: string | null = null;
+  private filedPlanMeta: { depX: number; depZ: number; depHdgDeg: number; cruiseAltFt: number } | null = null;
   private hoveredHit: ThresholdCandidate | null = null;
   private cursorInfo = '';
 
@@ -401,6 +402,11 @@ export class NavMapPanel {
     this.renderFlightPlanBar();
   }
 
+  setFiledPlanMeta(meta: { depX: number; depZ: number; depHdgDeg: number; cruiseAltFt: number } | null): void {
+    this.filedPlanMeta = meta;
+    if (this.open) this.renderFrame(true);
+  }
+
   clearTrail(): void {
     this.trail.length = 0;
   }
@@ -499,7 +505,14 @@ export class NavMapPanel {
     const last = this.trail[this.trail.length - 1];
     if (!last || Math.hypot(x - last[0], z - last[1]) > 280) {
       this.trail.push([x, z]);
-      if (this.trail.length > 450) this.trail.shift();
+      // Only decimate if an ultra-long flight exceeds 16,000 points (~4,500 km), preserving full takeoff-to-landing trail
+      if (this.trail.length > 16000) {
+        const decimated: [number, number][] = [];
+        for (let i = 0; i < this.trail.length; i += 2) decimated.push(this.trail[i]);
+        decimated.push(this.trail[this.trail.length - 1]);
+        this.trail.length = 0;
+        this.trail.push(...decimated);
+      }
     }
 
     if (!this.open) return;
@@ -1643,6 +1656,130 @@ export class NavMapPanel {
         ctx.strokeText(wp.label, wx + 9, wy - 7);
         ctx.fillStyle = color;
         ctx.fillText(wp.label, wx + 9, wy - 7);
+      }
+
+      // Expected SID (departure), STAR/ILS (arrival), and Top of Descent (T/D) markers
+      if (this.destination) {
+        const dest = this.destination;
+        const activeWps = this.flightPlan.waypoints.filter((w) => !w.skipped);
+
+        // 3a. Expected Departure Path (SID): climbout 4.5 NM along departure runway heading -> first waypoint
+        if (this.filedPlanMeta && activeWps.length > 0) {
+          const { depX, depZ, depHdgDeg } = this.filedPlanMeta;
+          const depRad = depHdgDeg * DEG_TO_RAD;
+          const sidLenM = 4.5 * 1852;
+          const sidX = depX + Math.sin(depRad) * sidLenM;
+          const sidZ = depZ - Math.cos(depRad) * sidLenM;
+          const [d0x, d0y] = this.worldToScreen(depX, depZ);
+          const [s1x, s1y] = this.worldToScreen(sidX, sidZ);
+          const [w1x, w1y] = this.worldToScreen(activeWps[0].x, activeWps[0].z);
+
+          ctx.save();
+          ctx.setLineDash([4, 4]);
+          ctx.strokeStyle = 'rgba(56, 189, 248, 0.88)';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(d0x, d0y);
+          ctx.lineTo(s1x, s1y);
+          ctx.lineTo(w1x, w1y);
+          ctx.stroke();
+
+          ctx.fillStyle = '#38bdf8';
+          ctx.beginPath();
+          ctx.arc(s1x, s1y, 3.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.font = '700 9.5px monospace';
+          ctx.textAlign = 'left';
+          ctx.strokeStyle = 'rgba(7, 11, 18, 0.9)';
+          ctx.lineWidth = 2.6;
+          ctx.strokeText('SID', s1x + 6, s1y - 4);
+          ctx.fillText('SID', s1x + 6, s1y - 4);
+          ctx.restore();
+        }
+
+        // 3b. Expected Arrival / Approach Path (STAR -> 10 NM IAF -> ILS Final)
+        const rwyRad = dest.headingDeg * DEG_TO_RAD;
+        const dirX = Math.sin(rwyRad);
+        const dirZ = -Math.cos(rwyRad);
+        const iafDistM = 10 * 1852;
+        const iafX = dest.x - dirX * iafDistM;
+        const iafZ = dest.z - dirZ * iafDistM;
+        const prevNode = activeWps.length >= 2
+          ? activeWps[activeWps.length - 2]
+          : this.flightPlan.origin;
+
+        if (prevNode) {
+          const [px, py] = this.worldToScreen(prevNode.x, prevNode.z);
+          const [ix, iy] = this.worldToScreen(iafX, iafZ);
+          const [dx, dy] = this.worldToScreen(dest.x, dest.z);
+          ctx.save();
+          ctx.setLineDash([5, 4]);
+          ctx.strokeStyle = 'rgba(56, 189, 248, 0.85)';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(px, py);
+          ctx.lineTo(ix, iy);
+          ctx.lineTo(dx, dy);
+          ctx.stroke();
+
+          ctx.fillStyle = '#38bdf8';
+          ctx.beginPath();
+          ctx.arc(ix, iy, 4, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.font = '700 9.5px monospace';
+          ctx.textAlign = 'left';
+          ctx.strokeStyle = 'rgba(7, 11, 18, 0.9)';
+          ctx.lineWidth = 2.6;
+          ctx.strokeText('IAF', ix + 7, iy + 3);
+          ctx.fillText('IAF', ix + 7, iy + 3);
+          ctx.restore();
+        }
+
+        // 3c. Top of Descent (T/D) marker along the route
+        const cruiseAltFt = this.filedPlanMeta?.cruiseAltFt ?? 12000;
+        const appBaseFt = dest.elevationM * M_TO_FT + 3000;
+        if (cruiseAltFt > appBaseFt + 1500) {
+          const todDistM = Math.max(24, (cruiseAltFt - appBaseFt) / 300 + 10) * 1852;
+          const pts: [number, number][] = [];
+          if (this.flightPlan.origin) pts.push([this.flightPlan.origin.x, this.flightPlan.origin.z]);
+          for (const w of activeWps) pts.push([w.x, w.z]);
+
+          let remM = todDistM;
+          let todPos: [number, number] | null = null;
+          for (let i = pts.length - 1; i >= 1; i--) {
+            const segLen = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+            if (segLen >= remM && segLen > 1) {
+              const frac = remM / segLen;
+              todPos = [
+                pts[i][0] + (pts[i - 1][0] - pts[i][0]) * frac,
+                pts[i][1] + (pts[i - 1][1] - pts[i][1]) * frac,
+              ];
+              break;
+            }
+            remM -= segLen;
+          }
+
+          if (todPos) {
+            const [tx, ty] = this.worldToScreen(todPos[0], todPos[1]);
+            ctx.save();
+            ctx.fillStyle = '#0f172a';
+            ctx.strokeStyle = '#fbbf24';
+            ctx.lineWidth = 2.2;
+            ctx.beginPath();
+            ctx.arc(tx, ty, 5, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+
+            ctx.font = '800 10px monospace';
+            ctx.textAlign = 'left';
+            ctx.strokeStyle = 'rgba(7, 11, 18, 0.92)';
+            ctx.lineWidth = 2.8;
+            ctx.strokeText('T/D', tx + 8, ty + 3);
+            ctx.fillStyle = '#fbbf24';
+            ctx.fillText('T/D', tx + 8, ty + 3);
+            ctx.restore();
+          }
+        }
       }
       ctx.restore();
     } else if (this.destination) {

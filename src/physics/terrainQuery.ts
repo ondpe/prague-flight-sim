@@ -303,6 +303,55 @@ export class TerrainQuery {
     return (h00 * (1 - fx) + h10 * fx) * (1 - fy) + (h01 * (1 - fx) + h11 * fx) * fy;
   }
 
+  /** True if (x, z) is covered by the base Czechia DEM or by a loaded z=12 Terrarium DEM tile */
+  hasDemTileAt(x: number, z: number): boolean {
+    if (Math.abs(x) <= this.meta.halfSizeX && Math.abs(z) <= this.meta.halfSizeZ) return true;
+    const lon = this.meta.originLon + x / this.mPerLon;
+    const lat = this.meta.originLat - z / this.mPerLat;
+    const tx = Math.floor(((lon + 180) / 360) * DEM_N);
+    const latRad = (lat * Math.PI) / 180;
+    const ty = Math.floor(((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * DEM_N);
+    return this.demTiles.has(`${tx}_${ty}`);
+  }
+
+  /**
+   * Sample elevation for vector ribbons/buildings inside or slightly outside z=12 tile (hintTx, hintTy):
+   * - Uses exact covering z=12 DEM tile if loaded.
+   * - Otherwise clamps to the hint tile's own DEM border (preventing 400m vertical spikes outside Czechia!).
+   */
+  sampleNearestLoadedHeight(x: number, z: number, hintTx?: number, hintTy?: number): number {
+    const lon = this.meta.originLon + x / this.mPerLon;
+    const lat = this.meta.originLat - z / this.mPerLat;
+    const fxTile = ((lon + 180) / 360) * DEM_N;
+    const latRad = (lat * Math.PI) / 180;
+    const fyTile = ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * DEM_N;
+    const tx = Math.floor(fxTile);
+    const ty = Math.floor(fyTile);
+
+    const exact = this.demTiles.get(`${tx}_${ty}`);
+    if (exact) {
+      return this.sampleTileDem(tx, ty, fxTile - tx, fyTile - ty, x, z);
+    }
+    if (hintTx !== undefined && hintTy !== undefined && this.demTiles.has(`${hintTx}_${hintTy}`)) {
+      return this.sampleTileDem(hintTx, hintTy, fxTile - hintTx, fyTile - hintTy, x, z);
+    }
+    if (Math.abs(x) <= this.meta.halfSizeX && Math.abs(z) <= this.meta.halfSizeZ) {
+      return this.sampleBaseHeight(x, z);
+    }
+    // Check 8 neighboring z=12 tiles before giving up
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        if (dx === 0 && dy === 0) continue;
+        const ntx = tx + dx;
+        const nty = ty + dy;
+        if (this.demTiles.has(`${ntx}_${nty}`)) {
+          return this.sampleTileDem(ntx, nty, fxTile - ntx, fyTile - nty, x, z);
+        }
+      }
+    }
+    return 0;
+  }
+
   sample(x: number, z: number): GroundSample {
     // 1. Check runway surfaces first for exact flat elevation
     for (let i = 0; i < this.runwayBoxes.length; i++) {

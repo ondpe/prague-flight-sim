@@ -208,6 +208,7 @@ export function generateIfrFlightPlan(
   originIcao: string,
   destination: FlightDestination,
   meta: RegionMetadata,
+  serviceCeilingFt = 36000,
 ): FiledIfrFlightPlan {
   const mPerLat = 111320;
   const mPerLon = 111320 * Math.cos(meta.originLat * DEG_TO_RAD);
@@ -223,19 +224,25 @@ export function generateIfrFlightPlan(
   const routeTrackDeg = ((Math.atan2(dx, -dz) * RAD_TO_DEG) + 360) % 360;
   const eastbound = routeTrackDeg < 180;
 
-  // Choose realistic cruise altitude (ICAO semicircular rule: odd FL eastbound, even FL westbound)
+  // Choose realistic cruise altitude scaled by distance & capped by aircraft service ceiling
   let baseFl: number;
   if (totalDistNm < 55) baseFl = 50;
   else if (totalDistNm < 120) baseFl = 90;
-  else if (totalDistNm < 220) baseFl = 160;
-  else if (totalDistNm < 380) baseFl = 240;
-  else baseFl = 300;
+  else if (totalDistNm < 220) baseFl = 180;
+  else if (totalDistNm < 380) baseFl = 280;
+  else baseFl = 350;
+
+  const maxCruiseFl = Math.max(50, Math.floor((serviceCeilingFt - 2000) / 1000) * 10);
+  baseFl = Math.min(baseFl, maxCruiseFl);
 
   // Adjust FL parity (odd tens for eastbound 000-179°, even tens for westbound 180-359°)
-  const flTens = Math.round(baseFl / 10);
-  const isOdd = flTens % 2 === 1;
-  const finalFl = baseFl < 60 ? baseFl : eastbound ? (isOdd ? flTens : flTens + 1) * 10 : (!isOdd ? flTens : flTens + 1) * 10;
-  const cruiseAltFt = finalFl * 100;
+  let flTens = Math.round(baseFl / 10);
+  if (baseFl >= 60) {
+    const isOdd = flTens % 2 === 1;
+    if (eastbound && !isOdd) flTens = flTens * 10 + 10 <= maxCruiseFl ? flTens + 1 : Math.max(5, flTens - 1);
+    else if (!eastbound && isOdd) flTens = flTens * 10 + 10 <= maxCruiseFl ? flTens + 1 : Math.max(6, flTens - 1);
+  }
+  const cruiseAltFt = Math.min(serviceCeilingFt, flTens * 1000);
 
   // Project all fixes and find those inside a smooth route corridor
   const ux = totalDistM > 1 ? dx / totalDistM : 0;

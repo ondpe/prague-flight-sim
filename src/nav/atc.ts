@@ -98,7 +98,6 @@ export const CONTROLLED_AIRPORTS: Record<string, ControlledFacility> = {
   },
 };
 
-const PRAHA_RADAR = { name: 'Praha Radar', freq: '120.525' };
 const PRAHA_INFO = { name: 'Praha Info', freq: '126.100' };
 
 export interface AtcMessage {
@@ -162,6 +161,12 @@ function fmtHdg(deg: number): string {
   return String(roundHdg5(deg)).padStart(3, '0');
 }
 
+function isCzechStation(station: string): boolean {
+  return /^(?:Praha|Brno|Ostrava|Vary|Pardubice|Vodochody|Budějovice|Čáslav|Náměšť|Kbely|LK[A-Z]{2}\b)/i.test(
+    station.trim(),
+  );
+}
+
 type ApproachVectorStage = 'DOWNWIND' | 'BASE' | 'INTERCEPT' | 'FINAL';
 
 interface ApproachVectorPlan {
@@ -169,6 +174,7 @@ interface ApproachVectorPlan {
   headingDeg: number;
   altitudeFt: number;
   reasonCz: string;
+  reasonEn: string;
   clearForApproach: boolean;
   distBeforeTdzNm: number;
   absCrossNm: number;
@@ -201,9 +207,12 @@ function computeApproachVector(
   const side = crossNm >= 0 ? 1 : -1; // +1 = right of extended centerline, -1 = left
 
   const elevFt = destination.elevationM * M_TO_FT;
-  const appLabel = destination.ilsId
+  const appLabelCz = destination.ilsId
     ? `ILS dráhy ${destination.runwayIdent}`
     : `osy dráhy ${destination.runwayIdent}`;
+  const appLabelEn = destination.ilsId
+    ? `ILS runway ${destination.runwayIdent}`
+    : `runway ${destination.runwayIdent} centerline`;
 
   // Distance before TDZ where a 30° intercept from current position crosses the extended centerline
   // tan(30°) = 0.57735 -> along-track travel = absCrossNm / tan(30°) = absCrossNm * 1.732
@@ -219,7 +228,8 @@ function computeApproachVector(
       stage: 'FINAL',
       headingDeg,
       altitudeFt,
-      reasonCz: `pro finále ${appLabel}`,
+      reasonCz: `pro finále ${appLabelCz}`,
+      reasonEn: `for final ${appLabelEn}`,
       clearForApproach: distBeforeTdzNm <= 13.5,
       distBeforeTdzNm,
       absCrossNm,
@@ -237,7 +247,8 @@ function computeApproachVector(
       stage: 'INTERCEPT',
       headingDeg,
       altitudeFt,
-      reasonCz: `pro protnutí ${appLabel} (${interceptAngle}°)`,
+      reasonCz: `pro protnutí ${appLabelCz} (${interceptAngle}°)`,
+      reasonEn: `to intercept ${appLabelEn} (${interceptAngle}°)`,
       clearForApproach: distBeforeTdzNm <= 14.5 && absCrossNm <= 3.6,
       distBeforeTdzNm,
       absCrossNm,
@@ -256,7 +267,8 @@ function computeApproachVector(
       stage: 'BASE',
       headingDeg: roundHdg5(brg),
       altitudeFt,
-      reasonCz: `na základní zatáčku pro ${appLabel}`,
+      reasonCz: `na základní zatáčku pro ${appLabelCz}`,
+      reasonEn: `for base leg ${appLabelEn}`,
       clearForApproach: false,
       distBeforeTdzNm,
       absCrossNm,
@@ -274,7 +286,8 @@ function computeApproachVector(
     stage: 'DOWNWIND',
     headingDeg: roundHdg5(dwBrg),
     altitudeFt,
-    reasonCz: `na polohu po větru pro ${appLabel}`,
+    reasonCz: `na polohu po větru pro ${appLabelCz}`,
+    reasonEn: `for downwind ${appLabelEn}`,
     clearForApproach: false,
     distBeforeTdzNm,
     absCrossNm,
@@ -328,6 +341,7 @@ export class AtcSystem {
   private handedOffToDestTwr = false;
   private clearedToLand = false;
   private dirty = true;
+  private hasNewAtcMsg = false;
 
   constructor(airports: AirportData[], meta: RegionMetadata) {
     this.airports = airports;
@@ -361,21 +375,9 @@ export class AtcSystem {
     this.lastLegWpId = activeLeg?.waypoint.id ?? '';
     this.lastDestKey = `${plan.destIcao}_${plan.destRunway}`;
 
-    const routeStr = plan.waypoints.length > 0
-      ? plan.waypoints.map((w) => w.ident).join(' – ')
-      : `přímo ${plan.destIcao}`;
-    const cruiseStr = fmtAltOrFl(plan.cruiseAltFt);
-    const firStr = plan.firs.map((f) => f.icao).join(' → ');
-
-    this.pushMsg(
-      'pilot',
-      this.callsign,
-      `${this.station}, ${this.callsign}, podávám IFR letový plán do ${plan.destIcao} (dráha ${plan.destRunway}), trať ${routeStr}, ${cruiseStr}.`,
-    );
-
+    const nearAp = telemetry.onGround ? this.findNearestAirport(acX, acZ, 4500) : null;
+    const fac = nearAp ? CONTROLLED_AIRPORTS[nearAp.icao] ?? null : null;
     if (telemetry.onGround) {
-      const nearAp = this.findNearestAirport(acX, acZ, 4500);
-      const fac = nearAp ? CONTROLLED_AIRPORTS[nearAp.icao] ?? null : null;
       if (fac && nearAp) {
         this.depFacility = fac;
         this.depX = acX;
@@ -388,7 +390,29 @@ export class AtcSystem {
         this.freq = curFir.freq;
         this.phase = 'GROUND_DEP';
       }
+    } else if (this.phase === 'UNCONTROLLED') {
+      this.station = curFir.name;
+      this.freq = curFir.freq;
+    }
 
+    const cz = isCzechStation(this.station);
+    const routeStr = plan.waypoints.length > 0
+      ? plan.waypoints.map((w) => w.ident).join(' – ')
+      : cz
+        ? `přímo ${plan.destIcao}`
+        : `direct ${plan.destIcao}`;
+    const cruiseStr = fmtAltOrFl(plan.cruiseAltFt);
+    const firStr = plan.firs.map((f) => f.icao).join(' → ');
+
+    this.pushMsg(
+      'pilot',
+      this.callsign,
+      cz
+        ? `${this.station}, ${this.callsign}, podávám IFR letový plán do ${plan.destIcao} (dráha ${plan.destRunway}), trať ${routeStr}, ${cruiseStr}.`
+        : `${this.station}, ${this.callsign}, request IFR clearance to ${plan.destIcao} (runway ${plan.destRunway}), via ${routeStr}, ${cruiseStr}.`,
+    );
+
+    if (telemetry.onGround) {
       const initAltFt = Math.min(
         plan.cruiseAltFt,
         Math.round(((nearAp?.elevationM ?? 350) * M_TO_FT + 3000) / 500) * 500,
@@ -399,21 +423,20 @@ export class AtcSystem {
       this.pushMsg(
         'atc',
         this.station,
-        `${this.callsign}, povoleno do ${plan.destIcao} po trati ${routeStr} (${firStr}), cestovní ${cruiseStr}. Po vzletu kurz ${fmtHdg(depHdg)}°, stoupejte na ${initAltFt} ft, následně směr ${firstWp}, squawk ${plan.squawk}, QNH ${Math.round(qnhHpa)}.`,
+        cz
+          ? `${this.callsign}, povoleno do ${plan.destIcao} po trati ${routeStr} (${firStr}), cestovní ${cruiseStr}. Po vzletu kurz ${fmtHdg(depHdg)}°, stoupejte na ${initAltFt} ft, následně směr ${firstWp}, squawk ${plan.squawk}, QNH ${Math.round(qnhHpa)}.`
+          : `${this.callsign}, cleared to ${plan.destIcao} via ${routeStr} (${firStr}), cruise ${cruiseStr}. After departure fly heading ${fmtHdg(depHdg)}°, climb to ${initAltFt} ft, then direct ${firstWp}, squawk ${plan.squawk}, QNH ${Math.round(qnhHpa)}.`,
       );
       this.pending = {
         kind: 'ack',
-        buttonLabel: `✓ IFR povolení (${initAltFt} ft)`,
-        readback: `Povoleno ${plan.destIcao} přes ${firstWp}, ${initAltFt} ft, squawk ${plan.squawk}, ${this.callsign}.`,
+        buttonLabel: cz ? `✓ IFR povolení (${initAltFt} ft)` : `✓ IFR Clearance (${initAltFt} ft)`,
+        readback: cz
+          ? `Povoleno ${plan.destIcao} přes ${firstWp}, ${initAltFt} ft, squawk ${plan.squawk}, ${this.callsign}.`
+          : `Cleared to ${plan.destIcao} via ${firstWp}, climb ${initAltFt} ft, squawk ${plan.squawk}, ${this.callsign}.`,
         apHeadingDeg: depHdg,
         apAltitudeFt: initAltFt,
       };
     } else {
-      // Airborne filing: tune current FIR ACC if uncontrolled
-      if (this.phase === 'UNCONTROLLED') {
-        this.station = curFir.name;
-        this.freq = curFir.freq;
-      }
       this.phase = 'ENROUTE';
       this.handedOffToEnrouteAcc = true;
       const nextWp = activeLeg?.waypoint.label ?? plan.waypoints[0]?.ident ?? plan.destIcao;
@@ -424,12 +447,16 @@ export class AtcSystem {
       this.pushMsg(
         'atc',
         this.station,
-        `${this.callsign}, letový plán do ${plan.destIcao} přijat (${firStr}). Pokračujte směr ${nextWp} (kurz ${fmtHdg(nextHdg)}°), stoupejte na ${cruiseStr}, squawk ${plan.squawk}.`,
+        cz
+          ? `${this.callsign}, letový plán do ${plan.destIcao} přijat (${firStr}). Pokračujte směr ${nextWp} (kurz ${fmtHdg(nextHdg)}°), stoupejte na ${cruiseStr}, squawk ${plan.squawk}.`
+          : `${this.callsign}, IFR flight plan to ${plan.destIcao} active (${firStr}). Proceed direct ${nextWp} (heading ${fmtHdg(nextHdg)}°), climb to ${cruiseStr}, squawk ${plan.squawk}.`,
       );
       this.pending = {
         kind: 'ack',
         buttonLabel: `✓ ${nextWp} / ${cruiseStr}`,
-        readback: `Směr ${nextWp}, kurz ${fmtHdg(nextHdg)}°, ${cruiseStr}, squawk ${plan.squawk}, ${this.callsign}.`,
+        readback: cz
+          ? `Směr ${nextWp}, kurz ${fmtHdg(nextHdg)}°, ${cruiseStr}, squawk ${plan.squawk}, ${this.callsign}.`
+          : `Direct ${nextWp}, heading ${fmtHdg(nextHdg)}°, ${cruiseStr}, squawk ${plan.squawk}, ${this.callsign}.`,
         apHeadingDeg: nextHdg,
         apAltitudeFt: plan.cruiseAltFt,
       };
@@ -451,10 +478,13 @@ export class AtcSystem {
     return best;
   }
 
-  private pushMsg(sender: 'atc' | 'pilot' | 'sys', station: string, text: string): void {
+  private pushMsg(sender: 'atc' | 'pilot' | 'sys', station: string, text: string, silent = false): void {
     this.messages.push({ id: this.nextMsgId++, sender, station, text });
     if (this.messages.length > 18) {
       this.messages.splice(0, this.messages.length - 18);
+    }
+    if (sender === 'atc' && !silent) {
+      this.hasNewAtcMsg = true;
     }
     this.dirty = true;
   }
@@ -471,8 +501,10 @@ export class AtcSystem {
   ): void {
     this.messages = [];
     this.pending = null;
+    this.hasNewAtcMsg = false;
     this.filedPlan = null;
-    this.currentFirIcao = getFirAtXZ(x, z, this.meta).icao;
+    const startFir = getFirAtXZ(x, z, this.meta);
+    this.currentFirIcao = startFir.icao;
     this.handedOffToEnrouteAcc = false;
     this.todStep = 0;
     this.lastLegWpId = '';
@@ -486,8 +518,8 @@ export class AtcSystem {
     this.handedOffToDestTwr = false;
     this.clearedToLand = false;
 
-    const windTxt =
-      windSpeedKt < 2 ? 'bezvětří' : `vítr ${fmtHdg(windFromDeg)}°/${Math.round(windSpeedKt)} kt`;
+    const windCz = windSpeedKt < 2 ? 'bezvětří' : `vítr ${fmtHdg(windFromDeg)}°/${Math.round(windSpeedKt)} kt`;
+    const windEn = windSpeedKt < 2 ? 'wind calm' : `wind ${fmtHdg(windFromDeg)}°/${Math.round(windSpeedKt)} kt`;
 
     if (!airborne) {
       const nearAp = this.findNearestAirport(x, z, 4000);
@@ -497,7 +529,6 @@ export class AtcSystem {
       this.depZ = z;
 
       if (fac && nearAp) {
-        // Determine runway ident closest to current heading
         let rwyIdent = nearAp.runways[0]?.ends[0]?.ident ?? '';
         let bestDiff = 999;
         for (const r of nearAp.runways) {
@@ -514,40 +545,48 @@ export class AtcSystem {
         this.freq = fac.twrFreq;
         this.phase = 'GROUND_DEP';
 
+        const cz = isCzechStation(fac.twrName);
         const initAltFt = Math.round((nearAp.elevationM * M_TO_FT + 3000) / 500) * 500;
         const depHdgNum = roundHdg5(headingDeg);
         const depHdg = fmtHdg(depHdgNum);
         this.pushMsg(
           'atc',
           fac.twrName,
-          `${this.callsign}, ${fac.twrName}, ${windTxt}, QNH ${Math.round(qnhHpa)}, dráha ${rwyIdent}, povolen vzlet. Po vzletu stoupejte na ${initAltFt} ft, kurz ${depHdg}°.`,
+          cz
+            ? `${this.callsign}, ${fac.twrName}, ${windCz}, QNH ${Math.round(qnhHpa)}, dráha ${rwyIdent}, povolen vzlet. Po vzletu stoupejte na ${initAltFt} ft, kurz ${depHdg}°.`: `${this.callsign}, ${fac.twrName}, ${windEn}, QNH ${Math.round(qnhHpa)}, runway ${rwyIdent}, cleared for takeoff. Climb to ${initAltFt} ft, heading ${depHdg}°.`,
+          true,
         );
         this.pending = {
           kind: 'ack',
-          buttonLabel: '✓ Potvrdit vzlet',
-          readback: `Povolen vzlet dráha ${rwyIdent}, stoupám ${initAltFt} ft, ${this.callsign}.`,
+          buttonLabel: cz ? '✓ Potvrdit vzlet' : '✓ Acknowledge T/O',
+          readback: cz
+            ? `Povolen vzlet dráha ${rwyIdent}, stoupám ${initAltFt} ft, ${this.callsign}.`
+            : `Cleared for takeoff runway ${rwyIdent}, climbing ${initAltFt} ft, ${this.callsign}.`,
           apHeadingDeg: depHdgNum,
           apAltitudeFt: initAltFt,
         };
       } else {
-        this.station = PRAHA_INFO.name;
-        this.freq = PRAHA_INFO.freq;
+        this.station = startFir.icao === 'LKAA' ? PRAHA_INFO.name : startFir.name;
+        this.freq = startFir.icao === 'LKAA' ? PRAHA_INFO.freq : startFir.freq;
         this.phase = 'UNCONTROLLED';
-        const apLabel = nearAp ? `${nearAp.icao} (${nearAp.name})` : 'neřízený prostor';
+        const cz = isCzechStation(this.station);
+        const apLabel = nearAp ? `${nearAp.icao} (${nearAp.name})` : cz ? 'neřízený prostor' : 'uncontrolled airspace';
         this.pushMsg(
           'sys',
-          PRAHA_INFO.name,
-          `${apLabel} — neřízený provoz. Na frekvenci ${PRAHA_INFO.freq} je k dispozici ${PRAHA_INFO.name}.`,
+          this.station,
+          cz
+            ? `${apLabel} — neřízený provoz. Na frekvenci ${this.freq} je k dispozici ${this.station}.`
+            : `${apLabel} — uncontrolled airspace. ${this.station} available on ${this.freq}.`,
+          true,
         );
       }
     } else {
-      // Airborne start (final approach or en-route)
       const destFac = destination ? CONTROLLED_AIRPORTS[destination.icao] ?? null : null;
       const distToDestNm = destination ? Math.hypot(destination.x - x, destination.z - z) * M_TO_NM : 999;
 
       if (destination && distToDestNm < 10) {
-        const twrName = destFac ? destFac.twrName : `${destination.icao} Provoz`;
-        const twrFreq = destFac ? destFac.twrFreq : PRAHA_INFO.freq;
+        const twrName = destFac ? destFac.twrName : `${destination.icao} Traffic`;
+        const twrFreq = destFac ? destFac.twrFreq : startFir.freq;
         this.station = twrName;
         this.freq = twrFreq;
         this.phase = 'FINAL_TOWER';
@@ -555,25 +594,35 @@ export class AtcSystem {
         this.clearedApproach = true;
         this.handedOffToDestTwr = true;
         this.clearedToLand = true;
+        const cz = isCzechStation(twrName);
         this.pushMsg(
           'atc',
           twrName,
-          `${this.callsign}, ${twrName}, ${windTxt}, QNH ${Math.round(qnhHpa)}, dráha ${destination.runwayIdent}, povoleno přistání.`,
+          cz
+            ? `${this.callsign}, ${twrName}, ${windCz}, QNH ${Math.round(qnhHpa)}, dráha ${destination.runwayIdent}, povoleno přistání.`
+            : `${this.callsign}, ${twrName}, ${windEn}, QNH ${Math.round(qnhHpa)}, runway ${destination.runwayIdent}, cleared to land.`,
+          true,
         );
         this.pending = {
           kind: 'ack',
-          buttonLabel: '✓ Potvrdit přistání',
-          readback: `Povoleno přistání dráha ${destination.runwayIdent}, ${this.callsign}.`,
+          buttonLabel: cz ? '✓ Potvrdit přistání' : '✓ Cleared to land',
+          readback: cz
+            ? `Povoleno přistání dráha ${destination.runwayIdent}, ${this.callsign}.`
+            : `Cleared to land runway ${destination.runwayIdent}, ${this.callsign}.`,
           apArmIls: Boolean(destination.ilsId),
         };
       } else {
-        this.station = PRAHA_RADAR.name;
-        this.freq = PRAHA_RADAR.freq;
+        this.station = startFir.name;
+        this.freq = startFir.freq;
         this.phase = 'ENROUTE';
+        const cz = isCzechStation(startFir.name);
         this.pushMsg(
           'atc',
-          PRAHA_RADAR.name,
-          `${this.callsign}, ${PRAHA_RADAR.name}, radarový kontakt, QNH ${Math.round(qnhHpa)}.`,
+          startFir.name,
+          cz
+            ? `${this.callsign}, ${startFir.name}, radarový kontakt, QNH ${Math.round(qnhHpa)}.`
+            : `${this.callsign}, ${startFir.name}, radar contact, QNH ${Math.round(qnhHpa)}.`,
+          true,
         );
       }
     }
@@ -608,21 +657,31 @@ export class AtcSystem {
     destination: FlightDestination | null,
     activeLeg: ActiveNavLeg | null,
   ): void {
-    this.pushMsg('pilot', this.callsign, `${this.station}, ${this.callsign}, žádám vektorování.`);
+    const cz = isCzechStation(this.station);
+    this.pushMsg(
+      'pilot',
+      this.callsign,
+      cz ? `${this.station}, ${this.callsign}, žádám vektorování.` : `${this.station}, ${this.callsign}, request vectors.`,
+    );
     const onFinalLeg = Boolean(destination) && (!activeLeg || activeLeg.isFinalDestination);
     const distDestNm = destination ? Math.hypot(destination.x - acX, destination.z - acZ) * M_TO_NM : 999;
 
     if (destination && onFinalLeg && distDestNm < 30) {
       const plan = computeApproachVector(acX, acZ, destination);
       const hdgStr = fmtHdg(plan.headingDeg);
-      const turnDir = wrap180(plan.headingDeg - telemetry.headingDeg) >= 0 ? 'vpravo' : 'vlevo';
+      const turnRight = wrap180(plan.headingDeg - telemetry.headingDeg) >= 0;
+      const turnCz = turnRight ? 'vpravo' : 'vlevo';
+      const turnEn = turnRight ? 'right' : 'left';
       this.lastVectorHdg = plan.headingDeg;
       this.lastVectorTimeSec = this.simTimeSec;
       this.lastApproachStage = plan.stage;
       this.phase = 'APPROACH_VECTORS';
 
-      const appClearTxt = plan.clearForApproach
+      const appClearCz = plan.clearForApproach
         ? `, povoleno ${destination.ilsId ? `přiblížení ILS dráha ${destination.runwayIdent}` : `vizuální přiblížení dráha ${destination.runwayIdent}`}`
+        : '';
+      const appClearEn = plan.clearForApproach
+        ? `, cleared ${destination.ilsId ? `ILS approach runway ${destination.runwayIdent}` : `visual approach runway ${destination.runwayIdent}`}`
         : '';
       if (plan.clearForApproach) {
         this.clearedApproach = true;
@@ -631,14 +690,20 @@ export class AtcSystem {
       this.pushMsg(
         'atc',
         this.station,
-        `${this.callsign}, točte ${turnDir} kurz ${hdgStr}° ${plan.reasonCz}, udržujte ${plan.altitudeFt} ft${appClearTxt}.`,
+        cz
+          ? `${this.callsign}, točte ${turnCz} kurz ${hdgStr}° ${plan.reasonCz}, udržujte ${plan.altitudeFt} ft${appClearCz}.`
+          : `${this.callsign}, turn ${turnEn} heading ${hdgStr}° ${plan.reasonEn}, maintain ${plan.altitudeFt} ft${appClearEn}.`,
       );
       this.pending = {
         kind: 'ack',
         buttonLabel: plan.clearForApproach && destination.ilsId
           ? `✓ ILS ${hdgStr}° / ${plan.altitudeFt} ft`
-          : `✓ Kurz ${hdgStr}° / ${plan.altitudeFt} ft`,
-        readback: `Točím ${turnDir} kurz ${hdgStr}°, ${plan.altitudeFt} ft${plan.clearForApproach ? ', povoleno přiblížení' : ''}, ${this.callsign}.`,
+          : cz
+            ? `✓ Kurz ${hdgStr}° / ${plan.altitudeFt} ft`
+            : `✓ HDG ${hdgStr}° / ${plan.altitudeFt} ft`,
+        readback: cz
+          ? `Točím ${turnCz} kurz ${hdgStr}°, ${plan.altitudeFt} ft${plan.clearForApproach ? ', povoleno přiblížení' : ''}, ${this.callsign}.`
+          : `Turning ${turnEn} heading ${hdgStr}°, ${plan.altitudeFt} ft${plan.clearForApproach ? ', cleared approach' : ''}, ${this.callsign}.`,
         apHeadingDeg: plan.headingDeg,
         apAltitudeFt: plan.altitudeFt,
         apArmIls: plan.clearForApproach && Boolean(destination.ilsId),
@@ -657,12 +722,16 @@ export class AtcSystem {
       this.pushMsg(
         'atc',
         this.station,
-        `${this.callsign}, točte kurz ${hdgStr}°, udržujte ${tgtAltFt} ft, směr ${targetLabel} (${distNm.toFixed(0)} NM).`,
+        cz
+          ? `${this.callsign}, točte kurz ${hdgStr}°, udržujte ${tgtAltFt} ft, směr ${targetLabel} (${distNm.toFixed(0)} NM).`
+          : `${this.callsign}, fly heading ${hdgStr}°, maintain ${tgtAltFt} ft, direct ${targetLabel} (${distNm.toFixed(0)} NM).`,
       );
       this.pending = {
         kind: 'ack',
-        buttonLabel: `✓ Kurz ${hdgStr}°`,
-        readback: `Kurz ${hdgStr}°, ${tgtAltFt} ft, ${this.callsign}.`,
+        buttonLabel: cz ? `✓ Kurz ${hdgStr}°` : `✓ HDG ${hdgStr}°`,
+        readback: cz
+          ? `Kurz ${hdgStr}°, ${tgtAltFt} ft, ${this.callsign}.`
+          : `Heading ${hdgStr}°, ${tgtAltFt} ft, ${this.callsign}.`,
         apHeadingDeg: hdgNum,
         apAltitudeFt: tgtAltFt,
       };
@@ -670,7 +739,9 @@ export class AtcSystem {
       this.pushMsg(
         'atc',
         this.station,
-        `${this.callsign}, pokračujte dle vlastní navigace. Pro navedení na přistání vyberte cílové letiště v mapě [N].`,
+        cz
+          ? `${this.callsign}, pokračujte dle vlastní navigace. Pro navedení na přistání vyberte cílové letiště v mapě [N].`
+          : `${this.callsign}, resume own navigation. Select a destination airport on the map [N] for approach vectors.`,
       );
     }
     this.dirty = true;
@@ -715,16 +786,20 @@ export class AtcSystem {
       const distFromDepNm = Math.hypot(acX - this.depX, acZ - this.depZ) * M_TO_NM;
       if (telemetry.aglFt > 850 || distFromDepNm > 2.8) {
         const fac = this.depFacility;
+        const czTwr = isCzechStation(fac.twrName);
+        const czApp = isCzechStation(fac.appName);
         this.phase = 'ENROUTE';
         this.pushMsg(
           'atc',
           fac.twrName,
-          `${this.callsign}, po vzletu z dráhy ${this.depRwyIdent} kontaktujte ${fac.appName} na ${fac.appFreq}.`,
+          czTwr
+            ? `${this.callsign}, po vzletu z dráhy ${this.depRwyIdent} kontaktujte ${fac.appName} na ${fac.appFreq}.`
+            : `${this.callsign}, airborne runway ${this.depRwyIdent}, contact ${fac.appName} on ${fac.appFreq}.`,
         );
         this.pending = {
           kind: 'freq',
-          buttonLabel: `✓ Přeladit ${fac.appFreq} (${fac.appName})`,
-          readback: `Přelaďuji ${fac.appFreq}, ${this.callsign}.`,
+          buttonLabel: czTwr ? `✓ Přeladit ${fac.appFreq} (${fac.appName})` : `✓ Contact ${fac.appFreq} (${fac.appName})`,
+          readback: czTwr ? `Přelaďuji ${fac.appFreq}, ${this.callsign}.` : `Contacting ${fac.appFreq}, ${this.callsign}.`,
           nextStation: fac.appName,
           nextFreq: fac.appFreq,
           onConfirm: () => {
@@ -733,7 +808,7 @@ export class AtcSystem {
             if (destination && onFinalDest && distDestNm < 24) {
               const plan = computeApproachVector(acX, acZ, destination);
               const hdgStr = fmtHdg(plan.headingDeg);
-              const turnDir = wrap180(plan.headingDeg - telemetry.headingDeg) >= 0 ? 'vpravo' : 'vlevo';
+              const turnRight = wrap180(plan.headingDeg - telemetry.headingDeg) >= 0;
               this.lastVectorHdg = plan.headingDeg;
               this.lastVectorTimeSec = this.simTimeSec;
               this.lastApproachStage = plan.stage;
@@ -741,12 +816,16 @@ export class AtcSystem {
               this.pushMsg(
                 'atc',
                 fac.appName,
-                `${this.callsign}, ${fac.appName}, radarový kontakt. Točte ${turnDir} kurz ${hdgStr}° ${plan.reasonCz}, udržujte ${plan.altitudeFt} ft.`,
+                czApp
+                  ? `${this.callsign}, ${fac.appName}, radarový kontakt. Točte ${turnRight ? 'vpravo' : 'vlevo'} kurz ${hdgStr}° ${plan.reasonCz}, udržujte ${plan.altitudeFt} ft.`
+                  : `${this.callsign}, ${fac.appName}, radar contact. Turn ${turnRight ? 'right' : 'left'} heading ${hdgStr}° ${plan.reasonEn}, maintain ${plan.altitudeFt} ft.`,
               );
               this.pending = {
                 kind: 'ack',
-                buttonLabel: `✓ Kurz ${hdgStr}° / ${plan.altitudeFt} ft`,
-                readback: `Kurz ${hdgStr}°, ${plan.altitudeFt} ft, ${this.callsign}.`,
+                buttonLabel: czApp ? `✓ Kurz ${hdgStr}° / ${plan.altitudeFt} ft` : `✓ HDG ${hdgStr}° / ${plan.altitudeFt} ft`,
+                readback: czApp
+                  ? `Kurz ${hdgStr}°, ${plan.altitudeFt} ft, ${this.callsign}.`
+                  : `Heading ${hdgStr}°, ${plan.altitudeFt} ft, ${this.callsign}.`,
                 apHeadingDeg: plan.headingDeg,
                 apAltitudeFt: plan.altitudeFt,
               };
@@ -767,12 +846,16 @@ export class AtcSystem {
                 this.pushMsg(
                   'atc',
                   fac.appName,
-                  `${this.callsign}, ${fac.appName}, radarový kontakt. Stoupejte na ${altStr}, točte kurz ${brg}° směr ${nextLabel}.`,
+                  czApp
+                    ? `${this.callsign}, ${fac.appName}, radarový kontakt. Stoupejte na ${altStr}, točte kurz ${brg}° směr ${nextLabel}.`
+                    : `${this.callsign}, ${fac.appName}, radar contact. Climb to ${altStr}, fly heading ${brg}° direct ${nextLabel}.`,
                 );
                 this.pending = {
                   kind: 'ack',
-                  buttonLabel: `✓ Kurz ${brg}° / ${altStr}`,
-                  readback: `Stoupám ${altStr}, kurz ${brg}°, ${this.callsign}.`,
+                  buttonLabel: czApp ? `✓ Kurz ${brg}° / ${altStr}` : `✓ HDG ${brg}° / ${altStr}`,
+                  readback: czApp
+                    ? `Stoupám ${altStr}, kurz ${brg}°, ${this.callsign}.`
+                    : `Climbing ${altStr}, heading ${brg}°, ${this.callsign}.`,
                   apHeadingDeg: brgNum,
                   apAltitudeFt: climbAlt,
                 };
@@ -780,7 +863,9 @@ export class AtcSystem {
                 this.pushMsg(
                   'atc',
                   fac.appName,
-                  `${this.callsign}, ${fac.appName}, radarový kontakt, pokračujte dle vlastní navigace, QNH ${Math.round(qnhHpa)}.`,
+                  czApp
+                    ? `${this.callsign}, ${fac.appName}, radarový kontakt, pokračujte dle vlastní navigace, QNH ${Math.round(qnhHpa)}.`
+                    : `${this.callsign}, ${fac.appName}, radar contact, resume own navigation, QNH ${Math.round(qnhHpa)}.`,
                 );
               }
             }
@@ -794,6 +879,7 @@ export class AtcSystem {
     if (!telemetry.onGround && (this.phase === 'ENROUTE' || this.phase === 'APPROACH_VECTORS' || this.phase === 'UNCONTROLLED')) {
       const onFinalLeg = Boolean(destination) && (!activeLeg || activeLeg.isFinalDestination);
       const distDestNm = destination ? Math.hypot(destination.x - acX, destination.z - acZ) * M_TO_NM : 999;
+      const czCur = isCzechStation(this.station);
 
       if (destination) {
         const destFac = CONTROLLED_AIRPORTS[destination.icao] ?? null;
@@ -809,41 +895,54 @@ export class AtcSystem {
         ) {
           this.handedOffToDestApp = true;
           this.phase = 'APPROACH_VECTORS';
+          const czNext = isCzechStation(destFac.appName);
           this.pushMsg(
             'atc',
             this.station,
-            `${this.callsign}, pro přiblížení na ${destination.icao} kontaktujte ${destFac.appName} na ${destFac.appFreq}.`,
+            czCur
+              ? `${this.callsign}, pro přiblížení na ${destination.icao} kontaktujte ${destFac.appName} na ${destFac.appFreq}.`
+              : `${this.callsign}, for approach into ${destination.icao} contact ${destFac.appName} on ${destFac.appFreq}.`,
           );
           this.pending = {
             kind: 'freq',
-            buttonLabel: `✓ Přeladit ${destFac.appFreq} (${destFac.appName})`,
-            readback: `Přelaďuji ${destFac.appFreq}, ${this.callsign}.`,
+            buttonLabel: czCur ? `✓ Přeladit ${destFac.appFreq} (${destFac.appName})` : `✓ Contact ${destFac.appFreq} (${destFac.appName})`,
+            readback: czCur ? `Přelaďuji ${destFac.appFreq}, ${this.callsign}.` : `Contacting ${destFac.appFreq}, ${this.callsign}.`,
             nextStation: destFac.appName,
             nextFreq: destFac.appFreq,
             onConfirm: () => {
-              const ilsStr = destination.ilsId
+              const ilsStrCz = destination.ilsId
                 ? `ILS dráhy ${destination.runwayIdent}`
                 : `vizuální přiblížení dráhy ${destination.runwayIdent}`;
+              const ilsStrEn = destination.ilsId
+                ? `ILS runway ${destination.runwayIdent}`
+                : `visual approach runway ${destination.runwayIdent}`;
               if (onFinalLeg) {
                 const plan = computeApproachVector(acX, acZ, destination);
                 const hdgStr = fmtHdg(plan.headingDeg);
-                const turnDir = wrap180(plan.headingDeg - telemetry.headingDeg) >= 0 ? 'vpravo' : 'vlevo';
+                const turnRight = wrap180(plan.headingDeg - telemetry.headingDeg) >= 0;
                 this.lastVectorHdg = plan.headingDeg;
                 this.lastVectorTimeSec = this.simTimeSec;
                 this.lastApproachStage = plan.stage;
-                const clearTxt = plan.clearForApproach ? `, povoleno ${ilsStr}` : '';
+                const clearCz = plan.clearForApproach ? `, povoleno ${ilsStrCz}` : '';
+                const clearEn = plan.clearForApproach ? `, cleared ${ilsStrEn}` : '';
                 if (plan.clearForApproach) this.clearedApproach = true;
                 this.pushMsg(
                   'atc',
                   destFac.appName,
-                  `${this.callsign}, ${destFac.appName}, radarový kontakt, QNH ${Math.round(qnhHpa)}. Očekávejte ${ilsStr}, točte ${turnDir} kurz ${hdgStr}° ${plan.reasonCz}, klesejte na ${plan.altitudeFt} ft${clearTxt}.`,
+                  czNext
+                    ? `${this.callsign}, ${destFac.appName}, radarový kontakt, QNH ${Math.round(qnhHpa)}. Očekávejte ${ilsStrCz}, točte ${turnRight ? 'vpravo' : 'vlevo'} kurz ${hdgStr}° ${plan.reasonCz}, klesejte na ${plan.altitudeFt} ft${clearCz}.`
+                    : `${this.callsign}, ${destFac.appName}, radar contact, QNH ${Math.round(qnhHpa)}. Expect ${ilsStrEn}, turn ${turnRight ? 'right' : 'left'} heading ${hdgStr}° ${plan.reasonEn}, descend to ${plan.altitudeFt} ft${clearEn}.`,
                 );
                 this.pending = {
                   kind: 'ack',
                   buttonLabel: plan.clearForApproach && destination.ilsId
                     ? `✓ ILS ${hdgStr}° / ${plan.altitudeFt} ft`
-                    : `✓ Kurz ${hdgStr}° / ${plan.altitudeFt} ft`,
-                  readback: `Kurz ${hdgStr}°, klesám ${plan.altitudeFt} ft, QNH ${Math.round(qnhHpa)}, ${this.callsign}.`,
+                    : czNext
+                      ? `✓ Kurz ${hdgStr}° / ${plan.altitudeFt} ft`
+                      : `✓ HDG ${hdgStr}° / ${plan.altitudeFt} ft`,
+                  readback: czNext
+                    ? `Kurz ${hdgStr}°, klesám ${plan.altitudeFt} ft, QNH ${Math.round(qnhHpa)}, ${this.callsign}.`
+                    : `Heading ${hdgStr}°, descending ${plan.altitudeFt} ft, QNH ${Math.round(qnhHpa)}, ${this.callsign}.`,
                   apHeadingDeg: plan.headingDeg,
                   apAltitudeFt: plan.altitudeFt,
                   apArmIls: plan.clearForApproach && Boolean(destination.ilsId),
@@ -853,12 +952,16 @@ export class AtcSystem {
                 this.pushMsg(
                   'atc',
                   destFac.appName,
-                  `${this.callsign}, ${destFac.appName}, radarový kontakt, QNH ${Math.round(qnhHpa)}. Očekávejte ${ilsStr}, klesejte na ${appAltFt} ft.`,
+                  czNext
+                    ? `${this.callsign}, ${destFac.appName}, radarový kontakt, QNH ${Math.round(qnhHpa)}. Očekávejte ${ilsStrCz}, klesejte na ${appAltFt} ft.`
+                    : `${this.callsign}, ${destFac.appName}, radar contact, QNH ${Math.round(qnhHpa)}. Expect ${ilsStrEn}, descend to ${appAltFt} ft.`,
                 );
                 this.pending = {
                   kind: 'ack',
-                  buttonLabel: `✓ Klesám ${appAltFt} ft`,
-                  readback: `Klesám ${appAltFt} ft, QNH ${Math.round(qnhHpa)}, ${this.callsign}.`,
+                  buttonLabel: czNext ? `✓ Klesám ${appAltFt} ft` : `✓ Descend ${appAltFt} ft`,
+                  readback: czNext
+                    ? `Klesám ${appAltFt} ft, QNH ${Math.round(qnhHpa)}, ${this.callsign}.`
+                    : `Descending ${appAltFt} ft, QNH ${Math.round(qnhHpa)}, ${this.callsign}.`,
                   apAltitudeFt: appAltFt,
                 };
               }
@@ -886,25 +989,34 @@ export class AtcSystem {
             this.lastVectorHdg = plan.headingDeg;
             this.lastVectorTimeSec = this.simTimeSec;
             this.lastApproachStage = plan.stage;
-            const turnDir = wrap180(plan.headingDeg - telemetry.headingDeg) >= 0 ? 'vpravo' : 'vlevo';
+            const turnRight = wrap180(plan.headingDeg - telemetry.headingDeg) >= 0;
             const hdgStr = fmtHdg(plan.headingDeg);
-            const appStr = destination.ilsId
+            const appStrCz = destination.ilsId
               ? `přiblížení ILS dráha ${destination.runwayIdent}`
               : `vizuální přiblížení dráha ${destination.runwayIdent}`;
+            const appStrEn = destination.ilsId
+              ? `ILS approach runway ${destination.runwayIdent}`
+              : `visual approach runway ${destination.runwayIdent}`;
 
             if (plan.clearForApproach) {
               this.clearedApproach = true;
               this.pushMsg(
                 'atc',
                 this.station,
-                `${this.callsign}, točte ${turnDir} kurz ${hdgStr}° ${plan.reasonCz}, udržujte ${plan.altitudeFt} ft, povoleno ${appStr}.`,
+                czCur
+                  ? `${this.callsign}, točte ${turnRight ? 'vpravo' : 'vlevo'} kurz ${hdgStr}° ${plan.reasonCz}, udržujte ${plan.altitudeFt} ft, povoleno ${appStrCz}.`
+                  : `${this.callsign}, turn ${turnRight ? 'right' : 'left'} heading ${hdgStr}° ${plan.reasonEn}, maintain ${plan.altitudeFt} ft, cleared ${appStrEn}.`,
               );
               this.pending = {
                 kind: 'ack',
                 buttonLabel: destination.ilsId
                   ? `✓ ILS ${hdgStr}° / ${plan.altitudeFt} ft`
-                  : `✓ Přiblížení ${hdgStr}°`,
-                readback: `Točím ${turnDir} kurz ${hdgStr}°, ${plan.altitudeFt} ft, povoleno ${appStr}, ${this.callsign}.`,
+                  : czCur
+                    ? `✓ Přiblížení ${hdgStr}°`
+                    : `✓ Approach ${hdgStr}°`,
+                readback: czCur
+                  ? `Točím ${turnRight ? 'vpravo' : 'vlevo'} kurz ${hdgStr}°, ${plan.altitudeFt} ft, povoleno ${appStrCz}, ${this.callsign}.`
+                  : `Turning ${turnRight ? 'right' : 'left'} heading ${hdgStr}°, ${plan.altitudeFt} ft, cleared ${appStrEn}, ${this.callsign}.`,
                 apHeadingDeg: plan.headingDeg,
                 apAltitudeFt: plan.altitudeFt,
                 apArmIls: Boolean(destination.ilsId),
@@ -913,12 +1025,16 @@ export class AtcSystem {
               this.pushMsg(
                 'atc',
                 this.station,
-                `${this.callsign}, točte ${turnDir} kurz ${hdgStr}° ${plan.reasonCz}, udržujte ${plan.altitudeFt} ft.`,
+                czCur
+                  ? `${this.callsign}, točte ${turnRight ? 'vpravo' : 'vlevo'} kurz ${hdgStr}° ${plan.reasonCz}, udržujte ${plan.altitudeFt} ft.`
+                  : `${this.callsign}, turn ${turnRight ? 'right' : 'left'} heading ${hdgStr}° ${plan.reasonEn}, maintain ${plan.altitudeFt} ft.`,
               );
               this.pending = {
                 kind: 'ack',
-                buttonLabel: `✓ Kurz ${hdgStr}° / ${plan.altitudeFt} ft`,
-                readback: `Točím ${turnDir} kurz ${hdgStr}°, ${plan.altitudeFt} ft, ${this.callsign}.`,
+                buttonLabel: czCur ? `✓ Kurz ${hdgStr}° / ${plan.altitudeFt} ft` : `✓ HDG ${hdgStr}° / ${plan.altitudeFt} ft`,
+                readback: czCur
+                  ? `Točím ${turnRight ? 'vpravo' : 'vlevo'} kurz ${hdgStr}°, ${plan.altitudeFt} ft, ${this.callsign}.`
+                  : `Turning ${turnRight ? 'right' : 'left'} heading ${hdgStr}°, ${plan.altitudeFt} ft, ${this.callsign}.`,
                 apHeadingDeg: plan.headingDeg,
                 apAltitudeFt: plan.altitudeFt,
               };
@@ -940,20 +1056,23 @@ export class AtcSystem {
         ) {
           this.clearedApproach = true;
           this.handedOffToDestTwr = true;
-          const windTxt =
-            windSpeedKt < 2 ? 'bezvětří' : `vítr ${fmtHdg(windFromDeg)}°/${Math.round(windSpeedKt)} kt`;
+          const windCz = windSpeedKt < 2 ? 'bezvětří' : `vítr ${fmtHdg(windFromDeg)}°/${Math.round(windSpeedKt)} kt`;
+          const windEn = windSpeedKt < 2 ? 'wind calm' : `wind ${fmtHdg(windFromDeg)}°/${Math.round(windSpeedKt)} kt`;
 
           if (destFac && this.freq !== destFac.twrFreq) {
+            const czTwr = isCzechStation(destFac.twrName);
             this.phase = 'FINAL_TOWER';
             this.pushMsg(
               'atc',
               this.station,
-              `${this.callsign}, na ose dráhy ${destination.runwayIdent} kontaktujte ${destFac.twrName} na ${destFac.twrFreq}.`,
+              czCur
+                ? `${this.callsign}, na ose dráhy ${destination.runwayIdent} kontaktujte ${destFac.twrName} na ${destFac.twrFreq}.`
+                : `${this.callsign}, established runway ${destination.runwayIdent}, contact ${destFac.twrName} on ${destFac.twrFreq}.`,
             );
             this.pending = {
               kind: 'freq',
-              buttonLabel: `✓ Přeladit ${destFac.twrFreq} (${destFac.twrName})`,
-              readback: `Přelaďuji ${destFac.twrFreq}, ${this.callsign}.`,
+              buttonLabel: czCur ? `✓ Přeladit ${destFac.twrFreq} (${destFac.twrName})` : `✓ Contact ${destFac.twrFreq} (${destFac.twrName})`,
+              readback: czCur ? `Přelaďuji ${destFac.twrFreq}, ${this.callsign}.` : `Contacting ${destFac.twrFreq}, ${this.callsign}.`,
               nextStation: destFac.twrName,
               nextFreq: destFac.twrFreq,
               apArmIls: Boolean(destination.ilsId),
@@ -962,30 +1081,38 @@ export class AtcSystem {
                 this.pushMsg(
                   'atc',
                   destFac.twrName,
-                  `${this.callsign}, ${destFac.twrName}, ${windTxt}, dráha ${destination.runwayIdent}, povoleno přistání.`,
+                  czTwr
+                    ? `${this.callsign}, ${destFac.twrName}, ${windCz}, dráha ${destination.runwayIdent}, povoleno přistání.`
+                    : `${this.callsign}, ${destFac.twrName}, ${windEn}, runway ${destination.runwayIdent}, cleared to land.`,
                 );
                 this.pending = {
                   kind: 'ack',
-                  buttonLabel: '✓ Povoleno přistání',
-                  readback: `Povoleno přistání dráha ${destination.runwayIdent}, ${this.callsign}.`,
+                  buttonLabel: czTwr ? '✓ Povoleno přistání' : '✓ Cleared to land',
+                  readback: czTwr
+                    ? `Povoleno přistání dráha ${destination.runwayIdent}, ${this.callsign}.`
+                    : `Cleared to land runway ${destination.runwayIdent}, ${this.callsign}.`,
                 };
               },
             };
             return;
           } else {
-            // Already on tower or uncontrolled destination
             this.phase = 'FINAL_TOWER';
             this.clearedToLand = true;
-            const twrName = destFac ? destFac.twrName : `${destination.icao} Provoz`;
+            const twrName = destFac ? destFac.twrName : `${destination.icao} Traffic`;
+            const czTwr = isCzechStation(twrName);
             this.pushMsg(
               'atc',
               twrName,
-              `${this.callsign}, ${windTxt}, dráha ${destination.runwayIdent}, ${destFac ? 'povoleno přistání' : 'dráha volná, přistání dle uvážení'}.`,
+              czTwr
+                ? `${this.callsign}, ${windCz}, dráha ${destination.runwayIdent}, ${destFac ? 'povoleno přistání' : 'dráha volná, přistání dle uvážení'}.`
+                : `${this.callsign}, ${windEn}, runway ${destination.runwayIdent}, ${destFac ? 'cleared to land' : 'runway clear, land at your discretion'}.`,
             );
             this.pending = {
               kind: 'ack',
-              buttonLabel: '✓ Rozumím',
-              readback: `Finále dráha ${destination.runwayIdent}, ${this.callsign}.`,
+              buttonLabel: czTwr ? '✓ Rozumím' : '✓ Roger',
+              readback: czTwr
+                ? `Finále dráha ${destination.runwayIdent}, ${this.callsign}.`
+                : `Final runway ${destination.runwayIdent}, ${this.callsign}.`,
               apArmIls: Boolean(destination.ilsId),
             };
             return;
@@ -996,6 +1123,7 @@ export class AtcSystem {
       // 3d. En-route IFR guidance (outside 24 NM destination approach zone)
       if ((!onFinalLeg || distDestNm >= 24) && this.phase === 'ENROUTE' && !this.pending) {
         const curFir = getFirAtXZ(acX, acZ, this.meta);
+        const czNextFir = isCzechStation(curFir.name);
 
         // 3d-i. Departure Approach -> En-route FIR ACC handoff (climb to filed cruise FL)
         const distFromDepNm = Math.hypot(acX - this.depX, acZ - this.depZ) * M_TO_NM;
@@ -1010,12 +1138,14 @@ export class AtcSystem {
           this.pushMsg(
             'atc',
             this.station,
-            `${this.callsign}, kontaktujte ${curFir.name} (${curFir.icao}) na ${curFir.freq}.`,
+            czCur
+              ? `${this.callsign}, kontaktujte ${curFir.name} (${curFir.icao}) na ${curFir.freq}.`
+              : `${this.callsign}, contact ${curFir.name} (${curFir.icao}) on ${curFir.freq}.`,
           );
           this.pending = {
             kind: 'freq',
-            buttonLabel: `✓ Přeladit ${curFir.freq} (${curFir.name})`,
-            readback: `Přelaďuji ${curFir.freq}, ${this.callsign}.`,
+            buttonLabel: czCur ? `✓ Přeladit ${curFir.freq} (${curFir.name})` : `✓ Contact ${curFir.freq} (${curFir.name})`,
+            readback: czCur ? `Přelaďuji ${curFir.freq}, ${this.callsign}.` : `Contacting ${curFir.freq}, ${this.callsign}.`,
             nextStation: curFir.name,
             nextFreq: curFir.freq,
             onConfirm: () => {
@@ -1032,12 +1162,16 @@ export class AtcSystem {
               this.pushMsg(
                 'atc',
                 curFir.name,
-                `${this.callsign}, ${curFir.name}, radarový kontakt. Stoupejte na ${altStr}${nextWp && nextHdg !== undefined ? `, pokračujte na ${nextWp} (kurz ${fmtHdg(nextHdg)}°)` : ''}.`,
+                czNextFir
+                  ? `${this.callsign}, ${curFir.name}, radarový kontakt. Stoupejte na ${altStr}${nextWp && nextHdg !== undefined ? `, pokračujte na ${nextWp} (kurz ${fmtHdg(nextHdg)}°)` : ''}.`
+                  : `${this.callsign}, ${curFir.name}, radar contact. Climb to ${altStr}${nextWp && nextHdg !== undefined ? `, proceed direct ${nextWp} (heading ${fmtHdg(nextHdg)}°)` : ''}.`,
               );
               this.pending = {
                 kind: 'ack',
                 buttonLabel: `✓ ${altStr}${nextHdg !== undefined ? ` / ${fmtHdg(nextHdg)}°` : ''}`,
-                readback: `Stoupám ${altStr}${nextWp ? `, směr ${nextWp}` : ''}, ${this.callsign}.`,
+                readback: czNextFir
+                  ? `Stoupám ${altStr}${nextWp ? `, směr ${nextWp}` : ''}, ${this.callsign}.`
+                  : `Climbing ${altStr}${nextWp ? `, direct ${nextWp}` : ''}, ${this.callsign}.`,
                 apHeadingDeg: nextHdg,
                 apAltitudeFt: targetAlt,
               };
@@ -1053,12 +1187,14 @@ export class AtcSystem {
           this.pushMsg(
             'atc',
             this.station,
-            `${this.callsign}, opouštíte náš sektor, kontaktujte ${curFir.name} (${curFir.icao}) na ${curFir.freq}.`,
+            czCur
+              ? `${this.callsign}, opouštíte náš sektor, kontaktujte ${curFir.name} (${curFir.icao}) na ${curFir.freq}.`
+              : `${this.callsign}, leaving our airspace, contact ${curFir.name} (${curFir.icao}) on ${curFir.freq}.`,
           );
           this.pending = {
             kind: 'freq',
-            buttonLabel: `✓ Přeladit ${curFir.freq} (${curFir.name})`,
-            readback: `Přelaďuji ${curFir.freq}, na slyšenou, ${this.callsign}.`,
+            buttonLabel: czCur ? `✓ Přeladit ${curFir.freq} (${curFir.name})` : `✓ Contact ${curFir.freq} (${curFir.name})`,
+            readback: czCur ? `Přelaďuji ${curFir.freq}, na slyšenou, ${this.callsign}.` : `Contacting ${curFir.freq}, good day, ${this.callsign}.`,
             nextStation: curFir.name,
             nextFreq: curFir.freq,
             onConfirm: () => {
@@ -1075,12 +1211,16 @@ export class AtcSystem {
               this.pushMsg(
                 'atc',
                 curFir.name,
-                `${this.callsign}, ${curFir.name}, radarový kontakt, udržujte ${altStr}${nextWp && nextHdg !== undefined ? `, pokračujte na ${nextWp} (kurz ${fmtHdg(nextHdg)}°)` : ''}.`,
+                czNextFir
+                  ? `${this.callsign}, ${curFir.name}, radarový kontakt, udržujte ${altStr}${nextWp && nextHdg !== undefined ? `, pokračujte na ${nextWp} (kurz ${fmtHdg(nextHdg)}°)` : ''}.`
+                  : `${this.callsign}, ${curFir.name}, radar contact, maintain ${altStr}${nextWp && nextHdg !== undefined ? `, proceed direct ${nextWp} (heading ${fmtHdg(nextHdg)}°)` : ''}.`,
               );
               this.pending = {
                 kind: 'ack',
                 buttonLabel: `✓ ${curFir.icao}${nextHdg !== undefined ? ` / ${fmtHdg(nextHdg)}°` : ''}`,
-                readback: `Rozumím, ${altStr}${nextWp ? `, směr ${nextWp}` : ''}, ${this.callsign}.`,
+                readback: czNextFir
+                  ? `Rozumím, ${altStr}${nextWp ? `, směr ${nextWp}` : ''}, ${this.callsign}.`
+                  : `Roger, ${altStr}${nextWp ? `, direct ${nextWp}` : ''}, ${this.callsign}.`,
                 apHeadingDeg: nextHdg,
                 apAltitudeFt: this.filedPlan && this.todStep === 0 ? targetAlt : undefined,
               };
@@ -1101,12 +1241,16 @@ export class AtcSystem {
             this.pushMsg(
               'atc',
               this.station,
-              `${this.callsign}, pro přiblížení na ${destination.icao} zahajte klesání na ${descStr}.`,
+              czCur
+                ? `${this.callsign}, pro přiblížení na ${destination.icao} zahajte klesání na ${descStr}.`
+                : `${this.callsign}, descend to ${descStr} for approach into ${destination.icao}.`,
             );
             this.pending = {
               kind: 'ack',
-              buttonLabel: `✓ Klesám ${descStr}`,
-              readback: `Zahajuji klesání na ${descStr}, ${this.callsign}.`,
+              buttonLabel: czCur ? `✓ Klesám ${descStr}` : `✓ Descend ${descStr}`,
+              readback: czCur
+                ? `Zahajuji klesání na ${descStr}, ${this.callsign}.`
+                : `Descending to ${descStr}, ${this.callsign}.`,
               apAltitudeFt: descAlt,
             };
             return;
@@ -1119,12 +1263,16 @@ export class AtcSystem {
             this.pushMsg(
               'atc',
               this.station,
-              `${this.callsign}, pokračujte v klesání na ${descStr}, QNH ${Math.round(qnhHpa)}.`,
+              czCur
+                ? `${this.callsign}, pokračujte v klesání na ${descStr}, QNH ${Math.round(qnhHpa)}.`
+                : `${this.callsign}, descend to ${descStr}, QNH ${Math.round(qnhHpa)}.`,
             );
             this.pending = {
               kind: 'ack',
-              buttonLabel: `✓ Klesám ${descStr}`,
-              readback: `Klesám na ${descStr}, QNH ${Math.round(qnhHpa)}, ${this.callsign}.`,
+              buttonLabel: czCur ? `✓ Klesám ${descStr}` : `✓ Descend ${descStr}`,
+              readback: czCur
+                ? `Klesám na ${descStr}, QNH ${Math.round(qnhHpa)}, ${this.callsign}.`
+                : `Descending to ${descStr}, QNH ${Math.round(qnhHpa)}, ${this.callsign}.`,
               apAltitudeFt: descAlt,
             };
             return;
@@ -1144,17 +1292,20 @@ export class AtcSystem {
             this.lastLegWpId = activeLeg.waypoint.id;
             this.lastVectorHdg = vecHdg;
             this.lastVectorTimeSec = this.simTimeSec;
-            const turnDir = wrap180(vecHdg - telemetry.headingDeg) >= 0 ? 'vpravo' : 'vlevo';
+            const turnRight = wrap180(vecHdg - telemetry.headingDeg) >= 0;
             const hdgStr = fmtHdg(vecHdg);
             this.pushMsg(
               'atc',
               this.station,
-              `${this.callsign}, další bod ${activeLeg.waypoint.label} (${(activeLeg.distM * M_TO_NM).toFixed(0)} NM), točte ${turnDir} kurz ${hdgStr}°.`,
+              czCur
+                ? `${this.callsign}, další bod ${activeLeg.waypoint.label} (${(activeLeg.distM * M_TO_NM).toFixed(0)} NM), točte ${turnRight ? 'vpravo' : 'vlevo'} kurz ${hdgStr}°.`: `${this.callsign}, proceed direct ${activeLeg.waypoint.label} (${(activeLeg.distM * M_TO_NM).toFixed(0)} NM), turn ${turnRight ? 'right' : 'left'} heading ${hdgStr}°.`,
             );
             this.pending = {
               kind: 'ack',
               buttonLabel: `✓ ${activeLeg.waypoint.label} (${hdgStr}°)`,
-              readback: `Směr ${activeLeg.waypoint.label}, kurz ${hdgStr}°, ${this.callsign}.`,
+              readback: czCur
+                ? `Směr ${activeLeg.waypoint.label}, kurz ${hdgStr}°, ${this.callsign}.`
+                : `Direct ${activeLeg.waypoint.label}, heading ${hdgStr}°, ${this.callsign}.`,
               apHeadingDeg: vecHdg,
             };
             return;
@@ -1167,17 +1318,21 @@ export class AtcSystem {
           ) {
             this.lastVectorHdg = vecHdg;
             this.lastVectorTimeSec = this.simTimeSec;
-            const turnDir = wrap180(vecHdg - telemetry.headingDeg) >= 0 ? 'vpravo' : 'vlevo';
+            const turnRight = wrap180(vecHdg - telemetry.headingDeg) >= 0;
             const hdgStr = fmtHdg(vecHdg);
             this.pushMsg(
               'atc',
               this.station,
-              `${this.callsign}, točte ${turnDir} kurz ${hdgStr}°, směr ${activeLeg.waypoint.label} (${(activeLeg.distM * M_TO_NM).toFixed(0)} NM).`,
+              czCur
+                ? `${this.callsign}, točte ${turnRight ? 'vpravo' : 'vlevo'} kurz ${hdgStr}°, směr ${activeLeg.waypoint.label} (${(activeLeg.distM * M_TO_NM).toFixed(0)} NM).`
+                : `${this.callsign}, turn ${turnRight ? 'right' : 'left'} heading ${hdgStr}°, direct ${activeLeg.waypoint.label} (${(activeLeg.distM * M_TO_NM).toFixed(0)} NM).`,
             );
             this.pending = {
               kind: 'ack',
-              buttonLabel: `✓ Kurz ${hdgStr}°`,
-              readback: `Kurz ${hdgStr}°, ${this.callsign}.`,
+              buttonLabel: czCur ? `✓ Kurz ${hdgStr}°` : `✓ HDG ${hdgStr}°`,
+              readback: czCur
+                ? `Kurz ${hdgStr}°, ${this.callsign}.`
+                : `Heading ${hdgStr}°, ${this.callsign}.`,
               apHeadingDeg: vecHdg,
             };
             return;
@@ -1190,10 +1345,13 @@ export class AtcSystem {
     if (this.phase === 'FINAL_TOWER' && this.clearedToLand && telemetry.onGround && telemetry.gsKt < 28) {
       this.phase = 'LANDED';
       this.pending = null;
+      const cz = isCzechStation(this.station);
       this.pushMsg(
         'atc',
         this.station,
-        `${this.callsign}, přistání v pořádku, uvolněte dráhu, hezký den.`,
+        cz
+          ? `${this.callsign}, přistání v pořádku, uvolněte dráhu, hezký den.`
+          : `${this.callsign}, vacate runway when able, welcome and have a nice day.`,
       );
     }
   }
@@ -1201,6 +1359,12 @@ export class AtcSystem {
   consumeDirty(): boolean {
     if (!this.dirty) return false;
     this.dirty = false;
+    return true;
+  }
+
+  consumeNewAtcMessage(): boolean {
+    if (!this.hasNewAtcMsg) return false;
+    this.hasNewAtcMsg = false;
     return true;
   }
 

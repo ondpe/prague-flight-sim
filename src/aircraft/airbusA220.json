@@ -3,12 +3,30 @@
   "name": "Airbus A220-300",
   "description": "Moderní dopravní proudový letoun (2× PW1524G, 208 kN, zatahovací podvozek [G])",
   "massKg": 56000,
-  "inertia": [1050000, 1950000, 820000],
-  "eyeOffset": [-0.52, 1.05, -14.2],
+  "inertia": [
+    1050000,
+    1950000,
+    820000
+  ],
+  "eyeOffset": [
+    -0.52,
+    1.05,
+    -14.2
+  ],
   "wingspanM": 35.1,
   "chordM": 3.45,
-  "fuselageDragArea": [38.0, 48.0, 2.25],
-  "flapDetentsDeg": [0, 10, 18, 25, 35],
+  "fuselageDragArea": [
+    38,
+    48,
+    2.25
+  ],
+  "flapDetentsDeg": [
+    0,
+    10,
+    18,
+    25,
+    35
+  ],
   "flapClMax": 0.92,
   "flapCdMax": 0.11,
   "flapPitchMoment": -42000,
@@ -23,7 +41,7 @@
     "maxRpm": 100,
     "propEfficiency": 0.85,
     "maxStaticThrustN": 208000,
-    "torqueFactor": 0.0
+    "torqueFactor": 0
   },
   "surfaces": {
     "leftWing": {
@@ -33,10 +51,18 @@
       "cl0": 0.18,
       "clAlpha": 5.4,
       "clMax": 1.62,
-      "stallDeg": 16.0,
+      "stallDeg": 16,
       "cd0": 0.0085,
-      "pos": [-8.4, -0.7, 0.55],
-      "normal": [0, 1, 0],
+      "pos": [
+        -8.4,
+        -0.7,
+        0.55
+      ],
+      "normal": [
+        0,
+        1,
+        0
+      ],
       "incidenceDeg": 1.4,
       "controlCl": 0.34
     },
@@ -47,24 +73,40 @@
       "cl0": 0.18,
       "clAlpha": 5.4,
       "clMax": 1.62,
-      "stallDeg": 16.0,
+      "stallDeg": 16,
       "cd0": 0.0085,
-      "pos": [8.4, -0.7, 0.55],
-      "normal": [0, 1, 0],
+      "pos": [
+        8.4,
+        -0.7,
+        0.55
+      ],
+      "normal": [
+        0,
+        1,
+        0
+      ],
       "incidenceDeg": 1.4,
       "controlCl": 0.34
     },
     "hTail": {
       "area": 24.5,
       "aspectRatio": 5.1,
-      "oswald": 0.80,
+      "oswald": 0.8,
       "cl0": -0.05,
       "clAlpha": 4.45,
       "clMax": 1.2,
-      "stallDeg": 16.0,
+      "stallDeg": 16,
       "cd0": 0.009,
-      "pos": [0, 1.4, 17.4],
-      "normal": [0, 1, 0],
+      "pos": [
+        0,
+        1.4,
+        17.4
+      ],
+      "normal": [
+        0,
+        1,
+        0
+      ],
       "incidenceDeg": -1.65,
       "controlCl": 0.86
     },
@@ -72,21 +114,33 @@
       "area": 18.5,
       "aspectRatio": 1.9,
       "oswald": 0.78,
-      "cl0": 0.0,
+      "cl0": 0,
       "clAlpha": 3.6,
       "clMax": 1.08,
-      "stallDeg": 18.0,
+      "stallDeg": 18,
       "cd0": 0.009,
-      "pos": [0, 4.4, 17.2],
-      "normal": [1, 0, 0],
-      "incidenceDeg": 0.0,
+      "pos": [
+        0,
+        4.4,
+        17.2
+      ],
+      "normal": [
+        1,
+        0,
+        0
+      ],
+      "incidenceDeg": 0,
       "controlCl": 0.68
     }
   },
   "gear": [
     {
       "name": "nose",
-      "pos": [0, -2.95, -13.5],
+      "pos": [
+        0,
+        -2.95,
+        -13.5
+      ],
       "travelM": 0.45,
       "springK": 1850000,
       "damperC": 260000,
@@ -96,7 +150,11 @@
     },
     {
       "name": "left",
-      "pos": [-3.4, -2.90, 1.55],
+      "pos": [
+        -3.4,
+        -2.9,
+        1.55
+      ],
       "travelM": 0.48,
       "springK": 2950000,
       "damperC": 390000,
@@ -105,7 +163,11 @@
     },
     {
       "name": "right",
-      "pos": [3.4, -2.90, 1.55],
+      "pos": [
+        3.4,
+        -2.9,
+        1.55
+      ],
       "travelM": 0.48,
       "springK": 2950000,
       "damperC": 390000,
@@ -136,5 +198,6 @@
     "liftDumpCl": -0.62,
     "flightDeployFraction": 0.55,
     "pitchMoment": 28000
-  }
+  },
+  "serviceCeilingFt": 41000
 }
