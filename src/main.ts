@@ -954,12 +954,16 @@ async function bootstrap(): Promise<void> {
         if (flightPlan.updatePosition(fdm.position.x, fdm.position.z)) {
           syncFlightPlanUi();
         }
-        if (autopilot.state.engaged) {
+        if (autopilot.state.engaged || autopilot.state.atEngaged) {
           const stepTel = fdm.getTelemetry(terrain, controls.state, wind);
           const activeNavLeg = flightPlan.getActiveLeg(fdm.position.x, fdm.position.z);
           autopilot.update(stepDt, fdm, stepTel, controls.state, activeIls, activeNavLeg);
-          controls.stickRoll = controls.state.roll;
-          controls.stickPitch = controls.state.pitch;
+          if (autopilot.state.engaged) {
+            if (autopilot.state.lateralMode !== 'OFF') {
+              controls.stickRoll = controls.state.roll;
+            }
+            controls.stickPitch = controls.state.pitch;
+          }
         }
         fdm.step(stepDt, controls.state, terrain, wind);
         accumulator -= stepDt;

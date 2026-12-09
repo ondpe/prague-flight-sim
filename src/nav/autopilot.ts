@@ -4,7 +4,7 @@ import type { AircraftTelemetry, ControlInputs, FlightDynamicsModel } from '../p
 import type { IlsStation } from '../world/types';
 import type { ActiveNavLeg } from './flightPlan';
 
-export type ApLateralMode = 'HDG' | 'NAV' | 'ILS';
+export type ApLateralMode = 'OFF' | 'HDG' | 'NAV' | 'ILS';
 export type ApVerticalMode = 'ALT' | 'VS';
 export type ApAprPhase = 'OFF' | 'OUTBOUND' | 'INTERCEPT' | 'LOC' | 'GS' | 'FLARE' | 'ROLLOUT';
 
@@ -44,7 +44,8 @@ function clamp(v: number, lo: number, hi: number): number {
 
 /**
  * Multi-aircraft Cascaded Autopilot:
- * - Lateral: Heading Select (HDG) + Flight Plan (NAV) + smart ILS Approach (ILS).
+ * - Master AP switch activates the system; inside it HDG, NAV, ILS, and A/T are toggleable modes.
+ * - Lateral: OFF (manual roll), Heading Select (HDG), Flight Plan (NAV), or smart ILS Approach (ILS).
  * - Vertical: Altitude Hold (ALT) + Vertical Speed Hold (VS) + Glideslope tracking (GS) + touchdown flare.
  * - Optional Autothrottle (A/T) + automatic gear/flap config on ILS final for jet airliners/business jets.
  */
@@ -54,7 +55,7 @@ export class AutopilotController {
     hasIls: false,
     hasAutothrottle: false,
     engaged: false,
-    lateralMode: 'HDG',
+    lateralMode: 'OFF',
     verticalMode: 'ALT',
     aprPhase: 'OFF',
     hdgBugDeg: 240,
@@ -103,7 +104,7 @@ export class AutopilotController {
 
   disengage(keepAutothrottle = false): void {
     this.state.engaged = false;
-    this.state.lateralMode = 'HDG';
+    this.state.lateralMode = 'OFF';
     this.state.verticalMode = 'ALT';
     this.state.aprPhase = 'OFF';
     if (!keepAutothrottle) {
@@ -158,7 +159,7 @@ export class AutopilotController {
 
   toggle(telemetry: AircraftTelemetry): boolean {
     if (this.state.engaged) {
-      this.disengage(true);
+      this.disengage(false);
       return false;
     }
     return this.engage(telemetry);
@@ -202,6 +203,7 @@ export class AutopilotController {
 
   toggleAutothrottle(telemetry: AircraftTelemetry): boolean {
     if (!this.state.hasAutothrottle) return false;
+    if (telemetry.onGround && !this.state.atEngaged) return false;
     this.state.atEngaged = !this.state.atEngaged;
     if (this.state.atEngaged) {
       if (!this.spdPreselected) {
@@ -221,6 +223,11 @@ export class AutopilotController {
     activeLeg: ActiveNavLeg | null = null,
   ): void {
     if (!this.state.available) return;
+    if (mode === 'OFF') {
+      this.state.lateralMode = 'OFF';
+      this.state.aprPhase = 'OFF';
+      return;
+    }
     if (mode === 'ILS' && (!this.state.hasIls || !ilsStation)) return;
     if (mode === 'NAV' && !activeLeg) return;
 
@@ -315,7 +322,10 @@ export class AutopilotController {
     // =========================================================================
     // 1. LATERAL & VERTICAL NAVIGATION OUTER LOOP
     // =========================================================================
-    if (this.state.lateralMode === 'HDG') {
+    if (this.state.lateralMode === 'OFF') {
+      targetBankDeg = telemetry.rollDeg;
+      this.state.fmaText = `AP · ${vertFma}${this.state.atEngaged ? ' · A/T' : ''}`;
+    } else if (this.state.lateralMode === 'HDG') {
       const hdgErr = wrap180(this.state.hdgBugDeg - telemetry.headingDeg);
       targetBankDeg = clamp(hdgErr * 1.35, -maxBank, maxBank);
       this.state.fmaText = `AP · HDG ${String(this.state.hdgBugDeg).padStart(3, '0')}° · ${vertFma}`;
@@ -594,7 +604,11 @@ export class AutopilotController {
     const cmdRoll = clamp(bankErr * 0.032 - rollRateDegS * 0.018, -0.75, 0.75);
     const cmdPitch = clamp(pitchErr * 0.052 - pitchRateDegS * 0.032, -0.65, 0.75);
 
-    inputs.roll = cmdRoll;
+    if (this.state.lateralMode !== 'OFF') {
+      inputs.roll = cmdRoll;
+    } else {
+      this.smoothBankCmd = telemetry.rollDeg;
+    }
     inputs.pitch = cmdPitch;
 
     // Slowly offload steady-state pitch command to elevator trim for smooth handoff on AP disconnect

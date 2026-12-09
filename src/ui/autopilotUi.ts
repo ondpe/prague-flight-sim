@@ -174,7 +174,7 @@ export class AutopilotPanel {
     this.btnHdg.addEventListener('click', () => {
       this.btnHdg.blur();
       if (this.ap.state.engaged && this.ap.state.lateralMode === 'HDG') {
-        this.ap.disengage(true);
+        this.ap.setLateralMode('OFF', this.cb.getTelemetry(), this.cb.getActiveIls(), this.cb.getActiveNavLeg());
       } else {
         this.ap.setLateralMode('HDG', this.cb.getTelemetry(), this.cb.getActiveIls(), this.cb.getActiveNavLeg());
       }
@@ -226,10 +226,9 @@ export class AutopilotPanel {
     this.btnNav.addEventListener('click', () => {
       this.btnNav.blur();
       const leg = this.cb.getActiveNavLeg();
-      if (!leg) return;
       if (this.ap.state.engaged && this.ap.state.lateralMode === 'NAV') {
-        this.ap.setLateralMode('HDG', this.cb.getTelemetry(), this.cb.getActiveIls(), leg);
-      } else {
+        this.ap.setLateralMode('OFF', this.cb.getTelemetry(), this.cb.getActiveIls(), leg);
+      } else if (leg) {
         this.ap.setLateralMode('NAV', this.cb.getTelemetry(), this.cb.getActiveIls(), leg);
       }
       notify();
@@ -244,10 +243,9 @@ export class AutopilotPanel {
     this.btnIls.addEventListener('click', () => {
       this.btnIls.blur();
       const ils = this.cb.getActiveIls();
-      if (!ils) return;
       if (this.ap.state.engaged && this.ap.state.lateralMode === 'ILS') {
-        this.ap.setLateralMode('HDG', this.cb.getTelemetry(), ils, this.cb.getActiveNavLeg());
-      } else {
+        this.ap.setLateralMode('OFF', this.cb.getTelemetry(), ils, this.cb.getActiveNavLeg());
+      } else if (ils) {
         this.ap.setLateralMode('ILS', this.cb.getTelemetry(), ils, this.cb.getActiveNavLeg());
       }
       notify();

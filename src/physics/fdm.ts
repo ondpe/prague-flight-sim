@@ -395,7 +395,8 @@ export class FlightDynamicsModel {
           const vWheelWorld = vWheelBody.clone().applyQuaternion(this.orientation);
 
           const vUp = vWheelWorld.y;
-          const normalForce = Math.max(0, wheel.springK * clampedPen - wheel.damperC * vUp);
+          // Extra vertical strut damping eliminates micro-bouncing on uneven/sloped ground
+          const normalForce = Math.max(0, wheel.springK * clampedPen - wheel.damperC * 1.45 * vUp);
 
           // Speed-sensitive gentle nosewheel steering: full deflection at taxi speed, smoothly tapers
           // down as speed builds so aerodynamic rudder takes over cleanly during takeoff roll!
@@ -431,14 +432,18 @@ export class FlightDynamicsModel {
             brakeEffort = 0.5;
           }
 
-          const lonSign = Math.tanh(vLon * 2.2);
-          // Realistic weight-dependent antiskid tire friction (scales with actual normal load on gear)
+          // Realistic weight-dependent antiskid tire friction (impulse-clamped so it never overshoots zero & chatters)
           const brakeMu = ground.surface === 'paved' ? (isJet ? 0.27 : 0.35) : 0.16;
           const tireLimitedBrakeF = normalForce * brakeMu;
           const brakeF = brakeEffort * Math.min(spec.maxBrakeForceN * 0.45, tireLimitedBrakeF);
           const maxLonF = normalForce * rollMu + brakeF;
-          const fLonWheel = -lonSign * maxLonF;
-          const fLatWheel = -Math.tanh(vLat * 1.8) * normalForce * wheel.latFriction;
+          const wheelMassShare = spec.massKg / Math.max(1, spec.gear.length);
+          const stopLonF = (Math.abs(vLon) * wheelMassShare) / Math.max(0.015, dt * 3.0);
+          const fLonWheel = -Math.sign(vLon) * Math.min(maxLonF, stopLonF);
+
+          const maxLatF = normalForce * wheel.latFriction;
+          const stopLatF = (Math.abs(vLat) * wheelMassShare) / Math.max(0.015, dt * 2.5);
+          const fLatWheel = -Math.sign(vLat) * Math.min(maxLatF, stopLatF);
 
           const nBody = new THREE.Vector3(ground.normalX, ground.normalY, ground.normalZ)
             .applyQuaternion(_qInv)
@@ -457,11 +462,12 @@ export class FlightDynamicsModel {
     }
     this.onGround = wheelsInContact > 0;
 
-    // Inertia-scaled rotational damping (works consistently from 450 kg UL to 64 t Airbus A320)
+    // Inertia-scaled rotational damping (plus strong strut-stabilized damping while resting on wheels)
     const [ix, iy, iz] = spec.inertia;
-    _vTorque.x -= this.angularVelocity.x * (ix * 0.105);
-    _vTorque.y -= this.angularVelocity.y * (iy * 0.08);
-    _vTorque.z -= this.angularVelocity.z * (iz * 0.10);
+    const gearContactFrac = wheelsInContact / Math.max(1, spec.gear.length);
+    _vTorque.x -= this.angularVelocity.x * (ix * (0.105 + gearContactFrac * 1.45));
+    _vTorque.y -= this.angularVelocity.y * (iy * (0.08 + gearContactFrac * 0.55));
+    _vTorque.z -= this.angularVelocity.z * (iz * (0.10 + gearContactFrac * 1.85));
 
     // Record specific (non-gravitational) body acceleration for slip ball & G-meter
     this.lastNonGravBodyAcc.copy(_vForce).divideScalar(spec.massKg);
@@ -475,6 +481,28 @@ export class FlightDynamicsModel {
     _vWorldForce.y -= spec.massKg * G;
 
     this.velocity.addScaledVector(_vWorldForce, dt / spec.massKg);
+
+    // Standstill settling: when parked or stopped on the runway with idle throttle, suppress micro-jitter completely
+    const groundSpdNow = Math.hypot(this.velocity.x, this.velocity.z);
+    if (
+      wheelsInContact >= 2 &&
+      groundSpdNow < 0.45 &&
+      inputs.throttle < 0.08 &&
+      inputs.reverseThrust === 0 &&
+      (inputs.parkingBrake || inputs.brakeLeft > 0.15 || inputs.brakeRight > 0.15 || groundSpdNow < 0.15)
+    ) {
+      const damp = Math.max(0, 1 - dt * 14);
+      this.velocity.x *= damp;
+      this.velocity.z *= damp;
+      if (Math.abs(this.velocity.y) < 0.12) this.velocity.y *= Math.max(0, 1 - dt * 18);
+      if (groundSpdNow < 0.04) {
+        this.velocity.x = 0;
+        this.velocity.z = 0;
+      }
+      this.angularVelocity.multiplyScalar(Math.max(0, 1 - dt * 16));
+      if (this.angularVelocity.lengthSq() < 1e-6) this.angularVelocity.set(0, 0, 0);
+    }
+
     this.position.addScaledVector(this.velocity, dt);
 
     // Safety floor so aircraft never falls through terrain + crash detection triggers
