@@ -8,6 +8,7 @@ import {
   EUROPE_MAJOR_RIVERS,
   EUROPE_RELIEF_POLYS,
 } from '../world/europeMapGeo';
+import type { ExploredTileRecord } from '../world/exploredCache';
 import { DEG_TO_RAD, M_TO_FT, M_TO_NM, RAD_TO_DEG } from '../physics/atmosphere';
 import type { TerrainQuery } from '../physics/terrainQuery';
 import type {
@@ -133,6 +134,20 @@ export class NavMapPanel {
   private primaryRoads: IndexedPoly[] = [];
   private secondaryRoads: IndexedPoly[] = [];
   private readonly dynamicTiles = new Map<
+    string,
+    {
+      highways: IndexedPoly[];
+      primaryRoads: IndexedPoly[];
+      secondaryRoads: IndexedPoly[];
+      rails: IndexedPoly[];
+      smallUrban: IndexedPoly[];
+      water: IndexedPoly[];
+      waterways: IndexedPoly[];
+      places: MapPlaceLabel[];
+      peaks: MapPeakLabel[];
+    }
+  >();
+  private readonly exploredTiles = new Map<
     string,
     {
       highways: IndexedPoly[];
@@ -482,6 +497,43 @@ export class NavMapPanel {
 
   removeDynamicTileData(tileKey: string): void {
     if (!this.dynamicTiles.delete(tileKey)) return;
+    this.baseDirty = true;
+    if (this.open) this.renderFrame(true);
+  }
+
+  /** Store a simplified explored tile so previously flown areas remain visible even after 3D tile eviction or app reload */
+  addExploredTile(record: ExploredTileRecord): void {
+    this.exploredTiles.set(record.tileKey, {
+      highways: indexLines(record.hw, 0),
+      primaryRoads: indexLines(record.pri, 140),
+      secondaryRoads: [],
+      rails: indexLines(record.rail, 300),
+      smallUrban: indexPolygons(record.urb, 160),
+      water: indexPolygons(record.wat, 120),
+      waterways: indexLines(record.wtr, 200),
+      places: record.places,
+      peaks: record.peaks,
+    });
+    this.baseDirty = true;
+    if (this.open) this.renderFrame(true);
+  }
+
+  addExploredTiles(records: ExploredTileRecord[]): void {
+    if (records.length === 0) return;
+    for (let i = 0; i < records.length; i++) {
+      const r = records[i];
+      this.exploredTiles.set(r.tileKey, {
+        highways: indexLines(r.hw, 0),
+        primaryRoads: indexLines(r.pri, 140),
+        secondaryRoads: [],
+        rails: indexLines(r.rail, 300),
+        smallUrban: indexPolygons(r.urb, 160),
+        water: indexPolygons(r.wat, 120),
+        waterways: indexLines(r.wtr, 200),
+        places: r.places,
+        peaks: r.peaks,
+      });
+    }
     this.baseDirty = true;
     if (this.open) this.renderFrame(true);
   }
@@ -1257,23 +1309,24 @@ export class NavMapPanel {
       ctx.restore();
     };
 
-    drawIndexed(this.majorUrban, '#25262a');
-    if (this.pxPerM >= 0.0045) {
-      for (const t of this.dynamicTiles.values()) {
-        drawIndexed(t.smallUrban, '#25262a');
+    const forEachTile = (fn: (t: (typeof this.dynamicTiles extends Map<string, infer V> ? V : never)) => void) => {
+      for (const t of this.dynamicTiles.values()) fn(t);
+      for (const [key, t] of this.exploredTiles) {
+        if (!this.dynamicTiles.has(key)) fn(t);
       }
+    };
+
+    drawIndexed(this.majorUrban, '#25262a');
+    if (this.pxPerM >= 0.0032) {
+      forEachTile((t) => drawIndexed(t.smallUrban, '#25262a'));
     }
     drawIndexed(this.majorWater, '#1b496e');
-    if (this.pxPerM >= 0.0045) {
-      for (const t of this.dynamicTiles.values()) {
-        drawIndexed(t.water, '#1b496e');
-      }
+    if (this.pxPerM >= 0.0032) {
+      forEachTile((t) => drawIndexed(t.water, '#1b496e'));
     }
     drawIndexedLines(this.waterways, 'rgba(56, 138, 198, 0.55)', 1.2);
-    if (this.pxPerM >= 0.005) {
-      for (const t of this.dynamicTiles.values()) {
-        drawIndexedLines(t.waterways, 'rgba(56, 138, 198, 0.52)', 1.1);
-      }
+    if (this.pxPerM >= 0.004) {
+      forEachTile((t) => drawIndexedLines(t.waterways, 'rgba(56, 138, 198, 0.52)', 1.1));
     }
 
     // 2. Road network (motorways, trunks, primary I. class, secondary II. class) & railways
@@ -1284,26 +1337,20 @@ export class NavMapPanel {
           drawIndexedLines(t.secondaryRoads, 'rgba(203, 213, 225, 0.28)', 0.85);
         }
       }
-      if (this.pxPerM >= 0.004) {
+      if (this.pxPerM >= 0.0035) {
         drawIndexedLines(this.primaryRoads, 'rgba(251, 191, 36, 0.34)', 1.0);
-        for (const t of this.dynamicTiles.values()) {
-          drawIndexedLines(t.primaryRoads, 'rgba(251, 191, 36, 0.34)', 1.0);
-        }
+        forEachTile((t) => drawIndexedLines(t.primaryRoads, 'rgba(251, 191, 36, 0.34)', 1.0));
       }
       if (this.pxPerM >= 0.0022) {
         drawIndexedLines(this.mainRails, 'rgba(148, 163, 184, 0.42)', 1.0, [4, 3]);
-        for (const t of this.dynamicTiles.values()) {
-          drawIndexedLines(t.rails, 'rgba(148, 163, 184, 0.42)', 1.0, [4, 3]);
-        }
+        forEachTile((t) => drawIndexedLines(t.rails, 'rgba(148, 163, 184, 0.42)', 1.0, [4, 3]));
       }
       drawIndexedLines(this.mainHighways, 'rgba(245, 158, 11, 0.52)', 1.35);
-      for (const t of this.dynamicTiles.values()) {
-        drawIndexedLines(t.highways, 'rgba(245, 158, 11, 0.55)', 1.35);
-      }
+      forEachTile((t) => drawIndexedLines(t.highways, 'rgba(245, 158, 11, 0.55)', 1.35));
     }
 
-    // 2b. Streamed VFR place names (cities, towns, villages) & mountain peaks with screen-space decluttering
-    if (this.dynamicTiles.size > 0) {
+    // 2b. Streamed & explored VFR place names (cities, towns, villages) & mountain peaks with screen-space decluttering
+    if (this.dynamicTiles.size > 0 || this.exploredTiles.size > 0) {
       const occupiedCells = new Set<string>();
       const claimSlot = (sx: number, sy: number, cellW: number, cellH: number): boolean => {
         const key = `${Math.floor(sx / cellW)}_${Math.floor(sy / cellH)}`;
@@ -1317,7 +1364,7 @@ export class NavMapPanel {
       const seenPlace = new Set<string>();
       const seenPeak = new Set<string>();
 
-      for (const t of this.dynamicTiles.values()) {
+      forEachTile((t) => {
         for (let i = 0; i < t.places.length; i++) {
           const p = t.places[i];
           if (p.x < minWX || p.x > maxWX || p.z < minWZ || p.z > maxWZ) continue;
@@ -1338,7 +1385,7 @@ export class NavMapPanel {
             peakCandidates.push(pk);
           }
         }
-      }
+      });
 
       placeCandidates.sort((a, b) => a.rank - b.rank);
       peakCandidates.sort((a, b) => b.eleM - a.eleM);

@@ -38,6 +38,7 @@ import { BaseTerrainWorld } from './world/terrainMesh';
 import { applyTerrainSeason, createTerrainSeasonUniforms } from './world/terrainShader';
 import { buildEuropeanAirportGround, buildEuropeanAirports } from './world/europeAirports';
 import { CelestialSky } from './world/celestialSky';
+import { ExploredMapStore, simplifyTilePayload } from './world/exploredCache';
 import { WeatherSystem } from './world/weather';
 import type {
   AirportData,
@@ -313,6 +314,7 @@ async function bootstrap(): Promise<void> {
   scene.add(distantTerrain.group);
 
   let navMap!: NavMapPanel;
+  const exploredStore = new ExploredMapStore();
   const roadStreamer = new CzechRoadStreamer(terrain, seasonUniforms, isTouch, {
     onTemplateReady: (template) => {
       dynamicBuildings.setTileTemplate(template);
@@ -324,6 +326,9 @@ async function bootstrap(): Promise<void> {
       dynamicBuildings.refreshTilesForDem(payload.tx, payload.ty);
       nightWorld.registerDynamicTile(payload);
       navMap?.addDynamicTileData(payload);
+      const exploredRec = simplifyTilePayload(payload);
+      exploredStore.saveTile(exploredRec);
+      navMap?.addExploredTile(exploredRec);
     },
     onTileEvicted: (tileKey, tx, ty) => {
       baseTerrain.setDetailTileLoaded(tx, ty, false);
@@ -724,6 +729,10 @@ async function bootstrap(): Promise<void> {
       atc.fileFlightPlan(plan, acX, acZ, tel, weather.state.qnhHpa, leg);
       atcPanel?.sync();
     },
+  });
+
+  void exploredStore.loadAll().then((recs) => {
+    if (recs.length > 0) navMap.addExploredTiles(recs);
   });
 
   topBarHandle = buildTopBar(topBarEl, AIRCRAFT_LIST, presets, airports, ilsStations, weather.state, {
