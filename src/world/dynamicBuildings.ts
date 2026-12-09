@@ -525,6 +525,9 @@ export class DynamicCzechBuildingsStreamer {
             const footprint = w * d;
             if (footprint < 120 && rh < 11) continue;
 
+            // Keep all runways & safety strips strictly clear of streamed 3D buildings
+            if (this.terrain.isInsideRunwayStrip(cx, cz, Math.max(w, d) * 0.5 + 32)) continue;
+
             const hashH = Math.abs(Math.round(cx * 0.13 + cz * 0.29)) % 8;
             const h = rh >= 4 ? Math.min(160, rh) : footprint > 1400 ? 10 + (hashH % 5) : 7.5 + hashH;
 

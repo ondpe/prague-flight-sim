@@ -1,4 +1,12 @@
-import type { AirportData, IlsSpec, RegionMetadata, RunwayData } from './types';
+import type {
+  AirportData,
+  AirportGroundData,
+  ApronData,
+  IlsSpec,
+  RegionMetadata,
+  RunwayData,
+  TaxiwayData,
+} from './types';
 
 /** Expanded navigable & streaming world bounds covering Europe (Lisbon/Dublin to Athens/Helsinki) */
 export const EUROPE_WORLD_HALF_X = 2_200_000;
@@ -22,6 +30,10 @@ interface EuroRunwaySpec {
   lengthM: number;
   widthM: number;
   headingDeg: number;
+  /** Exact real-world WGS84 center latitude of this runway (overrides airport lat + offset) */
+  centerLat?: number;
+  /** Exact real-world WGS84 center longitude of this runway (overrides airport lon + offset) */
+  centerLon?: number;
   /** Lateral offset from airport center (m, perpendicular right of headingDeg) for parallel runways */
   latOffsetM?: number;
   /** Longitudinal offset from airport center (m, along headingDeg) */
@@ -54,16 +66,17 @@ const EUROPEAN_AIRPORT_SPECS: EuroAirportSpec[] = [
         lengthM: 3500,
         widthM: 45,
         headingDeg: 115,
-        latOffsetM: -320,
+        centerLat: 48.1178,
+        centerLon: 16.5653,
         endA: { ident: '11', ils: { ident: 'OEX', freqMhz: 110.30, glideslopeDeg: 3.0 } },
         endB: { ident: '29', ils: { ident: 'OEN', freqMhz: 109.55, glideslopeDeg: 3.0 } },
       },
       {
         lengthM: 3600,
         widthM: 45,
-        headingDeg: 162,
-        latOffsetM: 650,
-        lonOffsetM: 450,
+        headingDeg: 163,
+        centerLat: 48.1051,
+        centerLon: 16.5835,
         endA: { ident: '16', ils: { ident: 'OEX', freqMhz: 108.50, glideslopeDeg: 3.0 } },
         endB: { ident: '34', ils: { ident: 'OEC', freqMhz: 108.10, glideslopeDeg: 3.0 } },
       },
@@ -156,18 +169,18 @@ const EUROPEAN_AIRPORT_SPECS: EuroAirportSpec[] = [
       {
         lengthM: 4000,
         widthM: 60,
-        headingDeg: 81,
-        latOffsetM: -1150,
-        lonOffsetM: -750,
+        headingDeg: 82,
+        centerLat: 48.3648,
+        centerLon: 11.7782,
         endA: { ident: '08L', ils: { ident: 'IMNE', freqMhz: 109.50, glideslopeDeg: 3.0 } },
         endB: { ident: '26R', ils: { ident: 'IMNW', freqMhz: 108.70, glideslopeDeg: 3.0 } },
       },
       {
         lengthM: 4000,
         widthM: 60,
-        headingDeg: 81,
-        latOffsetM: 1150,
-        lonOffsetM: 750,
+        headingDeg: 82,
+        centerLat: 48.3428,
+        centerLon: 11.7942,
         endA: { ident: '08R', ils: { ident: 'IMSE', freqMhz: 109.30, glideslopeDeg: 3.0 } },
         endB: { ident: '26L', ils: { ident: 'IMSW', freqMhz: 108.30, glideslopeDeg: 3.0 } },
       },
@@ -184,16 +197,18 @@ const EUROPEAN_AIRPORT_SPECS: EuroAirportSpec[] = [
       {
         lengthM: 4000,
         widthM: 60,
-        headingDeg: 69,
-        latOffsetM: -260,
+        headingDeg: 70,
+        centerLat: 50.0341,
+        centerLon: 8.5614,
         endA: { ident: '07C', ils: { ident: 'IFCE', freqMhz: 110.55, glideslopeDeg: 3.0 } },
         endB: { ident: '25C', ils: { ident: 'IFCW', freqMhz: 111.55, glideslopeDeg: 3.0 } },
       },
       {
         lengthM: 4000,
         widthM: 45,
-        headingDeg: 69,
-        latOffsetM: 260,
+        headingDeg: 70,
+        centerLat: 50.0297,
+        centerLon: 8.5640,
         endA: { ident: '07R', ils: { ident: 'IFSE', freqMhz: 110.95, glideslopeDeg: 3.0 } },
         endB: { ident: '25L', ils: { ident: 'IFSW', freqMhz: 111.15, glideslopeDeg: 3.0 } },
       },
@@ -210,16 +225,18 @@ const EUROPEAN_AIRPORT_SPECS: EuroAirportSpec[] = [
       {
         lengthM: 3600,
         widthM: 45,
-        headingDeg: 70,
-        latOffsetM: -950,
+        headingDeg: 69,
+        centerLat: 52.3755,
+        centerLon: 13.5094,
         endA: { ident: '07L', ils: { ident: 'IBNE', freqMhz: 110.70, glideslopeDeg: 3.0 } },
         endB: { ident: '25R', ils: { ident: 'IBNW', freqMhz: 109.90, glideslopeDeg: 3.0 } },
       },
       {
         lengthM: 4000,
         widthM: 60,
-        headingDeg: 70,
-        latOffsetM: 950,
+        headingDeg: 69,
+        centerLat: 52.3536,
+        centerLon: 13.5030,
         endA: { ident: '07R', ils: { ident: 'IBSE', freqMhz: 109.70, glideslopeDeg: 3.0 } },
         endB: { ident: '25L', ils: { ident: 'IBSW', freqMhz: 110.15, glideslopeDeg: 3.0 } },
       },
@@ -335,16 +352,18 @@ const EUROPEAN_AIRPORT_SPECS: EuroAirportSpec[] = [
       {
         lengthM: 3707,
         widthM: 45,
-        headingDeg: 132,
-        latOffsetM: 750,
+        headingDeg: 134,
+        centerLat: 47.4272,
+        centerLon: 19.2588,
         endA: { ident: '13R', ils: { ident: 'BPR', freqMhz: 109.50, glideslopeDeg: 3.0 } },
         endB: { ident: '31L', ils: { ident: 'BPL', freqMhz: 110.50, glideslopeDeg: 3.0 } },
       },
       {
         lengthM: 3010,
         widthM: 45,
-        headingDeg: 132,
-        latOffsetM: -750,
+        headingDeg: 134,
+        centerLat: 47.4460,
+        centerLon: 19.2610,
         endA: { ident: '13L', ils: { ident: 'BP', freqMhz: 109.15, glideslopeDeg: 3.0 } },
         endB: { ident: '31R', ils: { ident: 'BPR', freqMhz: 111.50, glideslopeDeg: 3.0 } },
       },
@@ -363,7 +382,9 @@ const EUROPEAN_AIRPORT_SPECS: EuroAirportSpec[] = [
       {
         lengthM: 3700,
         widthM: 60,
-        headingDeg: 156,
+        headingDeg: 155,
+        centerLat: 47.4602,
+        centerLon: 8.5458,
         endA: { ident: '16', ils: { ident: 'IZH', freqMhz: 110.50, glideslopeDeg: 3.0 } },
         endB: { ident: '34', ils: { ident: 'IZN', freqMhz: 110.75, glideslopeDeg: 3.0 } },
       },
@@ -371,8 +392,8 @@ const EUROPEAN_AIRPORT_SPECS: EuroAirportSpec[] = [
         lengthM: 3300,
         widthM: 60,
         headingDeg: 136,
-        latOffsetM: -520,
-        lonOffsetM: -420,
+        centerLat: 47.4750,
+        centerLon: 8.5469,
         endA: { ident: '14', ils: { ident: 'IKL', freqMhz: 108.30, glideslopeDeg: 3.0 } },
         endB: { ident: '32' },
       },
@@ -407,8 +428,8 @@ const EUROPEAN_AIRPORT_SPECS: EuroAirportSpec[] = [
         lengthM: 3800,
         widthM: 60,
         headingDeg: 183,
-        latOffsetM: 1850,
-        lonOffsetM: -1200,
+        centerLat: 52.3455,
+        centerLon: 4.7119,
         endA: { ident: '18R', ils: { ident: 'VPH', freqMhz: 110.10, glideslopeDeg: 3.0 } },
         endB: { ident: '36L' },
       },
@@ -416,7 +437,8 @@ const EUROPEAN_AIRPORT_SPECS: EuroAirportSpec[] = [
         lengthM: 3300,
         widthM: 45,
         headingDeg: 183,
-        latOffsetM: 120,
+        centerLat: 52.3164,
+        centerLon: 4.7400,
         endA: { ident: '18C', ils: { ident: 'ZWA', freqMhz: 109.50, glideslopeDeg: 3.0 } },
         endB: { ident: '36C', ils: { ident: 'ZWB', freqMhz: 108.75, glideslopeDeg: 3.0 } },
       },
@@ -424,7 +446,8 @@ const EUROPEAN_AIRPORT_SPECS: EuroAirportSpec[] = [
         lengthM: 3453,
         widthM: 45,
         headingDeg: 87,
-        latOffsetM: 420,
+        centerLat: 52.3177,
+        centerLon: 4.7775,
         endA: { ident: '09' },
         endB: { ident: '27', ils: { ident: 'BVB', freqMhz: 111.55, glideslopeDeg: 3.0 } },
       },
@@ -441,16 +464,18 @@ const EUROPEAN_AIRPORT_SPECS: EuroAirportSpec[] = [
       {
         lengthM: 3638,
         widthM: 45,
-        headingDeg: 67,
-        latOffsetM: -520,
+        headingDeg: 66,
+        centerLat: 50.9096,
+        centerLon: 4.4926,
         endA: { ident: '07L', ils: { ident: 'IBR', freqMhz: 108.90, glideslopeDeg: 3.0 } },
         endB: { ident: '25R', ils: { ident: 'IBX', freqMhz: 110.35, glideslopeDeg: 3.0 } },
       },
       {
         lengthM: 3211,
         widthM: 45,
-        headingDeg: 67,
-        latOffsetM: 520,
+        headingDeg: 66,
+        centerLat: 50.8920,
+        centerLon: 4.4945,
         endA: { ident: '07R' },
         endB: { ident: '25L', ils: { ident: 'IBL', freqMhz: 111.15, glideslopeDeg: 3.0 } },
       },
@@ -467,16 +492,18 @@ const EUROPEAN_AIRPORT_SPECS: EuroAirportSpec[] = [
       {
         lengthM: 4215,
         widthM: 45,
-        headingDeg: 85,
-        latOffsetM: 1150,
+        headingDeg: 86,
+        centerLat: 48.9998,
+        centerLon: 2.5597,
         endA: { ident: '08L', ils: { ident: 'CGE', freqMhz: 110.10, glideslopeDeg: 3.0 } },
         endB: { ident: '26R', ils: { ident: 'CGW', freqMhz: 109.10, glideslopeDeg: 3.0 } },
       },
       {
         lengthM: 4200,
         widthM: 45,
-        headingDeg: 85,
-        latOffsetM: -1150,
+        headingDeg: 86,
+        centerLat: 49.0211,
+        centerLon: 2.5419,
         endA: { ident: '09R', ils: { ident: 'DGE', freqMhz: 110.35, glideslopeDeg: 3.0 } },
         endB: { ident: '27L', ils: { ident: 'DGW', freqMhz: 111.95, glideslopeDeg: 3.0 } },
       },
@@ -519,7 +546,8 @@ const EUROPEAN_AIRPORT_SPECS: EuroAirportSpec[] = [
         lengthM: 2960,
         widthM: 45,
         headingDeg: 43,
-        latOffsetM: 180,
+        centerLat: 43.6556,
+        centerLon: 7.2179,
         endA: { ident: '04R', ils: { ident: 'NI', freqMhz: 110.70, glideslopeDeg: 3.0 } },
         endB: { ident: '22L' },
       },
@@ -527,7 +555,8 @@ const EUROPEAN_AIRPORT_SPECS: EuroAirportSpec[] = [
         lengthM: 2570,
         widthM: 45,
         headingDeg: 43,
-        latOffsetM: -180,
+        centerLat: 43.6584,
+        centerLon: 7.2159,
         endA: { ident: '04L', ils: { ident: 'NC', freqMhz: 109.95, glideslopeDeg: 3.0 } },
         endB: { ident: '22R' },
       },
@@ -545,7 +574,8 @@ const EUROPEAN_AIRPORT_SPECS: EuroAirportSpec[] = [
         lengthM: 3902,
         widthM: 50,
         headingDeg: 90,
-        latOffsetM: -720,
+        centerLat: 51.4775,
+        centerLon: -0.4614,
         endA: { ident: '09L', ils: { ident: 'IAA', freqMhz: 110.30, glideslopeDeg: 3.0 } },
         endB: { ident: '27R', ils: { ident: 'IRR', freqMhz: 110.30, glideslopeDeg: 3.0 } },
       },
@@ -553,7 +583,8 @@ const EUROPEAN_AIRPORT_SPECS: EuroAirportSpec[] = [
         lengthM: 3660,
         widthM: 50,
         headingDeg: 90,
-        latOffsetM: 720,
+        centerLat: 51.4649,
+        centerLon: -0.4577,
         endA: { ident: '09R', ils: { ident: 'IBB', freqMhz: 109.50, glideslopeDeg: 3.0 } },
         endB: { ident: '27L', ils: { ident: 'ILL', freqMhz: 109.50, glideslopeDeg: 3.0 } },
       },
@@ -730,16 +761,18 @@ const EUROPEAN_AIRPORT_SPECS: EuroAirportSpec[] = [
       {
         lengthM: 2637,
         widthM: 45,
-        headingDeg: 98,
-        latOffsetM: 840,
+        headingDeg: 96,
+        centerLat: 53.4213,
+        centerLon: -6.2701,
         endA: { ident: '10R', ils: { ident: 'IDW', freqMhz: 111.35, glideslopeDeg: 3.0 } },
         endB: { ident: '28L', ils: { ident: 'IDE', freqMhz: 111.35, glideslopeDeg: 3.0 } },
       },
       {
         lengthM: 3110,
         widthM: 45,
-        headingDeg: 98,
-        latOffsetM: -840,
+        headingDeg: 96,
+        centerLat: 53.4368,
+        centerLon: -6.2662,
         endA: { ident: '10L', ils: { ident: 'IDN', freqMhz: 109.55, glideslopeDeg: 3.0 } },
         endB: { ident: '28R', ils: { ident: 'IDS', freqMhz: 109.55, glideslopeDeg: 3.0 } },
       },
@@ -759,7 +792,8 @@ const EUROPEAN_AIRPORT_SPECS: EuroAirportSpec[] = [
         lengthM: 3920,
         widthM: 60,
         headingDeg: 169,
-        latOffsetM: -410,
+        centerLat: 45.6305,
+        centerLon: 8.7327,
         endA: { ident: '17L', ils: { ident: 'MLP', freqMhz: 109.90, glideslopeDeg: 3.0 } },
         endB: { ident: '35R', ils: { ident: 'MLN', freqMhz: 109.90, glideslopeDeg: 3.0 } },
       },
@@ -767,7 +801,8 @@ const EUROPEAN_AIRPORT_SPECS: EuroAirportSpec[] = [
         lengthM: 3920,
         widthM: 60,
         headingDeg: 169,
-        latOffsetM: 410,
+        centerLat: 45.6290,
+        centerLon: 8.7224,
         endA: { ident: '17R', ils: { ident: 'MXP', freqMhz: 109.10, glideslopeDeg: 3.0 } },
         endB: { ident: '35L', ils: { ident: 'MXL', freqMhz: 109.10, glideslopeDeg: 3.0 } },
       },
@@ -784,18 +819,29 @@ const EUROPEAN_AIRPORT_SPECS: EuroAirportSpec[] = [
       {
         lengthM: 3900,
         widthM: 60,
-        headingDeg: 162,
-        latOffsetM: 1250,
+        headingDeg: 163,
+        centerLat: 41.8004,
+        centerLon: 12.2286,
         endA: { ident: '16R', ils: { ident: 'FCO', freqMhz: 109.75, glideslopeDeg: 3.0 } },
         endB: { ident: '34L', ils: { ident: 'FCL', freqMhz: 108.90, glideslopeDeg: 3.0 } },
       },
       {
         lengthM: 3900,
         widthM: 60,
-        headingDeg: 162,
-        latOffsetM: -1250,
+        headingDeg: 163,
+        centerLat: 41.8165,
+        centerLon: 12.2623,
         endA: { ident: '16L', ils: { ident: 'FCI', freqMhz: 110.30, glideslopeDeg: 3.0 } },
         endB: { ident: '34R', ils: { ident: 'FCR', freqMhz: 110.75, glideslopeDeg: 3.0 } },
+      },
+      {
+        lengthM: 3309,
+        widthM: 60,
+        headingDeg: 73,
+        centerLat: 41.7972,
+        centerLon: 12.2564,
+        endA: { ident: '07', ils: { ident: 'FCO7', freqMhz: 109.30, glideslopeDeg: 3.0 } },
+        endB: { ident: '25', ils: { ident: 'FC25', freqMhz: 109.30, glideslopeDeg: 3.0 } },
       },
     ],
   },
@@ -845,7 +891,8 @@ const EUROPEAN_AIRPORT_SPECS: EuroAirportSpec[] = [
         lengthM: 3300,
         widthM: 45,
         headingDeg: 42,
-        latOffsetM: 100,
+        centerLat: 45.5053,
+        centerLon: 12.3536,
         endA: { ident: '04R', ils: { ident: 'VEN', freqMhz: 109.95, glideslopeDeg: 3.0 } },
         endB: { ident: '22L' },
       },
@@ -853,7 +900,8 @@ const EUROPEAN_AIRPORT_SPECS: EuroAirportSpec[] = [
         lengthM: 2780,
         widthM: 45,
         headingDeg: 42,
-        latOffsetM: -100,
+        centerLat: 45.5067,
+        centerLon: 12.3511,
         endA: { ident: '04L' },
         endB: { ident: '22R' },
       },
@@ -1004,7 +1052,8 @@ const EUROPEAN_AIRPORT_SPECS: EuroAirportSpec[] = [
         lengthM: 3352,
         widthM: 45,
         headingDeg: 65,
-        latOffsetM: -680,
+        centerLat: 41.3027,
+        centerLon: 2.0846,
         endA: { ident: '06L', ils: { ident: 'BCN', freqMhz: 110.30, glideslopeDeg: 3.0 } },
         endB: { ident: '24R', ils: { ident: 'BLA', freqMhz: 110.75, glideslopeDeg: 3.0 } },
       },
@@ -1012,7 +1061,8 @@ const EUROPEAN_AIRPORT_SPECS: EuroAirportSpec[] = [
         lengthM: 2660,
         widthM: 60,
         headingDeg: 65,
-        latOffsetM: 680,
+        centerLat: 41.2881,
+        centerLon: 2.0789,
         endA: { ident: '06R', ils: { ident: 'BLB', freqMhz: 109.50, glideslopeDeg: 3.0 } },
         endB: { ident: '24L', ils: { ident: 'BLC', freqMhz: 108.75, glideslopeDeg: 3.0 } },
       },
@@ -1030,7 +1080,8 @@ const EUROPEAN_AIRPORT_SPECS: EuroAirportSpec[] = [
         lengthM: 4179,
         widthM: 60,
         headingDeg: 181,
-        latOffsetM: 650,
+        centerLat: 40.5117,
+        centerLon: -3.5740,
         endA: { ident: '18R', ils: { ident: 'MAA', freqMhz: 109.10, glideslopeDeg: 3.0 } },
         endB: { ident: '36L' },
       },
@@ -1038,7 +1089,8 @@ const EUROPEAN_AIRPORT_SPECS: EuroAirportSpec[] = [
         lengthM: 4100,
         widthM: 60,
         headingDeg: 143,
-        latOffsetM: -750,
+        centerLat: 40.4660,
+        centerLon: -3.5535,
         endA: { ident: '14R' },
         endB: { ident: '32L', ils: { ident: 'MBB', freqMhz: 109.90, glideslopeDeg: 3.0 } },
       },
@@ -1073,7 +1125,8 @@ const EUROPEAN_AIRPORT_SPECS: EuroAirportSpec[] = [
         lengthM: 3800,
         widthM: 45,
         headingDeg: 35,
-        latOffsetM: -780,
+        centerLat: 37.9436,
+        centerLon: 23.9370,
         endA: { ident: '03L', ils: { ident: 'ILW', freqMhz: 110.50, glideslopeDeg: 3.0 } },
         endB: { ident: '21R', ils: { ident: 'IRW', freqMhz: 111.10, glideslopeDeg: 3.0 } },
       },
@@ -1081,7 +1134,8 @@ const EUROPEAN_AIRPORT_SPECS: EuroAirportSpec[] = [
         lengthM: 4000,
         widthM: 45,
         headingDeg: 35,
-        latOffsetM: 780,
+        centerLat: 37.9293,
+        centerLon: 23.9547,
         endA: { ident: '03R', ils: { ident: 'ILE', freqMhz: 111.50, glideslopeDeg: 3.0 } },
         endB: { ident: '21L', ils: { ident: 'IRE', freqMhz: 109.55, glideslopeDeg: 3.0 } },
       },
@@ -1118,7 +1172,8 @@ const EUROPEAN_AIRPORT_SPECS: EuroAirportSpec[] = [
         lengthM: 3600,
         widthM: 45,
         headingDeg: 41,
-        latOffsetM: -520,
+        centerLat: 55.6199,
+        centerLon: 12.6486,
         endA: { ident: '04L', ils: { ident: 'IKL', freqMhz: 110.50, glideslopeDeg: 3.0 } },
         endB: { ident: '22R', ils: { ident: 'IKR', freqMhz: 110.90, glideslopeDeg: 3.0 } },
       },
@@ -1126,7 +1181,8 @@ const EUROPEAN_AIRPORT_SPECS: EuroAirportSpec[] = [
         lengthM: 3300,
         widthM: 45,
         headingDeg: 41,
-        latOffsetM: 520,
+        centerLat: 55.6126,
+        centerLon: 12.6626,
         endA: { ident: '04R', ils: { ident: 'CH', freqMhz: 109.30, glideslopeDeg: 3.0 } },
         endB: { ident: '22L', ils: { ident: 'OXS', freqMhz: 109.50, glideslopeDeg: 3.0 } },
       },
@@ -1144,7 +1200,8 @@ const EUROPEAN_AIRPORT_SPECS: EuroAirportSpec[] = [
         lengthM: 3301,
         widthM: 45,
         headingDeg: 11,
-        latOffsetM: -950,
+        centerLat: 59.6540,
+        centerLon: 17.9186,
         endA: { ident: '01L', ils: { ident: 'ALN', freqMhz: 109.90, glideslopeDeg: 3.0 } },
         endB: { ident: '19R', ils: { ident: 'ALS', freqMhz: 110.70, glideslopeDeg: 3.0 } },
       },
@@ -1152,7 +1209,8 @@ const EUROPEAN_AIRPORT_SPECS: EuroAirportSpec[] = [
         lengthM: 2500,
         widthM: 45,
         headingDeg: 11,
-        latOffsetM: 950,
+        centerLat: 59.6407,
+        centerLon: 17.9544,
         endA: { ident: '01R', ils: { ident: 'ARE', freqMhz: 110.10, glideslopeDeg: 3.0 } },
         endB: { ident: '19L', ils: { ident: 'ARW', freqMhz: 109.55, glideslopeDeg: 3.0 } },
       },
@@ -1170,7 +1228,8 @@ const EUROPEAN_AIRPORT_SPECS: EuroAirportSpec[] = [
         lengthM: 3600,
         widthM: 45,
         headingDeg: 14,
-        latOffsetM: -850,
+        centerLat: 60.1977,
+        centerLon: 11.0837,
         endA: { ident: '01L', ils: { ident: 'OAW', freqMhz: 110.30, glideslopeDeg: 3.0 } },
         endB: { ident: '19R', ils: { ident: 'OSL', freqMhz: 111.95, glideslopeDeg: 3.0 } },
       },
@@ -1178,7 +1237,8 @@ const EUROPEAN_AIRPORT_SPECS: EuroAirportSpec[] = [
         lengthM: 2950,
         widthM: 45,
         headingDeg: 14,
-        latOffsetM: 850,
+        centerLat: 60.1939,
+        centerLon: 11.1168,
         endA: { ident: '01R', ils: { ident: 'OAE', freqMhz: 110.55, glideslopeDeg: 3.0 } },
         endB: { ident: '19L', ils: { ident: 'OSR', freqMhz: 111.30, glideslopeDeg: 3.0 } },
       },
@@ -1216,50 +1276,71 @@ export const EUROPE_CONTROLLED_AIRPORTS: Record<string, EuropeanAtcSpec> = Objec
 
 /**
  * Project all major European international airports into the simulator's world coordinate frame
- * so they align seamlessly with streamed z=12 AWS Terrarium DEM, VersaTiles landcover/roads,
- * and z=14 3D buildings anywhere in Europe.
+ * using exact local-latitude WGS84 runway endpoint math so every runway aligns with streamed
+ * z=12 AWS Terrarium DEM, VersaTiles landcover/roads, and z=14 3D buildings across all latitudes.
  */
 export function buildEuropeanAirports(meta: RegionMetadata): AirportData[] {
   const mPerLat = 111320;
   const mPerLon = 111320 * Math.cos((meta.originLat * Math.PI) / 180);
 
+  const project = (lat: number, lon: number): [number, number] => [
+    Math.round((lon - meta.originLon) * mPerLon),
+    Math.round(-(lat - meta.originLat) * mPerLat),
+  ];
+
   return EUROPEAN_AIRPORT_SPECS.map((spec) => {
-    const cx = Math.round((spec.lon - meta.originLon) * mPerLon);
-    const cz = Math.round(-(spec.lat - meta.originLat) * mPerLat);
+    const [cx, cz] = project(spec.lat, spec.lon);
 
     const runways: RunwayData[] = spec.runways.map((r) => {
+      const baseLat = r.centerLat ?? spec.lat;
+      const baseLon = r.centerLon ?? spec.lon;
+      const localMPerLon = 111320 * Math.cos((baseLat * Math.PI) / 180);
+
       const hdgRad = (r.headingDeg * Math.PI) / 180;
-      const dirX = Math.sin(hdgRad);
-      const dirZ = -Math.cos(hdgRad);
-      const rightX = -dirZ;
-      const rightZ = dirX;
+      const dirN = Math.cos(hdgRad);
+      const dirE = Math.sin(hdgRad);
+      const rightN = -Math.sin(hdgRad);
+      const rightE = Math.cos(hdgRad);
 
-      const rCx = cx + dirX * (r.lonOffsetM ?? 0) + rightX * (r.latOffsetM ?? 0);
-      const rCz = cz + dirZ * (r.lonOffsetM ?? 0) + rightZ * (r.latOffsetM ?? 0);
+      const lonOff = r.lonOffsetM ?? 0;
+      const latOff = r.latOffsetM ?? 0;
+      const cLat = baseLat + (dirN * lonOff + rightN * latOff) / mPerLat;
+      const cLon = baseLon + (dirE * lonOff + rightE * latOff) / localMPerLon;
+
       const halfL = r.lengthM * 0.5;
+      const aLat = cLat - (dirN * halfL) / mPerLat;
+      const aLon = cLon - (dirE * halfL) / localMPerLon;
+      const bLat = cLat + (dirN * halfL) / mPerLat;
+      const bLon = cLon + (dirE * halfL) / localMPerLon;
 
-      const recipHdg = ((r.headingDeg + 180) % 360 + 360) % 360;
+      const [ax, az] = project(aLat, aLon);
+      const [bx, bz] = project(bLat, bLon);
+      const dx = bx - ax;
+      const dz = bz - az;
+      const worldLenM = Math.max(400, Math.round(Math.hypot(dx, dz)));
+      const worldHdgDeg = ((Math.atan2(dx, -dz) * 180) / Math.PI + 360) % 360;
+      const recipHdgDeg = (worldHdgDeg + 180) % 360;
 
       return {
         id: `${spec.icao}_${r.endA.ident}_${r.endB.ident}`,
         surface: 'paved',
-        lengthM: r.lengthM,
+        lengthM: worldLenM,
         widthM: r.widthM,
         elevationM: spec.elevationM,
         ends: [
           {
             ident: r.endA.ident,
-            x: Math.round(rCx - dirX * halfL),
-            z: Math.round(rCz - dirZ * halfL),
-            headingDeg: r.headingDeg,
+            x: ax,
+            z: az,
+            headingDeg: worldHdgDeg,
             papi: true,
             ils: r.endA.ils ?? null,
           },
           {
             ident: r.endB.ident,
-            x: Math.round(rCx + dirX * halfL),
-            z: Math.round(rCz + dirZ * halfL),
-            headingDeg: recipHdg,
+            x: bx,
+            z: bz,
+            headingDeg: recipHdgDeg,
             papi: true,
             ils: r.endB.ils ?? null,
           },
@@ -1279,4 +1360,155 @@ export function buildEuropeanAirports(meta: RegionMetadata): AirportData[] {
       runways,
     };
   });
+}
+
+/**
+ * Generate realistic procedural taxiway networks (full-length parallel taxiways, threshold &
+ * rapid-exit connectors, cross-field links) and terminal aprons for all European airports
+ * so they have complete ground infrastructure alongside the Czech airports from taxiways.json.
+ */
+export function buildEuropeanAirportGround(euroAirports: AirportData[]): AirportGroundData {
+  const aprons: ApronData[] = [];
+  const taxiways: TaxiwayData[] = [];
+
+  for (const ap of euroAirports) {
+    const parallelMids: { x: number; z: number; elev: number }[] = [];
+
+    ap.runways.forEach((rwy, rIdx) => {
+      const [e0, e1] = rwy.ends;
+      const dx = e1.x - e0.x;
+      const dz = e1.z - e0.z;
+      const len = Math.hypot(dx, dz);
+      if (len < 300) return;
+
+      const ux = dx / len;
+      const uz = dz / len;
+      const rx = -uz;
+      const rz = ux;
+      const rcx = (e0.x + e1.x) * 0.5;
+      const rcz = (e0.z + e1.z) * 0.5;
+
+      // Place parallel taxiway on the inward (terminal) side of the airport center when multi-runway
+      const dotToCenter = (ap.x - rcx) * rx + (ap.z - rcz) * rz;
+      const side = Math.abs(dotToCenter) > 40 ? (dotToCenter >= 0 ? 1 : -1) : 1;
+
+      const twOff = Math.round(rwy.widthM * 0.5 + 95);
+      const sx = rx * side;
+      const sz = rz * side;
+      const pt = (along: number, across: number): [number, number] => [
+        Math.round(rcx + ux * along + sx * across),
+        Math.round(rcz + uz * along + sz * across),
+      ];
+
+      const half = len * 0.49;
+      const [pStartX, pStartZ] = pt(-half, twOff);
+      const [pEndX, pEndZ] = pt(half, twOff);
+
+      // 1. Full-length parallel taxiway
+      taxiways.push({
+        icao: ap.icao,
+        elev: rwy.elevationM,
+        w: 22,
+        pts: [pStartX, pStartZ, pEndX, pEndZ],
+      });
+
+      const [pMidX, pMidZ] = pt(0, twOff);
+      parallelMids.push({ x: pMidX, z: pMidZ, elev: rwy.elevationM });
+
+      // 2. Threshold entry/exit connectors at both runway ends
+      for (const endAlong of [-len * 0.48, len * 0.48]) {
+        const [rX, rZ] = pt(endAlong, 0);
+        const [tX, tZ] = pt(endAlong, twOff);
+        taxiways.push({
+          icao: ap.icao,
+          elev: rwy.elevationM,
+          w: 20,
+          pts: [rX, rZ, tX, tZ],
+        });
+      }
+
+      // 3. Intermediate & angled rapid-exit taxiways
+      if (len >= 2100) {
+        for (const frac of [-0.22, 0.22]) {
+          const baseAlong = len * frac;
+          const exitSkew = Math.sign(frac) * 95;
+          const [rX, rZ] = pt(baseAlong, 0);
+          const [mX, mZ] = pt(baseAlong + exitSkew * 0.55, twOff * 0.55);
+          const [tX, tZ] = pt(baseAlong + exitSkew, twOff);
+          taxiways.push({
+            icao: ap.icao,
+            elev: rwy.elevationM,
+            w: 18,
+            pts: [rX, rZ, mX, mZ, tX, tZ],
+          });
+        }
+        const [cRX, cRZ] = pt(0, 0);
+        const [cTX, cTZ] = pt(0, twOff);
+        taxiways.push({
+          icao: ap.icao,
+          elev: rwy.elevationM,
+          w: 18,
+          pts: [cRX, cRZ, cTX, cTZ],
+        });
+      } else if (len >= 1100) {
+        const [cRX, cRZ] = pt(0, 0);
+        const [cTX, cTZ] = pt(0, twOff);
+        taxiways.push({
+          icao: ap.icao,
+          elev: rwy.elevationM,
+          w: 18,
+          pts: [cRX, cRZ, cTX, cTZ],
+        });
+      }
+
+      // 4. Terminal apron next to the primary runway's parallel taxiway
+      if (rIdx === 0) {
+        const apronLen = Math.min(820, Math.max(220, Math.round(len * 0.26)));
+        const apronDepth = Math.min(200, Math.max(85, Math.round(len * 0.06)));
+        const innerOff = twOff + 22;
+        const outerOff = innerOff + apronDepth;
+        const aHalf = apronLen * 0.5;
+        const [c0x, c0z] = pt(-aHalf, innerOff);
+        const [c1x, c1z] = pt(aHalf, innerOff);
+        const [c2x, c2z] = pt(aHalf, outerOff);
+        const [c3x, c3z] = pt(-aHalf, outerOff);
+        aprons.push({
+          icao: ap.icao,
+          elev: rwy.elevationM,
+          pts: [c0x, c0z, c1x, c1z, c2x, c2z, c3x, c3z],
+        });
+
+        // Two stub taxiways joining parallel taxiway to the terminal apron
+        for (const stubAlong of [-aHalf * 0.58, aHalf * 0.58]) {
+          const [s0x, s0z] = pt(stubAlong, twOff);
+          const [s1x, s1z] = pt(stubAlong, innerOff + 10);
+          taxiways.push({
+            icao: ap.icao,
+            elev: rwy.elevationM,
+            w: 20,
+            pts: [s0x, s0z, s1x, s1z],
+          });
+        }
+      }
+    });
+
+    // 5. Cross-field link taxiway connecting parallel taxiways on multi-runway hubs
+    if (parallelMids.length > 1) {
+      const m0 = parallelMids[0];
+      for (let i = 1; i < parallelMids.length; i++) {
+        const mi = parallelMids[i];
+        const dist = Math.hypot(mi.x - m0.x, mi.z - m0.z);
+        if (dist > 140 && dist < 3400) {
+          taxiways.push({
+            icao: ap.icao,
+            elev: m0.elev,
+            w: 22,
+            pts: [m0.x, m0.z, mi.x, mi.z],
+          });
+        }
+      }
+    }
+  }
+
+  return { aprons, taxiways };
 }

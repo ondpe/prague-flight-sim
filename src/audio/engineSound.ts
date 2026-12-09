@@ -7,13 +7,36 @@ export class EngineAudio {
   private windGain: GainNode | null = null;
   private stallGain: GainNode | null = null;
   enabled = false;
+  private paused = false;
+
+  setPaused(paused: boolean): void {
+    this.paused = paused;
+    if (!this.ctx) return;
+    if (paused) {
+      const t = this.ctx.currentTime;
+      if (this.engineGain) {
+        this.engineGain.gain.cancelScheduledValues(t);
+        this.engineGain.gain.setTargetAtTime(0, t, 0.02);
+      }
+      if (this.windGain) {
+        this.windGain.gain.cancelScheduledValues(t);
+        this.windGain.gain.setTargetAtTime(0, t, 0.02);
+      }
+      if (this.stallGain) {
+        this.stallGain.gain.cancelScheduledValues(t);
+        this.stallGain.gain.setTargetAtTime(0, t, 0.02);
+      }
+    } else if (this.enabled && this.ctx.state === 'suspended') {
+      void this.ctx.resume();
+    }
+  }
 
   toggle(): boolean {
     if (!this.ctx) {
       this.init();
     }
     this.enabled = !this.enabled;
-    if (this.ctx && this.enabled && this.ctx.state === 'suspended') {
+    if (this.ctx && this.enabled && !this.paused && this.ctx.state === 'suspended') {
       this.ctx.resume();
     }
     if (!this.enabled) {
@@ -90,7 +113,7 @@ export class EngineAudio {
   }
 
   update(rpm: number, engineOn: boolean, iasKt: number, stallWarning: boolean, maxRpm = 2750, isJet = false): void {
-    if (!this.enabled || !this.ctx || !this.oscMain || !this.oscSub || !this.engineGain || !this.windGain || !this.stallGain) {
+    if (!this.enabled || this.paused || !this.ctx || !this.oscMain || !this.oscSub || !this.engineGain || !this.windGain || !this.stallGain) {
       return;
     }
     const t = this.ctx.currentTime;

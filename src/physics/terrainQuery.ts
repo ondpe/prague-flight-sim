@@ -214,8 +214,8 @@ export class TerrainQuery {
     return this.demTiles.has(`${tx}_${ty}`);
   }
 
-  /** Fast check to keep streamed z=14 service/minor OSM roads from drawing across runways & aprons */
-  isInsideAirportFootprint(x: number, z: number, padM = 30): boolean {
+  /** Fast check to keep streamed z=14 3D buildings clear of all runways & safety strips */
+  isInsideRunwayStrip(x: number, z: number, padM = 35): boolean {
     for (let i = 0; i < this.runwayBoxes.length; i++) {
       const b = this.runwayBoxes[i];
       const vx = x - b.cx;
@@ -225,6 +225,12 @@ export class TerrainQuery {
       const across = Math.abs(vx * b.rx + vz * b.rz);
       if (along <= b.halfLen + padM && across <= b.halfWid + padM) return true;
     }
+    return false;
+  }
+
+  /** Fast check to keep streamed z=14 service/minor OSM roads from drawing across runways & aprons */
+  isInsideAirportFootprint(x: number, z: number, padM = 30): boolean {
+    if (this.isInsideRunwayStrip(x, z, padM)) return true;
     for (let i = 0; i < this.airportPlateaus.length; i++) {
       const p = this.airportPlateaus[i];
       if (x >= p.minX - padM && x <= p.maxX + padM && z >= p.minZ - padM && z <= p.maxZ + padM) {

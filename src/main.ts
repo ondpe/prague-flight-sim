@@ -35,7 +35,7 @@ import { CzechRoadStreamer } from './world/roadStreamer';
 import { DistantTerrainStreamer } from './world/distantTerrainStreamer';
 import { BaseTerrainWorld } from './world/terrainMesh';
 import { applyTerrainSeason, createTerrainSeasonUniforms } from './world/terrainShader';
-import { buildEuropeanAirports } from './world/europeAirports';
+import { buildEuropeanAirportGround, buildEuropeanAirports } from './world/europeAirports';
 import { WeatherSystem } from './world/weather';
 import type {
   AirportData,
@@ -222,13 +222,16 @@ async function bootstrap(): Promise<void> {
   loadPill.textContent = 'Načítám terén…';
   document.body.appendChild(loadPill);
 
-  // PHASE 1: Instant terrain + Czech airports + 35 major European hubs + taxiways
-  const { meta, elevBuffer, airports: coreAirports, airportGround } = await loadCoreData();
+  // PHASE 1: Instant terrain + Czech airports + European hubs + taxiways & aprons
+  const { meta, elevBuffer, airports: coreAirports, airportGround: coreGround } = await loadCoreData();
   const seenIcaos = new Set(coreAirports.map((a) => a.icao));
-  const airports: AirportData[] = [
-    ...coreAirports,
-    ...buildEuropeanAirports(meta).filter((a) => !seenIcaos.has(a.icao)),
-  ];
+  const euroAirports = buildEuropeanAirports(meta).filter((a) => !seenIcaos.has(a.icao));
+  const airports: AirportData[] = [...coreAirports, ...euroAirports];
+  const euroGround = buildEuropeanAirportGround(euroAirports);
+  const airportGround: AirportGroundData = {
+    aprons: [...coreGround.aprons, ...euroGround.aprons],
+    taxiways: [...coreGround.taxiways, ...euroGround.taxiways],
+  };
   const terrain = new TerrainQuery(meta, elevBuffer, airports, airportGround);
   const ilsStations = buildIlsStations(airports);
   const presets = buildPresets(meta, airports, ilsStations);
@@ -374,6 +377,10 @@ async function bootstrap(): Promise<void> {
 
   const togglePause = () => {
     paused = !paused;
+    audio.setPaused(paused);
+    if (paused && document.pointerLockElement) {
+      document.exitPointerLock?.();
+    }
     topBarHandle?.setPauseBanner(paused);
     mobileCtrl?.setPaused(paused);
   };
