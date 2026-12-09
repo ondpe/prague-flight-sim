@@ -116,10 +116,29 @@ export interface TerrainSeasonUniforms {
   uWaterCol: { value: THREE.Color };
   uSnowCol: { value: THREE.Color };
   uSnowLineM: { value: number };
+  /** One-hot weights: (spring, summer, autumn, winter) for per-climate seasonal blending */
+  uSeasonWeights: { value: THREE.Vector4 };
+  /** World origin in degrees: (originLon, originLat) */
+  uGeoOrigin: { value: THREE.Vector2 };
+  /** Meters per degree at origin: (mPerLon, mPerLat) */
+  uGeoScale: { value: THREE.Vector2 };
 }
 
-export function createTerrainSeasonUniforms(initial: SeasonId = 'summer'): TerrainSeasonUniforms {
+function seasonWeightsVec(season: SeasonId): THREE.Vector4 {
+  return new THREE.Vector4(
+    season === 'spring' ? 1 : 0,
+    season === 'summer' ? 1 : 0,
+    season === 'autumn' ? 1 : 0,
+    season === 'winter' ? 1 : 0,
+  );
+}
+
+export function createTerrainSeasonUniforms(
+  initial: SeasonId = 'summer',
+  geoOrigin: { originLon: number; originLat: number } = { originLon: 14.42076, originLat: 50.08804 },
+): TerrainSeasonUniforms {
   const p = SEASON_PALETTES[initial];
+  const mPerLon = 111320 * Math.cos((geoOrigin.originLat * Math.PI) / 180);
   return {
     uValleyCol: { value: new THREE.Color(p.valley) },
     uFieldACol: { value: new THREE.Color(p.fieldA) },
@@ -135,6 +154,9 @@ export function createTerrainSeasonUniforms(initial: SeasonId = 'summer'): Terra
     uWaterCol: { value: new THREE.Color(p.water) },
     uSnowCol: { value: new THREE.Color(p.snow) },
     uSnowLineM: { value: p.snowLineM },
+    uSeasonWeights: { value: seasonWeightsVec(initial) },
+    uGeoOrigin: { value: new THREE.Vector2(geoOrigin.originLon, geoOrigin.originLat) },
+    uGeoScale: { value: new THREE.Vector2(mPerLon, 111320) },
   };
 }
 
@@ -154,6 +176,12 @@ export function applyTerrainSeason(uniforms: TerrainSeasonUniforms, season: Seas
   uniforms.uWaterCol.value.set(p.water);
   uniforms.uSnowCol.value.set(p.snow);
   uniforms.uSnowLineM.value = p.snowLineM;
+  uniforms.uSeasonWeights.value.set(
+    season === 'spring' ? 1 : 0,
+    season === 'summer' ? 1 : 0,
+    season === 'autumn' ? 1 : 0,
+    season === 'winter' ? 1 : 0,
+  );
   return p;
 }
 
@@ -251,6 +279,9 @@ export function createSmoothTerrainMaterial(
     shader.uniforms.uWaterCol = seasonUniforms.uWaterCol;
     shader.uniforms.uSnowCol = seasonUniforms.uSnowCol;
     shader.uniforms.uSnowLineM = seasonUniforms.uSnowLineM;
+    shader.uniforms.uSeasonWeights = seasonUniforms.uSeasonWeights;
+    shader.uniforms.uGeoOrigin = seasonUniforms.uGeoOrigin;
+    shader.uniforms.uGeoScale = seasonUniforms.uGeoScale;
 
     if (options.splatTex) {
       shader.uniforms.uSplatMap = { value: options.splatTex };
@@ -339,10 +370,16 @@ uniform vec3 uCliffRockCol;
 uniform vec3 uWaterCol;
 uniform vec3 uSnowCol;
 uniform float uSnowLineM;
+uniform vec4 uSeasonWeights;
+uniform vec2 uGeoOrigin;
+uniform vec2 uGeoScale;
 ${hasSplat ? 'uniform sampler2D uSplatMap;\nvarying vec2 vTerrainUv;' : ''}
 varying vec3 vTerrainWorldPos;
 varying vec3 vTerrainWorldNormal;
 ${cutoutUniformDecl}
+vec3 tSrgb(float r, float g, float b) {
+  return pow(vec3(r, g, b), vec3(2.2));
+}
 ${SHARED_TERRAIN_GLSL_HELPERS}`,
       )
       .replace(
@@ -355,24 +392,223 @@ ${splatSampleCode}`,
         '#include <color_fragment>',
         `#include <color_fragment>
   float tElev = vTerrainWorldPos.y;
-  float tElevT = clamp((tElev - 160.0) / 1080.0, 0.0, 1.0);
+  float tElevT = clamp((tElev - 18.0) / 1280.0, 0.0, 1.0);
   float tSlope = 1.0 - clamp(normalize(vTerrainWorldNormal).y, 0.0, 1.0);
   float tMacroNoise = tFbm(vTerrainWorldPos.xz * 0.00055);
   float tDetailNoise = tNoise(vTerrainWorldPos.xz * 0.0024);
   float tPatch = tFieldPatch(vTerrainWorldPos.xz);
 
+  // Geographic climate-zone coordinates (smooth & seamless across all tiles)
+  float tLat = clamp(uGeoOrigin.y - vTerrainWorldPos.z / uGeoScale.y, 20.0, 78.0);
+  float tLon = uGeoOrigin.x + vTerrainWorldPos.x / uGeoScale.x;
+  float tClimateNoise = tFbm(vTerrainWorldPos.xz * 0.0000085 + vec2(4.2, 9.7)) - 0.5;
+  float tLatEff = tLat + tClimateNoise * 1.6;
+  float tLonEff = tLon + tClimateNoise * 2.2;
+
+  float sSpr = uSeasonWeights.x;
+  float sSum = uSeasonWeights.y;
+  float sAut = uSeasonWeights.z;
+  float sWin = uSeasonWeights.w;
+
+  // Climate zone weights across Europe
+  // 1. Mediterranean & semi-arid South (Italy, Spain, S. France, Dalmatia, Greece)
+  float wMed = smoothstep(45.4, 39.2, tLatEff);
+  float wAridSouth = smoothstep(42.8, 37.8, tLatEff) * max(smoothstep(3.5, -3.0, tLonEff), smoothstep(11.5, 16.5, tLonEff));
+  // 2. Atlantic / Oceanic Maritime West (UK, Ireland, Benelux, Normandy)
+  float wOceanic = smoothstep(8.2, 1.2, tLonEff) * smoothstep(45.5, 50.2, tLatEff) * smoothstep(64.0, 56.0, tLatEff);
+  // 3. Boreal / Subarctic North & Scottish Highlands (N. Scotland, Scandinavia)
+  float wNorth = smoothstep(54.8, 61.8, tLatEff);
+  // 4. Continental-Steppe East/Southeast (Pannonian basin, Slovakia, E. Europe)
+  float wSteppe = smoothstep(15.5, 22.5, tLonEff) * smoothstep(43.5, 46.8, tLatEff) * smoothstep(53.0, 48.5, tLatEff);
+
+  // Start from Central European temperate seasonal palette
+  vec3 lValley = uValleyCol;
+  vec3 lFieldA = uFieldACol;
+  vec3 lFieldB = uFieldBCol;
+  vec3 lUpland = uUplandCol;
+  vec3 lMountain = uMountainCol;
+  vec3 lForestA = uForestACol;
+  vec3 lForestB = uForestBCol;
+  vec3 lUrban = uUrbanCol;
+  vec3 lSlopeRock = uSlopeRockCol;
+  vec3 lCliffRock = uCliffRockCol;
+  vec3 lWater = uWaterCol;
+
+  // Apply Mediterranean climate (dry golden/ochre summer, lush wildflower spring, mild GREEN winter)
+  if (wMed > 0.005) {
+    vec3 medValley =
+      tSrgb(0.48, 0.65, 0.31) * sSpr +
+      tSrgb(0.60, 0.59, 0.32) * sSum +
+      tSrgb(0.60, 0.56, 0.32) * sAut +
+      tSrgb(0.42, 0.56, 0.30) * sWin;
+    vec3 medFieldA =
+      tSrgb(0.64, 0.72, 0.36) * sSpr +
+      tSrgb(0.79, 0.70, 0.40) * sSum +
+      tSrgb(0.72, 0.61, 0.35) * sAut +
+      tSrgb(0.49, 0.61, 0.34) * sWin;
+    vec3 medFieldB =
+      tSrgb(0.81, 0.72, 0.36) * sSpr +
+      tSrgb(0.71, 0.55, 0.35) * sSum +
+      tSrgb(0.64, 0.47, 0.30) * sAut +
+      tSrgb(0.59, 0.59, 0.35) * sWin;
+    vec3 medUpland =
+      tSrgb(0.49, 0.59, 0.31) * sSpr +
+      tSrgb(0.61, 0.54, 0.35) * sSum +
+      tSrgb(0.56, 0.48, 0.32) * sAut +
+      tSrgb(0.42, 0.51, 0.30) * sWin;
+    vec3 medMountain =
+      tSrgb(0.47, 0.52, 0.34) * sSpr +
+      tSrgb(0.55, 0.49, 0.37) * sSum +
+      tSrgb(0.52, 0.46, 0.35) * sAut +
+      tSrgb(0.42, 0.46, 0.32) * sWin;
+    vec3 medForestA =
+      tSrgb(0.27, 0.43, 0.23) * sSpr +
+      tSrgb(0.28, 0.37, 0.22) * sSum +
+      tSrgb(0.32, 0.39, 0.23) * sAut +
+      tSrgb(0.24, 0.36, 0.22) * sWin;
+    vec3 medForestB =
+      tSrgb(0.36, 0.49, 0.28) * sSpr +
+      tSrgb(0.39, 0.44, 0.27) * sSum +
+      tSrgb(0.42, 0.40, 0.23) * sAut +
+      tSrgb(0.31, 0.42, 0.26) * sWin;
+
+    lValley = mix(lValley, medValley, wMed);
+    lFieldA = mix(lFieldA, medFieldA, wMed);
+    lFieldB = mix(lFieldB, medFieldB, wMed);
+    lUpland = mix(lUpland, medUpland, wMed);
+    lMountain = mix(lMountain, medMountain, wMed);
+    lForestA = mix(lForestA, medForestA, wMed);
+    lForestB = mix(lForestB, medForestB, wMed);
+    lUrban = mix(lUrban, tSrgb(0.78, 0.60, 0.48), wMed * 0.65);
+    lSlopeRock = mix(lSlopeRock, tSrgb(0.70, 0.64, 0.54), wMed * 0.65);
+    lCliffRock = mix(lCliffRock, tSrgb(0.59, 0.54, 0.47), wMed * 0.65);
+    lWater = mix(lWater, tSrgb(0.12, 0.49, 0.76), wMed * 0.65);
+
+    if (wAridSouth > 0.005) {
+      float drySeason = sSum + sAut * 0.7 + sSpr * 0.25;
+      lFieldA = mix(lFieldA, tSrgb(0.82, 0.71, 0.44), wAridSouth * drySeason * 0.6);
+      lFieldB = mix(lFieldB, tSrgb(0.71, 0.54, 0.35), wAridSouth * drySeason * 0.65);
+      lUpland = mix(lUpland, tSrgb(0.67, 0.56, 0.38), wAridSouth * drySeason * 0.55);
+    }
+  }
+
+  // Apply Atlantic / Oceanic climate (lush emerald green spring-autumn, mild damp green-brown winter)
+  if (wOceanic > 0.005) {
+    vec3 ocValley =
+      tSrgb(0.37, 0.66, 0.30) * sSpr +
+      tSrgb(0.34, 0.57, 0.28) * sSum +
+      tSrgb(0.40, 0.53, 0.29) * sAut +
+      tSrgb(0.33, 0.45, 0.29) * sWin;
+    vec3 ocFieldA =
+      tSrgb(0.47, 0.72, 0.35) * sSpr +
+      tSrgb(0.42, 0.62, 0.31) * sSum +
+      tSrgb(0.49, 0.56, 0.31) * sAut +
+      tSrgb(0.40, 0.48, 0.32) * sWin;
+    vec3 ocFieldB =
+      tSrgb(0.62, 0.75, 0.36) * sSpr +
+      tSrgb(0.56, 0.64, 0.35) * sSum +
+      tSrgb(0.54, 0.47, 0.30) * sAut +
+      tSrgb(0.45, 0.47, 0.33) * sWin;
+    vec3 ocUpland =
+      tSrgb(0.40, 0.58, 0.31) * sSpr +
+      tSrgb(0.37, 0.51, 0.29) * sSum +
+      tSrgb(0.47, 0.41, 0.28) * sAut +
+      tSrgb(0.38, 0.42, 0.32) * sWin;
+    vec3 ocMountain =
+      tSrgb(0.38, 0.47, 0.32) * sSpr +
+      tSrgb(0.39, 0.44, 0.31) * sSum +
+      tSrgb(0.44, 0.37, 0.29) * sAut +
+      tSrgb(0.41, 0.44, 0.36) * sWin;
+    vec3 ocForestA =
+      tSrgb(0.20, 0.42, 0.22) * sSpr +
+      tSrgb(0.18, 0.35, 0.20) * sSum +
+      tSrgb(0.35, 0.38, 0.21) * sAut +
+      tSrgb(0.17, 0.29, 0.21) * sWin;
+    vec3 ocForestB =
+      tSrgb(0.29, 0.50, 0.26) * sSpr +
+      tSrgb(0.24, 0.43, 0.24) * sSum +
+      tSrgb(0.45, 0.35, 0.22) * sAut +
+      tSrgb(0.24, 0.34, 0.25) * sWin;
+
+    lValley = mix(lValley, ocValley, wOceanic * 0.85);
+    lFieldA = mix(lFieldA, ocFieldA, wOceanic * 0.85);
+    lFieldB = mix(lFieldB, ocFieldB, wOceanic * 0.85);
+    lUpland = mix(lUpland, ocUpland, wOceanic * 0.85);
+    lMountain = mix(lMountain, ocMountain, wOceanic * 0.85);
+    lForestA = mix(lForestA, ocForestA, wOceanic * 0.8);
+    lForestB = mix(lForestB, ocForestB, wOceanic * 0.8);
+    lWater = mix(lWater, tSrgb(0.13, 0.35, 0.52), wOceanic * 0.55);
+  }
+
+  // Apply Boreal / Subarctic North & Highlands (deep taiga, olive-brown heather/tundra, golden-birch autumn, crisp winter)
+  if (wNorth > 0.005) {
+    vec3 nValley =
+      tSrgb(0.42, 0.49, 0.29) * sSpr +
+      tSrgb(0.35, 0.49, 0.28) * sSum +
+      tSrgb(0.48, 0.49, 0.27) * sAut +
+      tSrgb(0.86, 0.89, 0.93) * sWin;
+    vec3 nFieldA =
+      tSrgb(0.49, 0.54, 0.33) * sSpr +
+      tSrgb(0.44, 0.55, 0.31) * sSum +
+      tSrgb(0.62, 0.53, 0.28) * sAut +
+      tSrgb(0.89, 0.92, 0.95) * sWin;
+    vec3 nFieldB =
+      tSrgb(0.59, 0.55, 0.35) * sSpr +
+      tSrgb(0.55, 0.55, 0.33) * sSum +
+      tSrgb(0.55, 0.38, 0.24) * sAut +
+      tSrgb(0.82, 0.86, 0.90) * sWin;
+    vec3 nUpland =
+      tSrgb(0.46, 0.45, 0.32) * sSpr +
+      tSrgb(0.41, 0.44, 0.29) * sSum +
+      tSrgb(0.50, 0.36, 0.24) * sAut +
+      tSrgb(0.87, 0.91, 0.95) * sWin;
+    vec3 nMountain =
+      tSrgb(0.43, 0.44, 0.37) * sSpr +
+      tSrgb(0.39, 0.39, 0.33) * sSum +
+      tSrgb(0.43, 0.36, 0.28) * sAut +
+      tSrgb(0.91, 0.94, 0.97) * sWin;
+    vec3 nForestA =
+      tSrgb(0.16, 0.30, 0.21) * sSpr +
+      tSrgb(0.15, 0.28, 0.20) * sSum +
+      tSrgb(0.17, 0.28, 0.20) * sAut +
+      tSrgb(0.13, 0.21, 0.20) * sWin;
+    vec3 nForestB =
+      tSrgb(0.24, 0.36, 0.24) * sSpr +
+      tSrgb(0.20, 0.33, 0.23) * sSum +
+      tSrgb(0.61, 0.46, 0.20) * sAut +
+      tSrgb(0.21, 0.30, 0.29) * sWin;
+
+    lValley = mix(lValley, nValley, wNorth * 0.85);
+    lFieldA = mix(lFieldA, nFieldA, wNorth * 0.85);
+    lFieldB = mix(lFieldB, nFieldB, wNorth * 0.85);
+    lUpland = mix(lUpland, nUpland, wNorth * 0.85);
+    lMountain = mix(lMountain, nMountain, wNorth * 0.85);
+    lForestA = mix(lForestA, nForestA, wNorth * 0.85);
+    lForestB = mix(lForestB, nForestB, wNorth * 0.85);
+    lSlopeRock = mix(lSlopeRock, tSrgb(0.38, 0.41, 0.44), wNorth * 0.6);
+    lCliffRock = mix(lCliffRock, tSrgb(0.31, 0.34, 0.38), wNorth * 0.6);
+    lWater = mix(lWater, tSrgb(0.10, 0.27, 0.41), wNorth * 0.6);
+  }
+
+  // Apply Continental Steppe East/Southeast (more golden wheat & warm brown in summer/autumn)
+  if (wSteppe > 0.005) {
+    float steppeSeason = sSum + sAut * 0.85;
+    lFieldA = mix(lFieldA, tSrgb(0.65, 0.63, 0.34), wSteppe * steppeSeason * 0.55);
+    lFieldB = mix(lFieldB, tSrgb(0.75, 0.60, 0.34), wSteppe * steppeSeason * 0.65);
+  }
+
   // 1. Base countryside heatmap: smooth elevation + abstract agricultural field patchwork
-  vec3 tFieldCol = mix(uFieldACol, uFieldBCol, smoothstep(0.28, 0.76, tPatch));
-  vec3 tBaseCol = mix(uValleyCol, tFieldCol, smoothstep(0.02, 0.24, tElevT));
-  tBaseCol = mix(tBaseCol, uUplandCol, smoothstep(0.26, 0.62, tElevT));
-  tBaseCol = mix(tBaseCol, uMountainCol, smoothstep(0.62, 0.96, tElevT));
+  vec3 tFieldCol = mix(lFieldA, lFieldB, smoothstep(0.24, 0.78, tPatch));
+  vec3 tBaseCol = mix(lValley, tFieldCol, smoothstep(0.01, 0.14, tElevT));
+  tBaseCol = mix(tBaseCol, lUpland, smoothstep(0.24, 0.60, tElevT));
+  tBaseCol = mix(tBaseCol, lMountain, smoothstep(0.60, 0.94, tElevT));
   tBaseCol *= 0.94 + tMacroNoise * 0.12;
 
   // 2. Draped semantic landcover (forests, residential, industrial)
-  vec3 tForestCol = mix(uForestACol, uForestBCol, smoothstep(0.25, 0.75, tMacroNoise * 0.75 + tDetailNoise * 0.25));
+  vec3 tForestCol = mix(lForestA, lForestB, smoothstep(0.25, 0.75, tMacroNoise * 0.75 + tDetailNoise * 0.25));
   vec3 tLandCol = mix(tBaseCol, tForestCol, tForestW * 0.94);
 
-  vec3 tTownCol = uUrbanCol * (0.94 + tDetailNoise * 0.11);
+  vec3 tTownCol = lUrban * (0.94 + tDetailNoise * 0.11);
   vec3 tIndustrialCol = uIndCol * (0.95 + tDetailNoise * 0.09);
   tLandCol = mix(tLandCol, tTownCol, tUrbanW * 0.90);
   tLandCol = mix(tLandCol, tIndustrialCol, tIndW * 0.92);
@@ -380,19 +616,24 @@ ${splatSampleCode}`,
   // 3. Steep slopes & rocky cliffs
   float tRockW = smoothstep(0.035, 0.13, tSlope);
   float tCliffW = smoothstep(0.12, 0.26, tSlope);
-  tLandCol = mix(tLandCol, uSlopeRockCol, tRockW * 0.72 * (1.0 - tUrbanW * 0.6));
-  tLandCol = mix(tLandCol, uCliffRockCol, tCliffW * 0.75);
+  tLandCol = mix(tLandCol, lSlopeRock, tRockW * 0.72 * (1.0 - tUrbanW * 0.6));
+  tLandCol = mix(tLandCol, lCliffRock, tCliffW * 0.75);
 
-  // 4. Seasonal snowline (alpine peaks in spring/autumn, full snow blanket in winter except steep cliffs)
+  // 4. Regional seasonal snowline (adapts to latitude & maritime/Mediterranean moderation)
+  float latSnowShift = (50.0 - tLatEff) * 90.0;
+  float winterMildBoost = (wMed * 520.0 + wOceanic * 420.0) * sWin;
+  float northSnowDrop = wNorth * (180.0 * sWin + 220.0 * (sSpr + sAut));
+  float localSnowLineM = max(10.0, uSnowLineM + latSnowShift + winterMildBoost - northSnowDrop);
+
   float tSnowNoise = (tMacroNoise - 0.5) * 90.0;
-  float tSnowW = smoothstep(uSnowLineM - 70.0, uSnowLineM + 140.0, tElev + tSnowNoise);
+  float tSnowW = smoothstep(localSnowLineM - 70.0, localSnowLineM + 140.0, tElev + tSnowNoise);
   tSnowW *= (1.0 - smoothstep(0.11, 0.24, tSlope) * 0.82);
   // Forests stay dark conifer-green with subtle snow dusting on crowns in winter
   float tSnowStrength = mix(0.88, 0.28, tForestW) * mix(1.0, 0.45, max(tUrbanW, tIndW));
   tLandCol = mix(tLandCol, uSnowCol, tSnowW * tSnowStrength);
 
   // 5. Water bodies & rivers draped flush on the terrain surface
-  vec3 tWaterFinal = uWaterCol * (0.95 + tDetailNoise * 0.08);
+  vec3 tWaterFinal = lWater * (0.95 + tDetailNoise * 0.08);
   diffuseColor.rgb = mix(tLandCol, tWaterFinal, tWaterW);`,
       )
       .replace(
@@ -404,7 +645,7 @@ ${splatSampleCode}`,
   };
 
   mat.customProgramCacheKey = () =>
-    `cz-smooth-terrain-v1-${hasSplat ? 'splat' : 'base'}-${hasCutout ? 'cutout' : 'full'}-${hasSeaWater ? 'sea' : 'land'}`;
+    `cz-smooth-terrain-v2-${hasSplat ? 'splat' : 'base'}-${hasCutout ? 'cutout' : 'full'}-${hasSeaWater ? 'sea' : 'land'}`;
 
   return mat;
 }

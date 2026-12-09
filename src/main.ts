@@ -287,7 +287,7 @@ async function bootstrap(): Promise<void> {
   const weather = new WeatherSystem(scene, fog, sunLight, hemiLight, skyGeo, baseSkyRadius);
   if (isTouch) weather.setMaxVisibilityKm(40);
 
-  const seasonUniforms = createTerrainSeasonUniforms('summer');
+  const seasonUniforms = createTerrainSeasonUniforms('summer', meta);
 
   const baseTerrain = new BaseTerrainWorld(terrain, seasonUniforms);
   scene.add(baseTerrain.group);
