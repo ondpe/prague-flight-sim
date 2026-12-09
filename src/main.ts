@@ -352,6 +352,7 @@ async function bootstrap(): Promise<void> {
 
   const resetAtcForCurrentPosition = (x: number, z: number, airborne: boolean, headingDeg: number) => {
     const w = weather.sampleWind(x, fdm.position.y, z, airborne ? 600 : 10);
+    autopilot.resetPreselections();
     navMap?.setIfrSummary(null);
     atc.resetForFlight(x, z, airborne, headingDeg, w.fromDeg, w.speedKt, weather.state.qnhHpa, activeDestination);
     atcPanel?.sync();

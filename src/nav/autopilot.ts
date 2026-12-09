@@ -5,6 +5,7 @@ import type { IlsStation } from '../world/types';
 import type { ActiveNavLeg } from './flightPlan';
 
 export type ApLateralMode = 'HDG' | 'NAV' | 'ILS';
+export type ApVerticalMode = 'ALT' | 'VS';
 export type ApAprPhase = 'OFF' | 'OUTBOUND' | 'INTERCEPT' | 'LOC' | 'GS' | 'FLARE' | 'ROLLOUT';
 
 export interface AutopilotState {
@@ -13,12 +14,14 @@ export interface AutopilotState {
   hasAutothrottle: boolean;
   engaged: boolean;
   lateralMode: ApLateralMode;
+  verticalMode: ApVerticalMode;
   aprPhase: ApAprPhase;
   hdgBugDeg: number;
   altBugFt: number;
+  vsBugFpm: number;
   atEngaged: boolean;
   spdBugKt: number;
-  /** Short FMA string for HUD (e.g. "AP · HDG 245° · ALT 3000") */
+  /** Short FMA string for HUD (e.g. "AP · HDG 245° · ALT 3000" or "AP · HDG 245° · V/S +1200") */
   fmaText: string;
   /** Helpful pilot cue (e.g. target approach speed on aircraft without autothrottle) */
   cueText: string;
@@ -40,8 +43,8 @@ function clamp(v: number, lo: number, hi: number): number {
 
 /**
  * Multi-aircraft Cascaded Autopilot:
- * - Lateral: Heading Select (HDG) + smart ILS Approach (ILS) with turn-radius-aware outbound/intercept/LOC/GS/FLARE/ROLLOUT.
- * - Vertical: Altitude Hold (ALT) + Glideslope tracking (GS) + touchdown flare + stall protection.
+ * - Lateral: Heading Select (HDG) + Flight Plan (NAV) + smart ILS Approach (ILS).
+ * - Vertical: Altitude Hold (ALT) + Vertical Speed Hold (VS) + Glideslope tracking (GS) + touchdown flare.
  * - Optional Autothrottle (A/T) + automatic gear/flap config on ILS final for jet airliners/business jets.
  */
 export class AutopilotController {
@@ -51,9 +54,11 @@ export class AutopilotController {
     hasAutothrottle: false,
     engaged: false,
     lateralMode: 'HDG',
+    verticalMode: 'ALT',
     aprPhase: 'OFF',
     hdgBugDeg: 240,
     altBugFt: 3000,
+    vsBugFpm: 0,
     atEngaged: false,
     spdBugKt: 110,
     fmaText: '',
@@ -65,6 +70,9 @@ export class AutopilotController {
   private thrIntegral = 0;
   private smoothBankCmd = 0;
   private smoothPitchCmd = 0;
+  private hdgPreselected = false;
+  private altPreselected = false;
+  private spdPreselected = false;
 
   constructor(spec: AircraftSpec) {
     this.spec = spec;
@@ -78,12 +86,21 @@ export class AutopilotController {
     this.state.hasIls = Boolean(ap?.hasIlsApproach);
     this.state.hasAutothrottle = Boolean(ap?.hasAutothrottle);
     this.state.spdBugKt = Math.round(spec.speedsKt.cruise * 0.85);
+    this.resetPreselections();
     this.disengage();
+  }
+
+  /** Clear pre-selected bugs (called on new flight/spawn so first AP engage captures current flight state) */
+  resetPreselections(): void {
+    this.hdgPreselected = false;
+    this.altPreselected = false;
+    this.spdPreselected = false;
   }
 
   disengage(): void {
     this.state.engaged = false;
     this.state.lateralMode = 'HDG';
+    this.state.verticalMode = 'ALT';
     this.state.aprPhase = 'OFF';
     this.state.atEngaged = false;
     this.state.fmaText = '';
@@ -97,19 +114,38 @@ export class AutopilotController {
   engage(telemetry: AircraftTelemetry): boolean {
     if (!this.state.available) return false;
     if (telemetry.onGround) return false;
+    const ap = this.spec.autopilot!;
     this.state.engaged = true;
     this.state.lateralMode = 'HDG';
     this.state.aprPhase = 'OFF';
-    this.state.hdgBugDeg = Math.round(wrap360(telemetry.headingDeg));
-    this.state.altBugFt = Math.max(500, Math.round(telemetry.altitudeFt / 100) * 100);
+
+    // If nothing was pre-selected before engaging, capture current heading, speed, and climb/descent rate
+    if (!this.hdgPreselected) {
+      this.state.hdgBugDeg = Math.round(wrap360(telemetry.headingDeg));
+    }
+    if (this.altPreselected) {
+      this.state.verticalMode = 'ALT';
+    } else if (Math.abs(telemetry.vsiFpm) >= 150) {
+      this.state.verticalMode = 'VS';
+      this.state.vsBugFpm =
+        Math.round(clamp(telemetry.vsiFpm, -ap.maxDescentFpm, ap.maxClimbFpm) / 100) * 100;
+      this.state.altBugFt = Math.max(500, Math.round(telemetry.altitudeFt / 100) * 100);
+    } else {
+      this.state.verticalMode = 'ALT';
+      this.state.vsBugFpm = 0;
+      this.state.altBugFt = Math.max(500, Math.round(telemetry.altitudeFt / 100) * 100);
+    }
+
     this.pitchIntegral = 0;
     this.smoothBankCmd = telemetry.rollDeg;
     this.smoothPitchCmd = telemetry.pitchDeg;
     if (this.state.hasAutothrottle) {
       this.state.atEngaged = true;
-      this.state.spdBugKt = Math.round(
-        clamp(telemetry.iasKt, this.spec.speedsKt.approach * 1.1, this.spec.speedsKt.vno * 0.94),
-      );
+      if (!this.spdPreselected) {
+        this.state.spdBugKt = Math.round(
+          clamp(telemetry.iasKt, this.spec.speedsKt.approach * 1.05, this.spec.speedsKt.vno * 0.94),
+        );
+      }
     }
     return true;
   }
@@ -124,6 +160,7 @@ export class AutopilotController {
 
   setHeadingBug(deg: number): void {
     this.state.hdgBugDeg = Math.round(wrap360(deg));
+    this.hdgPreselected = true;
     if (this.state.engaged && (this.state.lateralMode === 'ILS' || this.state.lateralMode === 'NAV')) {
       this.state.lateralMode = 'HDG';
       this.state.aprPhase = 'OFF';
@@ -135,7 +172,9 @@ export class AutopilotController {
   }
 
   setAltitudeBug(ft: number): void {
-    this.state.altBugFt = clamp(Math.round(ft / 100) * 100, 500, 28000);
+    this.state.altBugFt = clamp(Math.round(ft / 100) * 100, 500, 36000);
+    this.altPreselected = true;
+    this.state.verticalMode = 'ALT';
   }
 
   nudgeAltitude(deltaFt: number): void {
@@ -148,6 +187,7 @@ export class AutopilotController {
       Math.round(this.spec.speedsKt.approach),
       Math.round(this.spec.speedsKt.vno * 0.96),
     );
+    this.spdPreselected = true;
   }
 
   nudgeSpeed(deltaKt: number): void {
@@ -238,20 +278,25 @@ export class AutopilotController {
     let targetSpeedOverrideKt: number | null = null;
     this.state.cueText = '';
 
+    const vertFma =
+      this.state.verticalMode === 'VS'
+        ? `V/S ${this.state.vsBugFpm >= 0 ? '+' : ''}${this.state.vsBugFpm}`
+        : `ALT ${this.state.altBugFt}`;
+
     // =========================================================================
     // 1. LATERAL & VERTICAL NAVIGATION OUTER LOOP
     // =========================================================================
     if (this.state.lateralMode === 'HDG') {
       const hdgErr = wrap180(this.state.hdgBugDeg - telemetry.headingDeg);
       targetBankDeg = clamp(hdgErr * 1.35, -maxBank, maxBank);
-      this.state.fmaText = `AP · HDG ${String(this.state.hdgBugDeg).padStart(3, '0')}° · ALT ${this.state.altBugFt}`;
+      this.state.fmaText = `AP · HDG ${String(this.state.hdgBugDeg).padStart(3, '0')}° · ${vertFma}`;
     } else if (this.state.lateralMode === 'NAV' && activeLeg) {
       const wp = activeLeg.waypoint;
       if (activeLeg.isFinalDestination && activeLeg.distM < 1800) {
         // Hold runway/current heading once overhead the destination airport instead of circling
         this.state.hdgBugDeg = Math.round(wrap360(telemetry.headingDeg));
         this.state.lateralMode = 'HDG';
-        this.state.fmaText = `AP · HDG ${String(this.state.hdgBugDeg).padStart(3, '0')}° · ALT ${this.state.altBugFt}`;
+        this.state.fmaText = `AP · HDG ${String(this.state.hdgBugDeg).padStart(3, '0')}° · ${vertFma}`;
         this.state.cueText = `Nad cílem ${wp.label}`;
       } else {
         // Track direct bearing + gentle cross-track intercept onto the flight-plan leg
@@ -279,7 +324,7 @@ export class AutopilotController {
         targetBankDeg = clamp(hdgErr * 1.35, -maxBank, maxBank);
         const brgStr = String(Math.round(activeLeg.bearingDeg) % 360).padStart(3, '0');
         const distKm = (activeLeg.distM / 1000).toFixed(1);
-        this.state.fmaText = `AP · NAV ${wp.label} ${brgStr}° · ALT ${this.state.altBugFt}`;
+        this.state.fmaText = `AP · NAV ${wp.label} ${brgStr}° · ${vertFma}`;
         this.state.cueText =
           activeLeg.isFinalDestination && ilsStation && activeLeg.distM < 22000
             ? `Cíl ${wp.label} (${distKm} km) · můžeš zapnout ILS`
@@ -480,8 +525,12 @@ export class AutopilotController {
     // 2. VERTICAL OUTER LOOP (ALT HOLD -> VSI -> TARGET PITCH)
     // =========================================================================
     if (targetVsiFpm === null) {
-      const altErrFt = targetAltFt - telemetry.altitudeFt;
-      targetVsiFpm = clamp(altErrFt * 2.4, -ap.maxDescentFpm, ap.maxClimbFpm);
+      if (this.state.verticalMode === 'VS') {
+        targetVsiFpm = this.state.vsBugFpm;
+      } else {
+        const altErrFt = targetAltFt - telemetry.altitudeFt;
+        targetVsiFpm = clamp(altErrFt * 2.4, -ap.maxDescentFpm, ap.maxClimbFpm);
+      }
     }
 
     // Airspeed stall protection: prevent AP from pitching nose up into a stall when throttle is too low
