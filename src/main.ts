@@ -32,6 +32,7 @@ import { buildCzechLandmarks } from './world/landmarks';
 import { fetchLiveMetar, getPragueTimeHours } from './world/metar';
 import { NightWorldSystem } from './world/nightLife';
 import { CzechRoadStreamer } from './world/roadStreamer';
+import { DistantTerrainStreamer } from './world/distantTerrainStreamer';
 import { BaseTerrainWorld } from './world/terrainMesh';
 import { applyTerrainSeason, createTerrainSeasonUniforms } from './world/terrainShader';
 import { buildEuropeanAirports } from './world/europeAirports';
@@ -285,6 +286,9 @@ async function bootstrap(): Promise<void> {
   const nightWorld = new NightWorldSystem(terrain, renderer.getPixelRatio(), isTouch);
   scene.add(nightWorld.group);
 
+  const distantTerrain = new DistantTerrainStreamer(terrain, seasonUniforms, isTouch);
+  scene.add(distantTerrain.group);
+
   let navMap!: NavMapPanel;
   const roadStreamer = new CzechRoadStreamer(terrain, seasonUniforms, isTouch, {
     onTemplateReady: (template) => {
@@ -292,6 +296,7 @@ async function bootstrap(): Promise<void> {
     },
     onTileLoaded: (payload) => {
       baseTerrain.setDetailTileLoaded(payload.tx, payload.ty, true);
+      distantTerrain.setDetailTileLoaded(payload.tx, payload.ty, true);
       landmarks.resnapElevations();
       dynamicBuildings.refreshTilesForDem(payload.tx, payload.ty);
       nightWorld.registerDynamicTile(payload);
@@ -299,6 +304,7 @@ async function bootstrap(): Promise<void> {
     },
     onTileEvicted: (tileKey, tx, ty) => {
       baseTerrain.setDetailTileLoaded(tx, ty, false);
+      distantTerrain.setDetailTileLoaded(tx, ty, false);
       landmarks.resnapElevations();
       nightWorld.unregisterDynamicTile(tileKey);
       navMap?.removeDynamicTileData(tileKey);
@@ -308,8 +314,13 @@ async function bootstrap(): Promise<void> {
 
   let currentCameraFar = weather.getRecommendedFarM();
   const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 1.2, currentCameraFar);
+  let fdmRef: FlightDynamicsModel | null = null;
   const syncCameraFar = () => {
-    const targetFar = weather.getRecommendedFarM();
+    const baseFar = weather.getRecommendedFarM();
+    const altM = fdmRef ? fdmRef.position.y : 0;
+    // Extend horizon draw distance up to 190 km at high Flight Levels so distant z=9 mountains & coasts stay visible
+    const altBonusM = Math.max(0, (altM - 2500) * 10);
+    const targetFar = Math.min(195000, Math.max(baseFar, baseFar + altBonusM));
     if (Math.abs(targetFar - currentCameraFar) > 800) {
       currentCameraFar = targetFar;
       camera.far = currentCameraFar;
@@ -327,6 +338,7 @@ async function bootstrap(): Promise<void> {
   let paused = false;
 
   const fdm = new FlightDynamicsModel(currentSpec);
+  fdmRef = fdm;
   const autopilot = new AutopilotController(currentSpec);
   const flightPlan = new FlightPlanManager();
   const atc = new AtcSystem(airports, meta);
@@ -921,6 +933,7 @@ async function bootstrap(): Promise<void> {
     dynamicBuildings.update(rawDt, eyePos, aglM, effVisM, fdm.velocity.x, fdm.velocity.z);
     nightWorld.update(simDt, eyePos, nightFactor, weather.getFogDensity());
     roadStreamer.update(fdm.position.x, fdm.position.z, fdm.velocity.x, fdm.velocity.z);
+    distantTerrain.update(fdm.position.x, fdm.position.z, fdm.velocity.x, fdm.velocity.z);
 
     const telemetry = fdm.getTelemetry(terrain, controls.state, wind);
     if (!paused) {

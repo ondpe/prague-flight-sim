@@ -222,10 +222,12 @@ export function createSmoothTerrainMaterial(
   options: {
     splatTex?: THREE.DataTexture;
     cutout?: TileMaskCutoutConfig;
+    seaWater?: boolean;
   } = {},
 ): THREE.MeshPhongMaterial {
   const hasSplat = Boolean(options.splatTex);
   const hasCutout = Boolean(options.cutout);
+  const hasSeaWater = Boolean(options.seaWater) && !hasSplat;
 
   const mat = new THREE.MeshPhongMaterial({
     color: '#ffffff',
@@ -316,7 +318,7 @@ uniform float uMPerLat;
   float tForestW = 0.0;
   float tUrbanW = 0.0;
   float tIndW = 0.0;
-  float tWaterW = 0.0;
+  float tWaterW = ${hasSeaWater ? '1.0 - smoothstep(0.15, 1.8, vTerrainWorldPos.y)' : '0.0'};
 `;
 
     shader.fragmentShader = shader.fragmentShader
@@ -402,7 +404,7 @@ ${splatSampleCode}`,
   };
 
   mat.customProgramCacheKey = () =>
-    `cz-smooth-terrain-v1-${hasSplat ? 'splat' : 'base'}-${hasCutout ? 'cutout' : 'full'}`;
+    `cz-smooth-terrain-v1-${hasSplat ? 'splat' : 'base'}-${hasCutout ? 'cutout' : 'full'}-${hasSeaWater ? 'sea' : 'land'}`;
 
   return mat;
 }
