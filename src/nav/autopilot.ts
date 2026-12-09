@@ -101,16 +101,18 @@ export class AutopilotController {
     this.spdPreselected = false;
   }
 
-  disengage(): void {
+  disengage(keepAutothrottle = false): void {
     this.state.engaged = false;
     this.state.lateralMode = 'HDG';
     this.state.verticalMode = 'ALT';
     this.state.aprPhase = 'OFF';
-    this.state.atEngaged = false;
+    if (!keepAutothrottle) {
+      this.state.atEngaged = false;
+      this.thrIntegral = 0;
+    }
     this.state.fmaText = '';
     this.state.cueText = '';
     this.pitchIntegral = 0;
-    this.thrIntegral = 0;
     this.smoothBankCmd = 0;
     this.smoothPitchCmd = 0;
   }
@@ -156,7 +158,7 @@ export class AutopilotController {
 
   toggle(telemetry: AircraftTelemetry): boolean {
     if (this.state.engaged) {
-      this.disengage();
+      this.disengage(true);
       return false;
     }
     return this.engage(telemetry);

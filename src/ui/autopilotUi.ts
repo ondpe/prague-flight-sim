@@ -31,7 +31,6 @@ export class AutopilotPanel {
   private readonly btnAt: HTMLButtonElement;
   private readonly valSpd: HTMLButtonElement;
   private readonly btnConfirm: HTMLButtonElement;
-  private readonly statusEl: HTMLElement;
 
   open = false;
   private lastKey = '';
@@ -52,7 +51,7 @@ export class AutopilotPanel {
         <button id="ap-master" class="bar-btn ap-btn" title="Zapnout / vypnout autopilota [Z]">AP</button>
 
         <div class="ap-group">
-          <button id="ap-hdg-mode" class="bar-btn ap-btn" title="Režim udržování kurzu (Heading Select)">HDG</button>
+          <button id="ap-hdg-mode" class="bar-btn ap-btn" title="Režim udržování kurzu (klikem vypne HDG při zachování A/T)">HDG</button>
           <button id="ap-hdg-m10" class="bar-btn ap-step" title="Kurz −10°">−10</button>
           <button id="ap-hdg-m1" class="bar-btn ap-step" title="Kurz −1°">−1</button>
           <button id="ap-hdg-val" class="bar-btn ap-val" title="Klikem přednastavit aktuální kurz">240°</button>
@@ -63,7 +62,7 @@ export class AutopilotPanel {
         <div class="ap-group">
           <button id="ap-alt-m5" class="bar-btn ap-step" title="Výška −500 ft">−500</button>
           <button id="ap-alt-m1" class="bar-btn ap-step" title="Výška −100 ft">−100</button>
-          <button id="ap-alt-val" class="bar-btn ap-val" title="Klikem přednastavit aktuální výšku">3000 ft</button>
+          <button id="ap-alt-val" class="bar-btn ap-val" title="Klikem přednastavit aktuální výšku">3000</button>
           <button id="ap-alt-p1" class="bar-btn ap-step" title="Výška +100 ft">+100</button>
           <button id="ap-alt-p5" class="bar-btn ap-step" title="Výška +500 ft">+500</button>
         </div>
@@ -78,14 +77,13 @@ export class AutopilotPanel {
         <div id="ap-at-wrap" class="ap-group hidden">
           <button id="ap-at-btn" class="bar-btn ap-btn" title="Autothrottle (automatický plyn)">A/T</button>
           <button id="ap-spd-m10" class="bar-btn ap-step" title="Rychlost −10 kt">−</button>
-          <button id="ap-spd-val" class="bar-btn ap-val" title="Cílová rychlost A/T">140 kt</button>
+          <button id="ap-spd-val" class="bar-btn ap-val" title="Cílová rychlost A/T">140</button>
           <button id="ap-spd-p10" class="bar-btn ap-step" title="Rychlost +10 kt">+</button>
         </div>
 
         <button id="ap-confirm" class="bar-btn ap-step ap-confirm-btn" disabled title="Potvrdit přednastavené hodnoty do AP">↵</button>
         <button id="ap-close" class="bar-btn icon-btn" title="Skrýt panel AP [Z]">✕</button>
       </div>
-      <div id="ap-status" class="ap-status hidden"></div>
     `;
     document.body.appendChild(this.el);
 
@@ -100,7 +98,6 @@ export class AutopilotPanel {
     this.btnAt = this.el.querySelector('#ap-at-btn') as HTMLButtonElement;
     this.valSpd = this.el.querySelector('#ap-spd-val') as HTMLButtonElement;
     this.btnConfirm = this.el.querySelector('#ap-confirm') as HTMLButtonElement;
-    this.statusEl = this.el.querySelector('#ap-status') as HTMLElement;
 
     this.bindUi();
     this.sync();
@@ -176,7 +173,11 @@ export class AutopilotPanel {
 
     this.btnHdg.addEventListener('click', () => {
       this.btnHdg.blur();
-      this.ap.setLateralMode('HDG', this.cb.getTelemetry(), this.cb.getActiveIls(), this.cb.getActiveNavLeg());
+      if (this.ap.state.engaged && this.ap.state.lateralMode === 'HDG') {
+        this.ap.disengage(true);
+      } else {
+        this.ap.setLateralMode('HDG', this.cb.getTelemetry(), this.cb.getActiveIls(), this.cb.getActiveNavLeg());
+      }
       notify();
     });
 
@@ -344,15 +345,5 @@ export class AutopilotPanel {
 
     this.btnConfirm.disabled = !pending;
     this.btnConfirm.classList.toggle('pending', pending);
-
-    if (s.cueText) {
-      this.statusEl.textContent = s.cueText;
-      this.statusEl.classList.remove('hidden');
-    } else if (!s.engaged) {
-      this.statusEl.textContent = 'Zapni AP ve vzduchu (HDG, NAV po trase nebo ILS)';
-      this.statusEl.classList.remove('hidden');
-    } else {
-      this.statusEl.classList.add('hidden');
-    }
   }
 }
