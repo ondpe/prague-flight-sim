@@ -108,6 +108,8 @@ export class BaseTerrainWorld {
       },
     });
 
-    return new THREE.Mesh(geom, mat);
+    const mesh = new THREE.Mesh(geom, mat);
+    mesh.receiveShadow = true;
+    return mesh;
   }
 }

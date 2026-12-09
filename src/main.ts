@@ -36,6 +36,7 @@ import { DistantTerrainStreamer } from './world/distantTerrainStreamer';
 import { BaseTerrainWorld } from './world/terrainMesh';
 import { applyTerrainSeason, createTerrainSeasonUniforms } from './world/terrainShader';
 import { buildEuropeanAirportGround, buildEuropeanAirports } from './world/europeAirports';
+import { CelestialSky } from './world/celestialSky';
 import { WeatherSystem } from './world/weather';
 import type {
   AirportData,
@@ -241,6 +242,8 @@ async function bootstrap(): Promise<void> {
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.05;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   viewport.appendChild(renderer.domElement);
 
   const scene = new THREE.Scene();
@@ -255,7 +258,14 @@ async function bootstrap(): Promise<void> {
 
   const sunLight = new THREE.DirectionalLight('#fff6e3', 1.35);
   sunLight.position.set(28000, 36000, 22000);
+  sunLight.castShadow = true;
+  sunLight.shadow.mapSize.set(isTouch ? 1024 : 2048, isTouch ? 1024 : 2048);
+  sunLight.shadow.camera.near = 200;
+  sunLight.shadow.camera.far = 14000;
+  sunLight.shadow.bias = -0.0005;
+  sunLight.shadow.normalBias = 1.6;
   scene.add(sunLight);
+  scene.add(sunLight.target);
 
   // Unit-scaled sky dome adjusted dynamically to stay inside camera.far
   const baseSkyRadius = 100000;
@@ -269,6 +279,9 @@ async function bootstrap(): Promise<void> {
   );
   scene.add(skyDome);
 
+  const celestialSky = new CelestialSky(renderer.getPixelRatio());
+  scene.add(celestialSky.group);
+
   const weather = new WeatherSystem(scene, fog, sunLight, hemiLight, skyGeo, baseSkyRadius);
   if (isTouch) weather.setMaxVisibilityKm(40);
 
@@ -278,6 +291,12 @@ async function bootstrap(): Promise<void> {
   scene.add(baseTerrain.group);
 
   const landmarks = buildCzechLandmarks(terrain);
+  landmarks.group.traverse((obj) => {
+    if ((obj as THREE.Mesh).isMesh) {
+      obj.castShadow = true;
+      obj.receiveShadow = true;
+    }
+  });
   scene.add(landmarks.group);
 
   const airportsWorld = buildAirportsWorld(airports, airportGround);
@@ -976,6 +995,13 @@ async function bootstrap(): Promise<void> {
     skyDome.position.copy(eyePos);
 
     weather.update(simDt, eyePos, fdm.velocity);
+    celestialSky.update(
+      eyePos,
+      currentCameraFar * 0.9,
+      weather.getSolarPosition(),
+      weather.preset.cloudDarkness,
+      weather.getSimTimeSec(),
+    );
     const nightFactor = weather.getNightFactor();
     hud.setNightMode(nightFactor >= 0.35);
     airportsWorld.updatePapi(fdm.position);

@@ -641,7 +641,9 @@ export class CzechRoadStreamer {
     geom.computeBoundingSphere();
 
     const mat = createSmoothTerrainMaterial(this.seasonUniforms, { splatTex });
-    return { mesh: new THREE.Mesh(geom, mat), mat };
+    const mesh = new THREE.Mesh(geom, mat);
+    mesh.receiveShadow = true;
+    return { mesh, mat };
   }
 
   /** Call periodically with aircraft position & velocity to stream surrounding z=12 terrain & vector tiles */

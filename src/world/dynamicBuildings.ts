@@ -564,6 +564,8 @@ export class DynamicCzechBuildingsStreamer {
         rawBuildings.sort((a, b) => b.score - a.score);
         keptCount = Math.min(rawBuildings.length, this.capPerTile);
         mesh = new THREE.InstancedMesh(this.boxGeo, this.mat, keptCount);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
 
         let minY = Infinity;
         let maxY = -Infinity;

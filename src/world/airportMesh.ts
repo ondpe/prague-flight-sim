@@ -87,6 +87,7 @@ function makeMergedMesh(
   g.computeVertexNormals();
   g.computeBoundingSphere();
   const m = new THREE.Mesh(g, mat);
+  m.receiveShadow = true;
   m.renderOrder = renderOrder;
   return m;
 }

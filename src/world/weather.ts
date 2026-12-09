@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { DEG_TO_RAD, KT_TO_MPS } from '../physics/atmosphere';
+import { computeSolarAndSidereal, type SolarPosition } from './celestialSky';
 import { metarToPreset, type ParsedMetar } from './metar';
 
 export interface WeatherPreset {
@@ -95,7 +96,10 @@ export class WeatherSystem {
   private simTime = 0;
   private lightningFlash = 0;
   private nextLightningIn = 3;
+  private readonly dayOfYear: number;
   private readonly declRad: number;
+  private currentSolar: SolarPosition;
+  private lastShadowR = 0;
 
   // Caching flags so sky vertex colors & clouds don't re-upload 60x/sec unnecessarily
   private skyDirty = true;
@@ -146,8 +150,9 @@ export class WeatherSystem {
     // Compute solar declination once at startup (avoids allocating Date every frame)
     const now = new Date();
     const startOfYear = new Date(now.getFullYear(), 0, 0);
-    const dayOfYear = Math.floor((now.getTime() - startOfYear.getTime()) / 86400000);
-    this.declRad = 23.44 * DEG_TO_RAD * Math.sin(((2 * Math.PI) / 365) * (dayOfYear - 81));
+    this.dayOfYear = Math.floor((now.getTime() - startOfYear.getTime()) / 86400000);
+    this.declRad = 23.44 * DEG_TO_RAD * Math.sin(((2 * Math.PI) / 365) * (this.dayOfYear - 81));
+    this.currentSolar = computeSolarAndSidereal(this.state.timeHours, this.dayOfYear, this.declRad);
 
     // 1. Soft volumetric-mist cloud banks spread wider than the distant terrain (±210 km, 1 draw call)
     const cloudCount = 520;
@@ -298,6 +303,14 @@ export class WeatherSystem {
     return this.fog.density;
   }
 
+  getSolarPosition(): SolarPosition {
+    return this.currentSolar;
+  }
+
+  getSimTimeSec(): number {
+    return this.simTime;
+  }
+
   setLevel(level: number): void {
     this.metarOverride = null;
     this.state.liveMetar = null;
@@ -407,17 +420,8 @@ export class WeatherSystem {
       this.lastSkyDark = stormDark;
       this.lastSkyFlash = this.lightningFlash;
 
-      const latRad = 49.82 * DEG_TO_RAD;
-      const hourAngle = ((h - 12.2) / 12) * Math.PI;
-      const sinElev =
-        Math.sin(latRad) * Math.sin(this.declRad) +
-        Math.cos(latRad) * Math.cos(this.declRad) * Math.cos(hourAngle);
-      const sunElev = Math.asin(Math.max(-1, Math.min(1, sinElev)));
-      const sunAz = ((h - 6) / 12) * Math.PI;
-
-      const sunDirX = Math.cos(sunElev) * Math.cos(sunAz);
-      const sunDirY = Math.sin(sunElev);
-      const sunDirZ = Math.cos(sunElev) * Math.sin(sunAz);
+      this.currentSolar = computeSolarAndSidereal(h, this.dayOfYear, this.declRad);
+      const sunElev = this.currentSolar.elevRad;
 
       dayFactor = Math.max(0, Math.min(1, (sunElev + 0.06) / 0.36));
       twilightFactor = Math.max(0, 1 - Math.abs(sunElev - 0.04) / 0.22);
@@ -457,16 +461,21 @@ export class WeatherSystem {
       const effVisM = this.getEffectiveVisibilityM();
       this.fog.density = Math.max(0.000009, 2.35 / effVisM);
 
-      if (sunDirY > -0.05) {
-        this.sunLight.position.set(sunDirX * 40000, Math.max(2500, sunDirY * 40000), sunDirZ * 40000);
+      if (this.currentSolar.dirY > -0.05) {
         this.cSun.copy(C_SUN_DAY).lerp(C_SUN_TWILIGHT, twilightFactor * 0.75);
         this.sunLight.color.copy(this.cSun);
-        this.sunLight.intensity = (0.25 + 1.15 * dayFactor) * (1 - stormDark * 0.65) + this.lightningFlash * 2.2;
+        this.sunLight.intensity = (0.25 + 1.25 * dayFactor) * (1 - stormDark * 0.65) + this.lightningFlash * 2.2;
       } else {
-        this.sunLight.position.set(-15000, 26000, -18000);
         this.sunLight.color.set('#7fa2d6');
         this.sunLight.intensity = 0.22 * (1 - stormDark * 0.5) + this.lightningFlash * 2.6;
       }
+
+      // Modulate ground shadow intensity smoothly by solar elevation (time of day) & cloud cover
+      const elevShadow = Math.max(0, Math.min(1, (sunElev - 0.015) / 0.35));
+      const weatherShadow = Math.max(0, 1 - stormDark * 0.88);
+      const shadowStrength = elevShadow * weatherShadow;
+      this.sunLight.castShadow = shadowStrength > 0.06;
+      this.sunLight.shadow.intensity = Math.min(0.92, shadowStrength * 0.92);
 
       this.hemiLight.color.copy(this.cZenith).lerp(this.cHorizon, 0.5);
       this.cGroundHemi.copy(C_GROUND_NIGHT).lerp(C_GROUND_DAY, dayFactor * (1 - stormDark * 0.5));
@@ -491,6 +500,33 @@ export class WeatherSystem {
       (u.uFogColor.value as THREE.Color).copy(this.cHorizon);
       u.uFogDensity.value = this.fog.density;
       u.uOpacity.value = 0.44 + p.cloudDensity * 0.34;
+    }
+
+    // Keep sunLight shadow frustum anchored around the aircraft (snapped to prevent shadow shimmer)
+    const sol = this.currentSolar;
+    const shadowR = Math.min(3400, Math.max(650, Math.round((cameraPos.y * 1.2 + 600) / 100) * 100));
+    if (Math.abs(shadowR - this.lastShadowR) >= 200) {
+      this.lastShadowR = shadowR;
+      const sc = this.sunLight.shadow.camera;
+      sc.left = -shadowR;
+      sc.right = shadowR;
+      sc.top = shadowR;
+      sc.bottom = -shadowR;
+      sc.updateProjectionMatrix();
+    }
+    const snap = Math.max(8, Math.round(shadowR / 96));
+    const tx = Math.round(cameraPos.x / snap) * snap;
+    const ty = Math.max(0, Math.round((cameraPos.y - 300) / 50) * 50);
+    const tz = Math.round(cameraPos.z / snap) * snap;
+    this.sunLight.target.position.set(tx, ty, tz);
+    if (sol.dirY > -0.05) {
+      const sDist = 5500;
+      const sy = Math.max(0.11, sol.dirY);
+      const hLen = Math.hypot(sol.dirX, sol.dirZ) || 1;
+      const hScale = Math.sqrt(Math.max(0, 1 - sy * sy)) / hLen;
+      this.sunLight.position.set(tx + sol.dirX * hScale * sDist, ty + sy * sDist, tz + sol.dirZ * hScale * sDist);
+    } else {
+      this.sunLight.position.set(tx - 2500, ty + 4500, tz - 3000);
     }
 
     // Clouds (throttled to ~10 Hz instead of 60 Hz matrix uploads)
