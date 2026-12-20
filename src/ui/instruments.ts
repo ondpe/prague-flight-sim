@@ -18,6 +18,7 @@ export interface GlassNavContext {
   windSpeedKt: number;
   fmaText: string;
   apEngaged: boolean;
+  apLateralMode?: 'OFF' | 'HDG' | 'NAV' | 'ILS';
   hdgBugDeg: number;
   altBugFt: number;
   spdBugKt: number;
@@ -76,6 +77,7 @@ export class InstrumentPanel {
   private statusEl!: HTMLElement;
   private currentQnhHpa = 1013;
   private lastStatusHtml = '';
+  private smoothTurnRateDegS = 0;
 
   // Glass Cockpit PFD refs
   private pfdHorizonG: SVGGElement | null = null;
@@ -914,24 +916,67 @@ export class InstrumentPanel {
     if (!g) return;
     g.innerHTML = '';
 
+    // Smoothly low-pass filter raw turn rate so turbulence never whips the 5/10/15m curve
+    this.smoothTurnRateDegS += (turnRateDegS - this.smoothTurnRateDegS) * 0.14;
+
     const pxPerM = ND_ARC_R / (this.ndRangeNm * 1852);
 
-    // 0. Predictive flight-path trend vector (5 / 10 / 15 min intervals, bends dynamically with turn rate)
+    // 0. Stabilized predictive flight-path trend vector (5 / 10 / 15 min intervals)
+    // On modern AP-equipped aircraft, reflects active AP lateral target (HDG / NAV / ILS):
+    // arcs smoothly onto the target heading and then continues straight along it.
     const gsMps = gsKt * KT_TO_MPS;
     if (gsMps > 8) {
       const stepSec = 300; // 5, 10, 15 min
       const totalSec = stepSec * 3;
-      const omega = turnRateDegS * DEG_TO_RAD;
       const maxTheta = Math.PI * 1.05;
 
+      let apTargetHdgDeg: number | null = null;
+      if (ctx.apEngaged) {
+        if (ctx.apLateralMode === 'HDG') {
+          apTargetHdgDeg = ctx.hdgBugDeg;
+        } else if (ctx.apLateralMode === 'NAV' && ctx.activeLeg) {
+          apTargetHdgDeg = ctx.activeLeg.bearingDeg;
+        } else if (ctx.apLateralMode === 'ILS' && ctx.activeIls) {
+          apTargetHdgDeg = ctx.activeIls.courseDeg;
+        }
+      }
+
+      let omega = 0;
+      let turnDurationSec = 0;
+
+      if (apTargetHdgDeg !== null) {
+        let deltaDeg = ((apTargetHdgDeg - headingDeg) % 360 + 540) % 360 - 180;
+        if (deltaDeg < -180) deltaDeg += 360;
+        if (Math.abs(deltaDeg) >= 0.8) {
+          const maxBankDeg = this.spec.autopilot?.maxBankDeg ?? 25;
+          const bankDeg = Math.min(maxBankDeg, Math.max(4, Math.abs(deltaDeg) * 0.82));
+          const omegaMag = Math.max(0.012, (9.81 * Math.tan(bankDeg * DEG_TO_RAD)) / Math.max(40, gsMps));
+          omega = Math.sign(deltaDeg) * omegaMag;
+          turnDurationSec = Math.min(totalSec, Math.abs(deltaDeg * DEG_TO_RAD) / omegaMag);
+        }
+      } else {
+        // Manual flight: deadzone + filtered turn rate, capped to 60s of turn then straight projection
+        const rateDegS = Math.abs(this.smoothTurnRateDegS) < 0.14 ? 0 : this.smoothTurnRateDegS;
+        omega = rateDegS * DEG_TO_RAD;
+        if (Math.abs(omega) > 1e-4) {
+          turnDurationSec = Math.min(60, maxTheta / Math.abs(omega));
+        }
+      }
+
       const samplePos = (tau: number): [number, number, number] => {
-        if (Math.abs(omega) < 1e-4) {
+        if (Math.abs(omega) < 1e-4 || turnDurationSec <= 0.05) {
           return [ND_CX, ND_CY - gsMps * tau * pxPerM, 0];
         }
-        const theta = Math.max(-maxTheta, Math.min(maxTheta, omega * tau));
+        const tArc = Math.min(tau, turnDurationSec);
+        const theta = omega * tArc;
         const rM = gsMps / omega;
-        const fwd = rM * Math.sin(theta);
-        const right = rM * (1 - Math.cos(theta));
+        let fwd = rM * Math.sin(theta);
+        let right = rM * (1 - Math.cos(theta));
+        if (tau > turnDurationSec) {
+          const remM = gsMps * (tau - turnDurationSec);
+          fwd += remM * Math.cos(theta);
+          right += remM * Math.sin(theta);
+        }
         return [ND_CX + right * pxPerM, ND_CY - fwd * pxPerM, theta];
       };
 
@@ -952,10 +997,9 @@ export class InstrumentPanel {
         }),
       );
 
-      // Minute / 30s time ticks & compact labels along the trend arc
+      // 5m / 10m / 15m time ticks & compact labels along the trend vector
       for (let m = 1; m <= 3; m++) {
         const tau = stepSec * m;
-        if (Math.abs(omega * tau) > maxTheta) break;
         const [tx, ty, theta] = samplePos(tau);
         if (tx < 10 || tx > 190 || ty < 32 || ty > 184) continue;
         // Short perpendicular tick across the curved trend vector
@@ -971,7 +1015,7 @@ export class InstrumentPanel {
             'stroke-width': 1.3,
           }),
         );
-        const lbl = tau < 60 ? `${tau}s` : tau % 60 === 0 ? `${tau / 60}m` : `${(tau / 60).toFixed(1)}m`;
+        const lbl = `${tau / 60}m`;
         const side = omega >= 0 ? 1 : -1;
         g.appendChild(
           el('text', {

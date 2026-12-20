@@ -1087,6 +1087,7 @@ async function bootstrap(): Promise<void> {
       windSpeedKt: wind.speedKt,
       fmaText: autopilot.state.fmaText,
       apEngaged: autopilot.state.engaged,
+      apLateralMode: autopilot.state.lateralMode,
       hdgBugDeg: autopilot.state.hdgBugDeg,
       altBugFt: autopilot.state.altBugFt,
       spdBugKt: autopilot.state.spdBugKt,
