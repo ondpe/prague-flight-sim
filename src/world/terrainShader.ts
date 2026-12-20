@@ -327,12 +327,23 @@ uniform float uMPerLat;
       ? `
   float cLon = uOriginLon + vTerrainWorldPos.x / uMPerLon;
   float cLat = clamp(uOriginLat - vTerrainWorldPos.z / uMPerLat, -80.0, 80.0);
-  float cTx = floor(((cLon + 180.0) / 360.0) * 4096.0);
+  float cTxF = ((cLon + 180.0) / 360.0) * 4096.0;
   float cLatRad = cLat * 0.017453292519943295;
-  float cTy = floor((1.0 - log(tan(cLatRad) + 1.0 / cos(cLatRad)) / 3.141592653589793) * 2048.0);
-  vec2 cUv = (vec2(cTx, cTy) - uMaskMin + vec2(0.5)) / ${options.cutout!.maskSize.toFixed(1)};
-  if (cUv.x >= 0.0 && cUv.x <= 1.0 && cUv.y >= 0.0 && cUv.y <= 1.0) {
-    if (texture2D(uTileMask, cUv).r > 0.5) discard;
+  float cTyF = (1.0 - log(tan(cLatRad) + 1.0 / cos(cLatRad)) / 3.141592653589793) * 2048.0;
+  float cM = 0.035;
+  float cInv = 1.0 / ${options.cutout!.maskSize.toFixed(1)};
+  vec2 cUv0 = (floor(vec2(cTxF - cM, cTyF - cM)) - uMaskMin + vec2(0.5)) * cInv;
+  vec2 cUv1 = (floor(vec2(cTxF + cM, cTyF - cM)) - uMaskMin + vec2(0.5)) * cInv;
+  vec2 cUv2 = (floor(vec2(cTxF - cM, cTyF + cM)) - uMaskMin + vec2(0.5)) * cInv;
+  vec2 cUv3 = (floor(vec2(cTxF + cM, cTyF + cM)) - uMaskMin + vec2(0.5)) * cInv;
+  if (
+    cUv0.x >= 0.0 && cUv1.x <= 1.0 && cUv0.y >= 0.0 && cUv2.y <= 1.0 &&
+    texture2D(uTileMask, cUv0).r > 0.5 &&
+    texture2D(uTileMask, cUv1).r > 0.5 &&
+    texture2D(uTileMask, cUv2).r > 0.5 &&
+    texture2D(uTileMask, cUv3).r > 0.5
+  ) {
+    discard;
   }
 `
       : '';
@@ -645,7 +656,7 @@ ${splatSampleCode}`,
   };
 
   mat.customProgramCacheKey = () =>
-    `cz-smooth-terrain-v2-${hasSplat ? 'splat' : 'base'}-${hasCutout ? 'cutout' : 'full'}-${hasSeaWater ? 'sea' : 'land'}`;
+    `cz-smooth-terrain-v3-${hasSplat ? 'splat' : 'base'}-${hasCutout ? 'cutout' : 'full'}-${hasSeaWater ? 'sea' : 'land'}`;
 
   return mat;
 }

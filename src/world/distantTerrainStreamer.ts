@@ -103,10 +103,10 @@ export class DistantTerrainStreamer {
         maskSize: MASK_SIZE,
       },
     });
-    // Slight polygon offset as secondary safety behind Czechia base mesh & z=12 tiles
+    // Polygon offset so z=12 detail tiles always win depth over the 210m overlap strip without shifting world Y
     this.sharedMat.polygonOffset = true;
-    this.sharedMat.polygonOffsetFactor = 2;
-    this.sharedMat.polygonOffsetUnits = 2;
+    this.sharedMat.polygonOffsetFactor = 6;
+    this.sharedMat.polygonOffsetUnits = 16;
   }
 
   /** Register/unregister a loaded high-res z=12 tile so the distant z=9 mesh discards those pixels */
