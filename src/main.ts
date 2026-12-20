@@ -1020,6 +1020,7 @@ async function bootstrap(): Promise<void> {
     const nightFactor = weather.getNightFactor();
     hud.setNightMode(nightFactor >= 0.35);
     airportsWorld.updatePapi(fdm.position);
+    airportsWorld.setNightFactor(weather.getNightFactor());
     airportsWorld.updateWindsocks(fdm.position, wind.fromDeg, wind.speedKt, now * 0.001);
     landmarks.update(nightFactor, now * 0.001);
     const effVisM = weather.getEffectiveVisibilityM();

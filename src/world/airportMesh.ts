@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import earcut from 'earcut';
 import { DEG_TO_RAD, RAD_TO_DEG } from '../physics/atmosphere';
 import { appendSmoothRibbon } from './ribbon';
-import type { AirportData, AirportGroundData } from './types';
+import type { AirportData, AirportGroundData, ApronData, TaxiwayData } from './types';
 
 interface PapiUnit {
   x: number;
@@ -29,15 +29,22 @@ interface WindsockUnit {
   phase: number;
 }
 
+interface AirportChunk {
+  x: number;
+  z: number;
+  group: THREE.Group;
+}
+
 export interface AirportWorldHandle {
   group: THREE.Group;
   updatePapi(aircraftPos: THREE.Vector3): void;
   updateWindsocks(aircraftPos: THREE.Vector3, windFromDeg: number, windSpeedKt: number, timeSec: number): void;
+  setNightFactor(nightFactor: number): void;
 }
 
 /**
- * Append a flat upward-facing rectangle in runway-local space directly into a merged world-space position buffer.
- * Eliminates thousands of individual PlaneGeometry + Mesh draw calls across 126 Czech airports!
+ * Append a flat upward-facing rectangle in runway-local space into an airport-local position buffer.
+ * Keeping vertices in airport-local space eliminates 32-bit float jitter across extended Europe (e.g. Edinburgh/Naples).
  */
 function appendRunwayRect(
   out: number[],
@@ -53,13 +60,11 @@ function appendRunwayRect(
 ): void {
   const hw = w * 0.5;
   const hl = l * 0.5;
-  // Local corners before Y-rotation by (-headingRad)
   const x0 = lx - hw, z0 = lz - hl;
   const x1 = lx + hw, z1 = lz - hl;
   const x2 = lx + hw, z2 = lz + hl;
   const x3 = lx - hw, z3 = lz + hl;
 
-  // Three.js rotation around Y by theta: x' = x*cos + z*sin, z' = -x*sin + z*cos
   const wx0 = cx + x0 * cosY + z0 * sinY;
   const wz0 = cz - x0 * sinY + z0 * cosY;
   const wx1 = cx + x1 * cosY + z1 * sinY;
@@ -69,11 +74,166 @@ function appendRunwayRect(
   const wx3 = cx + x3 * cosY + z3 * sinY;
   const wz3 = cz - x3 * sinY + z3 * cosY;
 
-  // Upward-facing (+Y normal) two triangles
   out.push(
     wx0, y, wz0, wx3, y, wz3, wx1, y, wz1,
     wx1, y, wz1, wx3, y, wz3, wx2, y, wz2,
   );
+}
+
+/**
+ * Render crisp ICAO block-style runway designator character (0-9, L, C, R) directly into the marking buffer.
+ * `endSign = +1` for runway end e0 (threshold at +halfL, pilot flying toward -Z),
+ * `endSign = -1` for runway end e1 (threshold at -halfL, pilot flying toward +Z).
+ */
+function appendRunwayChar(
+  out: number[],
+  cx: number,
+  y: number,
+  cz: number,
+  cosY: number,
+  sinY: number,
+  centerLx: number,
+  centerLz: number,
+  ch: string,
+  charW: number,
+  charH: number,
+  stroke: number,
+  endSign: 1 | -1,
+): void {
+  // Emit a sub-bar in pilot-readable coords: u in [-0.5..0.5] left->right, v in [-0.5..0.5] bottom->top
+  const bar = (u: number, v: number, bw: number, bh: number) => {
+    const lx = centerLx + endSign * u * charW;
+    const lz = centerLz - endSign * v * charH;
+    appendRunwayRect(out, cx, y, cz, cosY, sinY, lx, lz, bw, bh);
+  };
+
+  const wFull = charW;
+  const hFull = charH;
+  const hHalf = charH * 0.5 + stroke * 0.45;
+  const s = stroke;
+  const uL = -0.5 + (s * 0.5) / charW;
+  const uR = 0.5 - (s * 0.5) / charW;
+  const vT = 0.5 - (s * 0.5) / charH;
+  const vB = -0.5 + (s * 0.5) / charH;
+
+  switch (ch) {
+    case '0':
+      bar(0, vT, wFull, s);
+      bar(0, vB, wFull, s);
+      bar(uL, 0, s, hFull);
+      bar(uR, 0, s, hFull);
+      break;
+    case '1':
+      bar(0.08, 0, s * 1.15, hFull);
+      bar(-0.16, vT - 0.06, charW * 0.42, s);
+      bar(0, vB, charW * 0.68, s);
+      break;
+    case '2':
+      bar(0, vT, wFull, s);
+      bar(0, 0, wFull, s);
+      bar(0, vB, wFull, s);
+      bar(uR, 0.25, s, hHalf);
+      bar(uL, -0.25, s, hHalf);
+      break;
+    case '3':
+      bar(0, vT, wFull, s);
+      bar(0, 0, wFull * 0.88, s);
+      bar(0, vB, wFull, s);
+      bar(uR, 0, s, hFull);
+      break;
+    case '4':
+      bar(uL, 0.25, s, hHalf);
+      bar(0, 0, wFull, s);
+      bar(uR, 0, s, hFull);
+      break;
+    case '5':
+      bar(0, vT, wFull, s);
+      bar(0, 0, wFull, s);
+      bar(0, vB, wFull, s);
+      bar(uL, 0.25, s, hHalf);
+      bar(uR, -0.25, s, hHalf);
+      break;
+    case '6':
+      bar(0, vT, wFull, s);
+      bar(0, 0, wFull, s);
+      bar(0, vB, wFull, s);
+      bar(uL, 0, s, hFull);
+      bar(uR, -0.25, s, hHalf);
+      break;
+    case '7':
+      bar(0, vT, wFull, s);
+      bar(uR, 0, s, hFull);
+      break;
+    case '8':
+      bar(0, vT, wFull, s);
+      bar(0, 0, wFull, s);
+      bar(0, vB, wFull, s);
+      bar(uL, 0, s, hFull);
+      bar(uR, 0, s, hFull);
+      break;
+    case '9':
+      bar(0, vT, wFull, s);
+      bar(0, 0, wFull, s);
+      bar(0, vB, wFull, s);
+      bar(uL, 0.25, s, hHalf);
+      bar(uR, 0, s, hFull);
+      break;
+    case 'L':
+      bar(uL, 0, s, hFull);
+      bar(0, vB, wFull, s);
+      break;
+    case 'C':
+      bar(0, vT, wFull, s);
+      bar(0, vB, wFull, s);
+      bar(uL, 0, s, hFull);
+      break;
+    case 'R':
+      bar(0, vT, wFull, s);
+      bar(0, 0.04, wFull, s);
+      bar(uL, 0, s, hFull);
+      bar(uR, 0.27, s, hHalf * 0.92);
+      bar(0.18, -0.24, s * 1.15, hHalf * 0.96);
+      break;
+  }
+}
+
+/** Paint runway designator (e.g. "24", "06", "27L", "16R") right past the threshold piano keys */
+function appendRunwayIdent(
+  out: number[],
+  cx: number,
+  y: number,
+  cz: number,
+  cosY: number,
+  sinY: number,
+  halfL: number,
+  rwyWidthM: number,
+  ident: string,
+  endSign: 1 | -1,
+): void {
+  const clean = ident.trim().toUpperCase();
+  const match = /^(\d{1,2})([LCR])?$/.exec(clean);
+  if (!match) return;
+  const digits = match[1].padStart(2, '0');
+  const suffix = match[2] ?? '';
+
+  const charH = Math.min(14, Math.max(7.5, rwyWidthM * 0.32));
+  const charW = charH * 0.44;
+  const stroke = Math.max(0.85, charH * 0.13);
+  const gap = charW * 0.34;
+
+  const numDistFromThr = suffix ? 62 : 52;
+  const numLz = endSign * (halfL - numDistFromThr);
+  const halfSpacing = (charW + gap) * 0.5;
+
+  appendRunwayChar(out, cx, y, cz, cosY, sinY, -endSign * halfSpacing, numLz, digits[0], charW, charH, stroke, endSign);
+  appendRunwayChar(out, cx, y, cz, cosY, sinY, endSign * halfSpacing, numLz, digits[1], charW, charH, stroke, endSign);
+
+  if (suffix) {
+    const sufH = charH * 0.72;
+    const sufW = sufH * 0.48;
+    const sufLz = endSign * (halfL - 44);
+    appendRunwayChar(out, cx, y, cz, cosY, sinY, 0, sufLz, suffix, sufW, sufH, stroke * 0.9, endSign);
+  }
 }
 
 function makeMergedMesh(
@@ -111,9 +271,83 @@ function makeInstancedSpheres(
   return mesh;
 }
 
+/** Sample realistic blue edge lights, green centerline lights, and amber holding guard lights along a taxiway */
+function sampleTaxiwayLights(
+  pts: number[],
+  widthM: number,
+  elevY: number,
+  originX: number,
+  originZ: number,
+  blueEdgeOut: number[],
+  greenCenterOut: number[],
+  amberGuardOut: number[],
+): void {
+  if (pts.length < 4) return;
+  const edgeOff = widthM * 0.5 + 1.1;
+  const edgeStep = 42;
+  const centerStep = 28;
+  let edgeAccum = edgeStep * 0.5;
+  let centerAccum = centerStep * 0.5;
+
+  const numPts = pts.length / 2;
+  for (let i = 0; i < numPts - 1; i++) {
+    const x0 = pts[i * 2] - originX;
+    const z0 = pts[i * 2 + 1] - originZ;
+    const x1 = pts[(i + 1) * 2] - originX;
+    const z1 = pts[(i + 1) * 2 + 1] - originZ;
+    const dx = x1 - x0;
+    const dz = z1 - z0;
+    const segLen = Math.hypot(dx, dz);
+    if (segLen < 2) continue;
+
+    const ux = dx / segLen;
+    const uz = dz / segLen;
+    const rx = -uz;
+    const rz = ux;
+
+    // Blue elevated edge lights on both outer sides
+    let d = edgeAccum;
+    while (d < segLen) {
+      const px = x0 + ux * d;
+      const pz = z0 + uz * d;
+      blueEdgeOut.push(px + rx * edgeOff, elevY + 0.48, pz + rz * edgeOff);
+      blueEdgeOut.push(px - rx * edgeOff, elevY + 0.48, pz - rz * edgeOff);
+      d += edgeStep;
+    }
+    edgeAccum = d - segLen;
+
+    // Green inset centerline lights
+    let dc = centerAccum;
+    while (dc < segLen) {
+      greenCenterOut.push(x0 + ux * dc, elevY + 0.24, z0 + uz * dc);
+      dc += centerStep;
+    }
+    centerAccum = dc - segLen;
+
+    // Amber runway-guard holding lights near taxiway ends (first/last segment)
+    if (i === 0 && segLen > 12) {
+      const gx = x0 + ux * 6;
+      const gz = z0 + uz * 6;
+      amberGuardOut.push(gx + rx * (edgeOff + 0.8), elevY + 0.55, gz + rz * (edgeOff + 0.8));
+      amberGuardOut.push(gx - rx * (edgeOff + 0.8), elevY + 0.55, gz - rz * (edgeOff + 0.8));
+    }
+    if (i === numPts - 2 && segLen > 12) {
+      const gx = x1 - ux * 6;
+      const gz = z1 - uz * 6;
+      amberGuardOut.push(gx + rx * (edgeOff + 0.8), elevY + 0.55, gz + rz * (edgeOff + 0.8));
+      amberGuardOut.push(gx - rx * (edgeOff + 0.8), elevY + 0.55, gz - rz * (edgeOff + 0.8));
+    }
+  }
+}
+
 /**
- * High-performance merged airport geometry builder (~18 total draw calls for all 126 Czech airports!).
- * Previously created ~9,000 individual PlaneGeometry/Sphere meshes.
+ * Per-airport local-origin geometry builder:
+ * - Every airport is built in local coordinates around (0, 0, 0) and positioned at (ap.x, 0, ap.z),
+ *   so Three.js computes camera-relative transforms in 64-bit Float64 — eliminating float32 runway/line jitter
+ *   even 1,500+ km from Prague (Edinburgh, London, Naples, Sicily).
+ * - Distance-culled (>55 km) so only nearby airports issue GPU draw calls.
+ * - Full ICAO runway markings (piano keys, painted designator numbers + L/C/R, aiming blocks, TDZ pairs)
+ *   and realistic night taxiway lighting (blue edge, green centerline, amber guard lights).
  */
 export function buildAirportsWorld(
   airports: AirportData[],
@@ -122,94 +356,115 @@ export function buildAirportsWorld(
   const group = new THREE.Group();
   const papiUnits: PapiUnit[] = [];
   const windsocks: WindsockUnit[] = [];
+  const airportChunks: AirportChunk[] = [];
 
-  // 0. High-precision z=14 airport aprons, smooth curved taxiways & yellow centerlines (3 draw calls total)
-  if (groundData) {
-    const apronPos: number[] = [];
-    for (const apr of groundData.aprons) {
-      if (apr.pts.length < 6) continue;
-      const tris = earcut(apr.pts);
-      const y = apr.elev + 1.03;
-      for (let i = 0; i < tris.length; i += 3) {
-        const i0 = tris[i] * 2;
-        const i1 = tris[i + 1] * 2;
-        const i2 = tris[i + 2] * 2;
-        const x0 = apr.pts[i0], z0 = apr.pts[i0 + 1];
-        const x1 = apr.pts[i1], z1 = apr.pts[i1 + 1];
-        const x2 = apr.pts[i2], z2 = apr.pts[i2 + 1];
-        const crossY = (x1 - x0) * (z2 - z0) - (z1 - z0) * (x2 - x0);
-        if (crossY < 0) {
-          apronPos.push(x0, y, z0, x1, y, z1, x2, y, z2);
-        } else {
-          apronPos.push(x0, y, z0, x2, y, z2, x1, y, z1);
-        }
+  // Map aprons & taxiways to their nearest airport so they share its exact local-origin Float64 group
+  const apronsByAp = new Map<number, ApronData[]>();
+  const taxiwaysByAp = new Map<number, TaxiwayData[]>();
+
+  const findNearestAirportIdx = (wx: number, wz: number): number => {
+    let bestIdx = 0;
+    let bestSq = Infinity;
+    for (let i = 0; i < airports.length; i++) {
+      const dx = airports[i].x - wx;
+      const dz = airports[i].z - wz;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestSq) {
+        bestSq = dSq;
+        bestIdx = i;
       }
     }
-    const apronMesh = makeMergedMesh(
-      apronPos,
-      new THREE.MeshLambertMaterial({
-        color: '#808791',
-        flatShading: true,
-        polygonOffset: true,
-        polygonOffsetFactor: -6,
-        polygonOffsetUnits: -6,
-      }),
-      3,
-    );
-    if (apronMesh) group.add(apronMesh);
+    return bestIdx;
+  };
 
-    const taxiPos: number[] = [];
-    const taxiLinePos: number[] = [];
+  if (groundData && airports.length > 0) {
+    for (const apr of groundData.aprons) {
+      if (apr.pts.length < 6) continue;
+      const idx = findNearestAirportIdx(apr.pts[0], apr.pts[1]);
+      let list = apronsByAp.get(idx);
+      if (!list) {
+        list = [];
+        apronsByAp.set(idx, list);
+      }
+      list.push(apr);
+    }
     for (const tw of groundData.taxiways) {
       if (tw.pts.length < 4) continue;
-      const ySurf = tw.elev + 1.07;
-      const yLine = tw.elev + 1.11;
-      appendSmoothRibbon(tw.pts, tw.w * 0.5, () => ySurf, taxiPos, 2, 2.5);
-      appendSmoothRibbon(tw.pts, 0.35, () => yLine, taxiLinePos, 2, 2.5);
+      const idx = findNearestAirportIdx(tw.pts[0], tw.pts[1]);
+      let list = taxiwaysByAp.get(idx);
+      if (!list) {
+        list = [];
+        taxiwaysByAp.set(idx, list);
+      }
+      list.push(tw);
     }
-    const taxiMesh = makeMergedMesh(
-      taxiPos,
-      new THREE.MeshLambertMaterial({
-        color: '#575e68',
-        flatShading: true,
-        side: THREE.DoubleSide,
-        polygonOffset: true,
-        polygonOffsetFactor: -7,
-        polygonOffsetUnits: -7,
-      }),
-      4,
-    );
-    if (taxiMesh) group.add(taxiMesh);
-
-    const taxiLineMesh = makeMergedMesh(
-      taxiLinePos,
-      new THREE.MeshBasicMaterial({
-        color: '#eab308',
-        side: THREE.DoubleSide,
-        polygonOffset: true,
-        polygonOffsetFactor: -7.5,
-        polygonOffsetUnits: -7.5,
-      }),
-      4,
-    );
-    if (taxiLineMesh) group.add(taxiLineMesh);
   }
 
-  // 1. Merged geometry buckets for all 126 airports' runways, TDZ wear zones, markings & lights
-  const bPaved: number[] = [];
-  const bPavedTdzOut: number[] = [];
-  const bPavedTdzCore: number[] = [];
-  const bGrass: number[] = [];
-  const bGrassEdge: number[] = [];
-  const bGrassMow: number[] = [];
-  const bGrassTdzOut: number[] = [];
-  const bGrassTdzCore: number[] = [];
-  const bMarking: number[] = [];
+  // Shared materials across all airport chunks
+  const makePolyMat = (color: string, factor: number, basic = false) =>
+    basic
+      ? new THREE.MeshBasicMaterial({
+          color,
+          polygonOffset: true,
+          polygonOffsetFactor: factor,
+          polygonOffsetUnits: factor,
+        })
+      : new THREE.MeshLambertMaterial({
+          color,
+          flatShading: true,
+          polygonOffset: true,
+          polygonOffsetFactor: factor,
+          polygonOffsetUnits: factor,
+        });
 
-  const greenLights: number[] = [];
-  const redLights: number[] = [];
-  const edgeLights: number[] = [];
-  const poleCoords: number[] = [];
+  const apronMat = new THREE.MeshLambertMaterial({
+    color: '#808791',
+    flatShading: true,
+    polygonOffset: true,
+    polygonOffsetFactor: -6,
+    polygonOffsetUnits: -6,
+  });
+  const taxiMat = new THREE.MeshLambertMaterial({
+    color: '#575e68',
+    flatShading: true,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -7,
+    polygonOffsetUnits: -7,
+  });
+  const taxiLineMat = new THREE.MeshBasicMaterial({
+    color: '#eab308',
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -7.5,
+    polygonOffsetUnits: -7.5,
+  });
+
+  const matPaved = makePolyMat('#676e77', -8);
+  const matPavedTdzOut = makePolyMat('#484e56', -9);
+  const matPavedTdzCore = makePolyMat('#292d33', -10);
+  const matGrass = makePolyMat('#8bb85c', -8);
+  const matGrassEdge = makePolyMat('#638c40', -9);
+  const matGrassMow = makePolyMat('#96c466', -9);
+  const matGrassTdzOut = makePolyMat('#9a8c57', -10);
+  const matGrassTdzCore = makePolyMat('#856e43', -11);
+  const matMarking = makePolyMat('#f2f4f7', -12, true);
+
+  const lightSphereGeom = new THREE.SphereGeometry(1.05, 6, 5);
+  const taxiLightGeom = new THREE.SphereGeometry(0.68, 6, 5);
+  const taxiCenterGeom = new THREE.SphereGeometry(0.46, 5, 4);
+  const poleGeom = new THREE.CylinderGeometry(0.16, 0.24, 9.5, 6);
+  const poleMat = new THREE.MeshLambertMaterial({ color: '#e2e8f0', flatShading: true });
+
+  const rwyGreenMat = new THREE.MeshBasicMaterial({ color: '#39ff7a' });
+  const rwyRedMat = new THREE.MeshBasicMaterial({ color: '#ff3b3b' });
+  const rwyEdgeMat = new THREE.MeshBasicMaterial({ color: '#ffe599' });
+
+  // Night taxiway lighting materials (faded in smoothly from dusk to night)
+  const taxiBlueMat = new THREE.MeshBasicMaterial({ color: '#38a8ff', transparent: true, opacity: 0.92 });
+  const taxiGreenMat = new THREE.MeshBasicMaterial({ color: '#34f57a', transparent: true, opacity: 0.88 });
+  const taxiAmberMat = new THREE.MeshBasicMaterial({ color: '#fbbf24', transparent: true, opacity: 0.94 });
+  const taxiLightMeshes: THREE.InstancedMesh[] = [];
 
   const papiSphereGeom = new THREE.SphereGeometry(1.8, 7, 7);
   const sockRedMat = new THREE.MeshLambertMaterial({ color: '#ef4444', flatShading: true, side: THREE.DoubleSide });
@@ -223,27 +478,113 @@ export function buildAirportsWorld(
   ];
   for (const sg of sockSegGeoms) sg.rotateX(Math.PI / 2);
 
-  const createWindsock = (wx: number, wy: number, wz: number, phase: number) => {
-    poleCoords.push(wx, wy + 4.75, wz);
-    const yawPivot = new THREE.Group();
-    yawPivot.position.set(wx, wy + 9.3, wz);
-    yawPivot.visible = false; // Distance-culled in updateWindsocks (< 10 km)
-    const droopPivot = new THREE.Group();
-    for (let s = 0; s < 5; s++) {
-      const seg = new THREE.Mesh(sockSegGeoms[s], s % 2 === 0 ? sockRedMat : sockWhiteMat);
-      seg.position.z = -(0.55 + s * 1.0);
-      droopPivot.add(seg);
-    }
-    yawPivot.add(droopPivot);
-    group.add(yawPivot);
-    windsocks.push({ x: wx, z: wz, yawPivot, droopPivot, phase });
-  };
+  for (let apIdx = 0; apIdx < airports.length; apIdx++) {
+    const ap = airports[apIdx];
+    const ox = ap.x;
+    const oz = ap.z;
 
-  for (const ap of airports) {
+    const apGroup = new THREE.Group();
+    apGroup.position.set(ox, 0, oz);
+
+    const apronPos: number[] = [];
+    const taxiPos: number[] = [];
+    const taxiLinePos: number[] = [];
+    const taxiBlueLights: number[] = [];
+    const taxiGreenLights: number[] = [];
+    const taxiAmberLights: number[] = [];
+
+    // 0. Aprons & Taxiways in airport-local coordinates
+    const apAprons = apronsByAp.get(apIdx);
+    if (apAprons) {
+      for (const apr of apAprons) {
+        const localPts = new Array<number>(apr.pts.length);
+        for (let i = 0; i < apr.pts.length; i += 2) {
+          localPts[i] = apr.pts[i] - ox;
+          localPts[i + 1] = apr.pts[i + 1] - oz;
+        }
+        const tris = earcut(localPts);
+        const y = apr.elev + 1.03;
+        for (let i = 0; i < tris.length; i += 3) {
+          const i0 = tris[i] * 2;
+          const i1 = tris[i + 1] * 2;
+          const i2 = tris[i + 2] * 2;
+          const x0 = localPts[i0], z0 = localPts[i0 + 1];
+          const x1 = localPts[i1], z1 = localPts[i1 + 1];
+          const x2 = localPts[i2], z2 = localPts[i2 + 1];
+          const crossY = (x1 - x0) * (z2 - z0) - (z1 - z0) * (x2 - x0);
+          if (crossY < 0) {
+            apronPos.push(x0, y, z0, x1, y, z1, x2, y, z2);
+          } else {
+            apronPos.push(x0, y, z0, x2, y, z2, x1, y, z1);
+          }
+        }
+        // Subtle blue perimeter lights around aprons (every ~55m)
+        const nVerts = localPts.length / 2;
+        for (let i = 0; i < nVerts; i++) {
+          const j = (i + 1) % nVerts;
+          const ax = localPts[i * 2], az = localPts[i * 2 + 1];
+          const bx = localPts[j * 2], bz = localPts[j * 2 + 1];
+          const len = Math.hypot(bx - ax, bz - az);
+          const steps = Math.max(1, Math.floor(len / 55));
+          for (let s = 0; s < steps; s++) {
+            const t = s / steps;
+            taxiBlueLights.push(ax + (bx - ax) * t, y + 0.45, az + (bz - az) * t);
+          }
+        }
+      }
+    }
+
+    const apTaxiways = taxiwaysByAp.get(apIdx);
+    if (apTaxiways) {
+      for (const tw of apTaxiways) {
+        const localPts = new Array<number>(tw.pts.length);
+        for (let i = 0; i < tw.pts.length; i += 2) {
+          localPts[i] = tw.pts[i] - ox;
+          localPts[i + 1] = tw.pts[i + 1] - oz;
+        }
+        const ySurf = tw.elev + 1.07;
+        const yLine = tw.elev + 1.11;
+        appendSmoothRibbon(localPts, tw.w * 0.5, () => ySurf, taxiPos, 2, 2.5);
+        appendSmoothRibbon(localPts, 0.35, () => yLine, taxiLinePos, 2, 2.5);
+        sampleTaxiwayLights(tw.pts, tw.w, ySurf, ox, oz, taxiBlueLights, taxiGreenLights, taxiAmberLights);
+      }
+    }
+
+    const bPaved: number[] = [];
+    const bPavedTdzOut: number[] = [];
+    const bPavedTdzCore: number[] = [];
+    const bGrass: number[] = [];
+    const bGrassEdge: number[] = [];
+    const bGrassMow: number[] = [];
+    const bGrassTdzOut: number[] = [];
+    const bGrassTdzCore: number[] = [];
+    const bMarking: number[] = [];
+
+    const greenLights: number[] = [];
+    const redLights: number[] = [];
+    const edgeLights: number[] = [];
+    const poleCoords: number[] = [];
+
+    const createWindsock = (wx: number, wy: number, wz: number, phase: number) => {
+      poleCoords.push(wx - ox, wy + 4.75, wz - oz);
+      const yawPivot = new THREE.Group();
+      yawPivot.position.set(wx - ox, wy + 9.3, wz - oz);
+      yawPivot.visible = false;
+      const droopPivot = new THREE.Group();
+      for (let s = 0; s < 5; s++) {
+        const seg = new THREE.Mesh(sockSegGeoms[s], s % 2 === 0 ? sockRedMat : sockWhiteMat);
+        seg.position.z = -(0.55 + s * 1.0);
+        droopPivot.add(seg);
+      }
+      yawPivot.add(droopPivot);
+      apGroup.add(yawPivot);
+      windsocks.push({ x: wx, z: wz, yawPivot, droopPivot, phase });
+    };
+
     for (const rwy of ap.runways) {
       const [e0, e1] = rwy.ends;
-      const cx = (e0.x + e1.x) * 0.5;
-      const cz = (e0.z + e1.z) * 0.5;
+      const cx = (e0.x + e1.x) * 0.5 - ox;
+      const cz = (e0.z + e1.z) * 0.5 - oz;
       const y = rwy.elevationM + 1.15;
 
       const rotY = -e0.headingDeg * DEG_TO_RAD;
@@ -252,7 +593,7 @@ export function buildAirportsWorld(
       const halfL = rwy.lengthM * 0.5;
       const halfW = rwy.widthM * 0.5;
 
-      const toWorld = (lx: number, ly: number, lz: number, target: number[]) => {
+      const toLocal = (lx: number, ly: number, lz: number, target: number[]) => {
         target.push(cx + lx * cosY + lz * sinY, y + ly, cz - lx * sinY + lz * cosY);
       };
 
@@ -279,13 +620,14 @@ export function buildAirportsWorld(
           appendRunwayRect(bMarking, cx, y + 0.05, cz, cosY, sinY, side * (halfW - 1.4), 0, 0.9, rwy.lengthM - 12);
         }
 
-        // Centerline dashes
-        for (let z = -halfL + 90; z <= halfL - 90; z += 50) {
+        // Centerline dashes (leave clean gap for threshold piano keys & painted runway designator numbers)
+        for (let z = -halfL + 84; z <= halfL - 84; z += 50) {
           appendRunwayRect(bMarking, cx, y + 0.05, cz, cosY, sinY, 0, z, 0.9, 30);
         }
 
-        // Threshold piano-key bars, aiming blocks & threshold lights
-        for (const endSign of [-1, 1]) {
+        // Threshold piano-key bars, painted runway designators (e.g. 24, 06, 27L), aiming blocks, ICAO TDZ pairs & lights
+        for (const endSign of [-1, 1] as const) {
+          const endData = endSign === 1 ? e0 : e1;
           const barCount = Math.min(12, Math.max(6, Math.floor(rwy.widthM / 4)));
           const span = rwy.widthM - 6;
           for (let i = 0; i < barCount; i++) {
@@ -294,7 +636,14 @@ export function buildAirportsWorld(
             appendRunwayRect(bMarking, cx, y + 0.06, cz, cosY, sinY, bx, endSign * (halfL - 22), 1.6, 28);
           }
 
+          // Painted Runway Designator Numbers + L/C/R
+          if (rwy.lengthM >= 500 && rwy.widthM >= 16) {
+            appendRunwayIdent(bMarking, cx, y + 0.065, cz, cosY, sinY, halfL, rwy.widthM, endData.ident, endSign);
+          }
+
+          // ICAO Annex 14 Aiming Point (300m) + Touchdown Zone (TDZ) paired bars (150m, 450m, 600m, 750m, 900m)
           if (rwy.lengthM >= 1200) {
+            const aimOff = Math.min(halfW * 0.48, Math.max(6.5, halfW * 0.42));
             for (const side of [-1, 1]) {
               appendRunwayRect(
                 bMarking,
@@ -303,25 +652,61 @@ export function buildAirportsWorld(
                 cz,
                 cosY,
                 sinY,
-                side * (halfW * 0.45),
+                side * aimOff,
                 endSign * (halfL - 300),
-                6.5,
-                45,
+                Math.min(6.5, rwy.widthM * 0.14),
+                46,
               );
+            }
+
+            // Standard ICAO TDZ bar schedule based on runway length
+            const tdzPairs: [number, number][] =
+              rwy.lengthM >= 2400
+                ? [
+                    [150, 3],
+                    [450, 2],
+                    [600, 2],
+                    [750, 1],
+                    [900, 1],
+                  ]
+                : rwy.lengthM >= 1800
+                  ? [
+                      [150, 2],
+                      [450, 1],
+                      [600, 1],
+                    ]
+                  : [
+                      [150, 1],
+                      [450, 1],
+                    ];
+
+            const innerOff = Math.max(5.5, rwy.widthM * 0.22);
+            const barW = Math.min(1.85, Math.max(1.2, rwy.widthM * 0.042));
+            const barPitch = barW + 1.5;
+            for (const [distM, barsPerSide] of tdzPairs) {
+              if (distM > halfL - 120) continue;
+              const lz = endSign * (halfL - distM);
+              for (const side of [-1, 1]) {
+                for (let b = 0; b < barsPerSide; b++) {
+                  const lx = side * (innerOff + b * barPitch);
+                  if (Math.abs(lx) > halfW - 3.5) continue;
+                  appendRunwayRect(bMarking, cx, y + 0.06, cz, cosY, sinY, lx, lz, barW, 22.5);
+                }
+              }
             }
           }
 
           const lightBucket = endSign === 1 ? greenLights : redLights;
           for (let i = -3; i <= 3; i++) {
             const lx = (i / 3) * (halfW - 1);
-            toWorld(lx, 0.6, endSign * (halfL + 1.5), lightBucket);
+            toLocal(lx, 0.6, endSign * (halfL + 1.5), lightBucket);
           }
         }
 
-        // Runway edge lights along length
-        for (let z = -halfL + 60; z <= halfL - 60; z += 120) {
+        // Runway edge lights along length (every 60 m for crisp night approach guidance)
+        for (let z = -halfL + 50; z <= halfL - 50; z += 60) {
           for (const side of [-1, 1]) {
-            toWorld(side * (halfW + 2.5), 0.55, z, edgeLights);
+            toLocal(side * (halfW + 2.2), 0.55, z, edgeLights);
           }
         }
       } else {
@@ -379,7 +764,7 @@ export function buildAirportsWorld(
         }
       }
 
-      // Dynamic 4-light PAPI units (distance-culled in updatePapi)
+      // Dynamic 4-light PAPI units (local to apGroup for float64 precision)
       for (const end of rwy.ends) {
         if (!end.papi) continue;
         const rad = end.headingDeg * DEG_TO_RAD;
@@ -403,15 +788,15 @@ export function buildAirportsWorld(
           const mat = new THREE.MeshBasicMaterial({ color: COLOR_WHITE.clone() });
           const mesh = new THREE.Mesh(papiSphereGeom, mat);
           mesh.position.set(
-            papiCenterX - rightX * offsetLeft,
+            papiCenterX - ox - rightX * offsetLeft,
             papiY,
-            papiCenterZ - rightZ * offsetLeft,
+            papiCenterZ - oz - rightZ * offsetLeft,
           );
           papiGroup.add(mesh);
           lights.push(mesh);
           materials.push(mat);
         }
-        group.add(papiGroup);
+        apGroup.add(papiGroup);
 
         papiUnits.push({
           x: papiCenterX,
@@ -448,66 +833,93 @@ export function buildAirportsWorld(
         createWindsock(ws2X, rwy.elevationM + 1.0, ws2Z, ap.z * 0.001 + 1.7);
       }
     }
+
+    // Emit merged local meshes for this airport
+    const localLayers: [number[], THREE.Material, number][] = [
+      [apronPos, apronMat, 3],
+      [taxiPos, taxiMat, 4],
+      [taxiLinePos, taxiLineMat, 4],
+      [bPaved, matPaved, 5],
+      [bPavedTdzOut, matPavedTdzOut, 6],
+      [bPavedTdzCore, matPavedTdzCore, 6],
+      [bGrass, matGrass, 5],
+      [bGrassEdge, matGrassEdge, 6],
+      [bGrassMow, matGrassMow, 6],
+      [bGrassTdzOut, matGrassTdzOut, 6],
+      [bGrassTdzCore, matGrassTdzCore, 6],
+      [bMarking, matMarking, 7],
+    ];
+    for (const [pos, mat, order] of localLayers) {
+      const m = makeMergedMesh(pos, mat, order);
+      if (m) apGroup.add(m);
+    }
+
+    const gLightMesh = makeInstancedSpheres(greenLights, lightSphereGeom, rwyGreenMat);
+    const rLightMesh = makeInstancedSpheres(redLights, lightSphereGeom, rwyRedMat);
+    const eLightMesh = makeInstancedSpheres(edgeLights, lightSphereGeom, rwyEdgeMat);
+    if (gLightMesh) apGroup.add(gLightMesh);
+    if (rLightMesh) apGroup.add(rLightMesh);
+    if (eLightMesh) apGroup.add(eLightMesh);
+
+    const tBlueMesh = makeInstancedSpheres(taxiBlueLights, taxiLightGeom, taxiBlueMat);
+    const tGreenMesh = makeInstancedSpheres(taxiGreenLights, taxiCenterGeom, taxiGreenMat);
+    const tAmberMesh = makeInstancedSpheres(taxiAmberLights, taxiLightGeom, taxiAmberMat);
+    if (tBlueMesh) {
+      tBlueMesh.visible = false;
+      apGroup.add(tBlueMesh);
+      taxiLightMeshes.push(tBlueMesh);
+    }
+    if (tGreenMesh) {
+      tGreenMesh.visible = false;
+      apGroup.add(tGreenMesh);
+      taxiLightMeshes.push(tGreenMesh);
+    }
+    if (tAmberMesh) {
+      tAmberMesh.visible = false;
+      apGroup.add(tAmberMesh);
+      taxiLightMeshes.push(tAmberMesh);
+    }
+
+    const poleMesh = makeInstancedSpheres(poleCoords, poleGeom, poleMat);
+    if (poleMesh) apGroup.add(poleMesh);
+
+    group.add(apGroup);
+    airportChunks.push({ x: ox, z: oz, group: apGroup });
   }
 
-  // Emit 9 merged runway surface/marking meshes (9 draw calls for all 126 airports!)
-  const makePolyMat = (color: string, factor: number, basic = false) =>
-    basic
-      ? new THREE.MeshBasicMaterial({
-          color,
-          polygonOffset: true,
-          polygonOffsetFactor: factor,
-          polygonOffsetUnits: factor,
-        })
-      : new THREE.MeshLambertMaterial({
-          color,
-          flatShading: true,
-          polygonOffset: true,
-          polygonOffsetFactor: factor,
-          polygonOffsetUnits: factor,
-        });
+  let lastNightBucket = -1;
+  function setNightFactor(nightFactor: number): void {
+    const nf = Math.max(0, Math.min(1, nightFactor));
+    const bucket = Math.round(nf * 25);
+    if (bucket === lastNightBucket) return;
+    lastNightBucket = bucket;
 
-  const mergedLayers: [number[], THREE.Material, number][] = [
-    [bPaved, makePolyMat('#676e77', -8), 5],
-    [bPavedTdzOut, makePolyMat('#484e56', -9), 6],
-    [bPavedTdzCore, makePolyMat('#292d33', -10), 6],
-    [bGrass, makePolyMat('#8bb85c', -8), 5],
-    [bGrassEdge, makePolyMat('#638c40', -9), 6],
-    [bGrassMow, makePolyMat('#96c466', -9), 6],
-    [bGrassTdzOut, makePolyMat('#9a8c57', -10), 6],
-    [bGrassTdzCore, makePolyMat('#856e43', -11), 6],
-    [bMarking, makePolyMat('#f2f4f7', -12, true), 7],
-  ];
-  for (const [pos, mat, order] of mergedLayers) {
-    const m = makeMergedMesh(pos, mat, order);
-    if (m) group.add(m);
+    const showTaxi = nf > 0.06;
+    const taxiAlpha = Math.min(1, (nf - 0.06) / 0.35);
+    taxiBlueMat.opacity = 0.25 + 0.75 * taxiAlpha;
+    taxiGreenMat.opacity = 0.25 + 0.72 * taxiAlpha;
+    taxiAmberMat.opacity = 0.3 + 0.7 * taxiAlpha;
+    for (let i = 0; i < taxiLightMeshes.length; i++) {
+      taxiLightMeshes[i].visible = showTaxi;
+    }
   }
-
-  // Emit 3 instanced meshes for all runway lights + 1 instanced mesh for all windsock poles
-  const lightSphereGeom = new THREE.SphereGeometry(1.1, 6, 5);
-  const gLightMesh = makeInstancedSpheres(greenLights, lightSphereGeom, new THREE.MeshBasicMaterial({ color: '#39ff7a' }));
-  const rLightMesh = makeInstancedSpheres(redLights, lightSphereGeom, new THREE.MeshBasicMaterial({ color: '#ff3b3b' }));
-  const eLightMesh = makeInstancedSpheres(edgeLights, lightSphereGeom, new THREE.MeshBasicMaterial({ color: '#ffe599' }));
-  if (gLightMesh) group.add(gLightMesh);
-  if (rLightMesh) group.add(rLightMesh);
-  if (eLightMesh) group.add(eLightMesh);
-
-  const poleGeom = new THREE.CylinderGeometry(0.16, 0.24, 9.5, 6);
-  const poleMesh = makeInstancedSpheres(
-    poleCoords,
-    poleGeom,
-    new THREE.MeshLambertMaterial({ color: '#e2e8f0', flatShading: true }),
-  );
-  if (poleMesh) group.add(poleMesh);
 
   function updatePapi(aircraftPos: THREE.Vector3): void {
+    // Distance-cull per-airport local groups (>55 km) so only nearby airports draw
+    const chunkDistSq = 55000 * 55000;
+    for (let i = 0; i < airportChunks.length; i++) {
+      const ch = airportChunks[i];
+      const dx = aircraftPos.x - ch.x;
+      const dz = aircraftPos.z - ch.z;
+      ch.group.visible = dx * dx + dz * dz <= chunkDistSq;
+    }
+
     for (let i = 0; i < papiUnits.length; i++) {
       const p = papiUnits[i];
       const rx = aircraftPos.x - p.x;
       const rz = aircraftPos.z - p.z;
       const distSq = rx * rx + rz * rz;
 
-      // Distance-cull PAPI outside 14 km (zero GPU/CPU work for distant Czech airports)
       if (distSq > 14000 * 14000) {
         if (p.wasVisible) {
           p.group.visible = false;
@@ -571,5 +983,5 @@ export function buildAirportsWorld(
     }
   }
 
-  return { group, updatePapi, updateWindsocks };
+  return { group, updatePapi, updateWindsocks, setNightFactor };
 }
