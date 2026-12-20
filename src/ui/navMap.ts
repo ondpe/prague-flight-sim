@@ -8,6 +8,8 @@ import {
   EUROPE_MAJOR_RIVERS,
   EUROPE_RELIEF_POLYS,
 } from '../world/europeMapGeo';
+import type { EuropeanNavaid } from '../nav/navaidsLoader';
+import type { LiveTrafficAircraft } from '../world/airTraffic';
 import type { ExploredTileRecord } from '../world/exploredCache';
 import { DEG_TO_RAD, M_TO_FT, M_TO_NM, RAD_TO_DEG } from '../physics/atmosphere';
 import type { TerrainQuery } from '../physics/terrainQuery';
@@ -192,6 +194,8 @@ export class NavMapPanel {
   private readonly trail: [number, number][] = [];
   private destination: FlightDestination | null = null;
   private flightPlan: FlightPlanSnapshot = { origin: null, waypoints: [], activeIndex: -1 };
+  private navaids: EuropeanNavaid[] = [];
+  private liveTraffic: readonly LiveTrafficAircraft[] = [];
   private ifrSummary: string | null = null;
   private filedPlanMeta: { depX: number; depZ: number; depHdgDeg: number; cruiseAltFt: number } | null = null;
   private hoveredHit: ThresholdCandidate | null = null;
@@ -467,6 +471,16 @@ export class NavMapPanel {
   setOverviewData(overview: OverviewData): void {
     this.setInfraData({ water: overview.water, waterways: overview.waterways, roads: overview.roads });
     this.setCoverData({ forest: [], urban: overview.urban });
+  }
+
+  setNavaids(navaids: EuropeanNavaid[]): void {
+    this.navaids = navaids;
+    this.baseDirty = true;
+    if (this.open) this.renderFrame(true);
+  }
+
+  setLiveTraffic(traffic: readonly LiveTrafficAircraft[]): void {
+    this.liveTraffic = traffic;
   }
 
   addDynamicTileData(payload: DynamicTilePayload): void {
@@ -1533,6 +1547,75 @@ export class NavMapPanel {
       }
     }
 
+    // 4b. Real European ICAO Navaids (VOR/DME, 5-letter IFR fixes, NDB)
+    if (this.navaids.length > 0 && this.pxPerM >= 0.00032) {
+      ctx.save();
+      ctx.textAlign = 'left';
+      for (let i = 0; i < this.navaids.length; i++) {
+        const n = this.navaids[i];
+        if (n.type === 'NDB' || n.type === 'DME') {
+          if (this.pxPerM < 0.0018) continue;
+        } else if (n.type === 'VOR' || n.type === 'VORDME') {
+          if (this.pxPerM < 0.00055) continue;
+        }
+        const [nx, ny] = this.worldToScreen(n.x, n.z);
+        if (nx < -24 || nx > w + 24 || ny < -24 || ny > h + 24) continue;
+
+        if (n.type === 'VOR' || n.type === 'VORDME') {
+          // Classic cyan VOR hexagon + center dot
+          ctx.strokeStyle = 'rgba(56, 189, 248, 0.78)';
+          ctx.lineWidth = 1.05;
+          ctx.beginPath();
+          for (let k = 0; k < 6; k++) {
+            const a = (k * Math.PI) / 3;
+            const px = nx + Math.cos(a) * 4.2;
+            const py = ny + Math.sin(a) * 4.2;
+            if (k === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          }
+          ctx.closePath();
+          ctx.stroke();
+          ctx.fillStyle = '#38bdf8';
+          ctx.fillRect(nx - 0.9, ny - 0.9, 1.8, 1.8);
+
+          if (this.pxPerM >= 0.00095) {
+            ctx.font = '700 8.5px monospace';
+            ctx.fillStyle = 'rgba(125, 211, 252, 0.88)';
+            const freqTxt =
+              this.pxPerM >= 0.0024 && n.freqKhz ? ` ${(n.freqKhz / 1000).toFixed(2)}` : '';
+            ctx.fillText(`${n.ident}${freqTxt}`, nx + 6, ny + 3);
+          }
+        } else if (n.type === 'FIX') {
+          // Small teal IFR waypoint triangle
+          ctx.strokeStyle = 'rgba(45, 212, 191, 0.75)';
+          ctx.lineWidth = 1.0;
+          ctx.beginPath();
+          ctx.moveTo(nx, ny - 3.6);
+          ctx.lineTo(nx + 3.2, ny + 2.4);
+          ctx.lineTo(nx - 3.2, ny + 2.4);
+          ctx.closePath();
+          ctx.stroke();
+          if (this.pxPerM >= 0.00045) {
+            ctx.font = '700 8px monospace';
+            ctx.fillStyle = 'rgba(94, 234, 212, 0.86)';
+            ctx.fillText(n.ident, nx + 5, ny + 2.5);
+          }
+        } else {
+          // Subtle NDB/DME dot
+          ctx.fillStyle = 'rgba(251, 191, 36, 0.65)';
+          ctx.beginPath();
+          ctx.arc(nx, ny, 2.0, 0, Math.PI * 2);
+          ctx.fill();
+          if (this.pxPerM >= 0.0026) {
+            ctx.font = '600 8px monospace';
+            ctx.fillStyle = 'rgba(253, 224, 71, 0.75)';
+            ctx.fillText(n.ident, nx + 4.5, ny + 2.5);
+          }
+        }
+      }
+      ctx.restore();
+    }
+
     // 5. Airports, runways, ILS feathers & thresholds
     for (const ap of this.airports) {
       const [ax, ay] = this.worldToScreen(ap.x, ap.z);
@@ -1868,6 +1951,42 @@ export class NavMapPanel {
         ctx.lineTo(tx, ty);
       }
       ctx.stroke();
+    }
+
+    // 4b. Live Air Traffic targets
+    if (this.liveTraffic.length > 0) {
+      ctx.save();
+      ctx.font = '700 8.5px monospace';
+      ctx.textAlign = 'left';
+      for (let i = 0; i < this.liveTraffic.length; i++) {
+        const tf = this.liveTraffic[i];
+        const [tx, ty] = this.worldToScreen(tf.x, tf.z);
+        if (tx < -30 || tx > this.cssW + 30 || ty < -30 || ty > this.cssH + 30) continue;
+
+        ctx.save();
+        ctx.translate(tx, ty);
+        ctx.rotate(tf.trackDeg * DEG_TO_RAD);
+        ctx.fillStyle = '#38bdf8';
+        ctx.strokeStyle = '#082f49';
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.moveTo(0, -6.5);
+        ctx.lineTo(4.8, 5);
+        ctx.lineTo(0, 2.5);
+        ctx.lineTo(-4.8, 5);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+
+        const flStr = tf.altFt >= 6000 ? `FL${Math.round(tf.altFt / 100)}` : `${Math.round(tf.altFt / 100) * 100}`;
+        ctx.strokeStyle = 'rgba(7, 11, 18, 0.88)';
+        ctx.lineWidth = 2.4;
+        ctx.strokeText(`${tf.callsign} ${flStr}`, tx + 7, ty + 3);
+        ctx.fillStyle = '#7dd3fc';
+        ctx.fillText(`${tf.callsign} ${flStr}`, tx + 7, ty + 3);
+      }
+      ctx.restore();
     }
 
     // 5. Live aircraft symbol

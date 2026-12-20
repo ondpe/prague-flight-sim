@@ -187,6 +187,13 @@ export function getFirAtXZ(x: number, z: number, meta: RegionMetadata): FirSpec 
   return getFirAtLatLon(lat, lon);
 }
 
+let dynamicEuropeanNavaids: NavFixSpec[] = [];
+
+/** Merge dynamically fetched European ICAO VOR/DME navaids into the IFR route planner */
+export function setDynamicEuropeanNavaids(fixes: NavFixSpec[]): void {
+  dynamicEuropeanNavaids = fixes;
+}
+
 /** Format altitude as Flight Level (FLxxx) above 5000 ft, or feet below */
 export function fmtAltOrFl(altFt: number): string {
   const rounded = Math.round(altFt / 500) * 500;
@@ -263,7 +270,10 @@ export function generateIfrFlightPlan(
   }
 
   const candidates: FixCand[] = [];
-  for (const fix of EUROPEAN_NAV_FIXES) {
+  const allFixes = dynamicEuropeanNavaids.length > 0
+    ? [...EUROPEAN_NAV_FIXES, ...dynamicEuropeanNavaids]
+    : EUROPEAN_NAV_FIXES;
+  for (const fix of allFixes) {
     const [fx, fz] = toXZ(fix.lat, fix.lon);
     const vx = fx - originX;
     const vz = fz - originZ;

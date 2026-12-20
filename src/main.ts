@@ -38,7 +38,9 @@ import { BaseTerrainWorld } from './world/terrainMesh';
 import { applyTerrainSeason, createTerrainSeasonUniforms } from './world/terrainShader';
 import { buildEuropeanAirportGround, buildEuropeanAirports } from './world/europeAirports';
 import { CelestialSky } from './world/celestialSky';
+import { AirTrafficSystem } from './world/airTraffic';
 import { ExploredMapStore, simplifyTilePayload } from './world/exploredCache';
+import { loadEuropeanNavaids } from './nav/navaidsLoader';
 import { WeatherSystem } from './world/weather';
 import type {
   AirportData,
@@ -332,6 +334,9 @@ async function bootstrap(): Promise<void> {
     },
   });
   scene.add(roadStreamer.group);
+
+  const airTraffic = new AirTrafficSystem(meta);
+  scene.add(airTraffic.group);
 
   let currentCameraFar = weather.getRecommendedFarM();
   const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 1.2, currentCameraFar);
@@ -725,6 +730,9 @@ async function bootstrap(): Promise<void> {
   void exploredStore.loadAll().then((recs) => {
     if (recs.length > 0) navMap.addExploredTiles(recs);
   });
+  void loadEuropeanNavaids(meta).then((navaids) => {
+    if (navaids.length > 0) navMap.setNavaids(navaids);
+  });
 
   topBarHandle = buildTopBar(topBarEl, AIRCRAFT_LIST, presets, airports, ilsStations, weather.state, {
     onAircraftChange: (id) => {
@@ -797,6 +805,7 @@ async function bootstrap(): Promise<void> {
 
   apPanel = new AutopilotPanel(autopilot, {
     getTelemetry: () => fdm.getTelemetry(terrain, controls.state),
+    getThrottle: () => controls.state.throttle,
     getActiveIls: () => activeIls,
     getActiveNavLeg: () => flightPlan.getActiveLeg(fdm.position.x, fdm.position.z),
     onSkipWaypoint: () => {
@@ -1019,6 +1028,8 @@ async function bootstrap(): Promise<void> {
     distantTerrain.update(fdm.position.x, fdm.position.z, fdm.velocity.x, fdm.velocity.z);
 
     const telemetry = fdm.getTelemetry(terrain, controls.state, wind);
+    airTraffic.update(simDt, frameDt, fdm.position.x, fdm.position.y, fdm.position.z, camera);
+    navMap.setLiveTraffic(airTraffic.getAircraftSnapshot());
     callouts.update(simDt, currentSpec, telemetry, controls.state, audio.enabled, paused, fdm.crashed);
     if (!paused) {
       const activeNavLeg = flightPlan.getActiveLeg(fdm.position.x, fdm.position.z);

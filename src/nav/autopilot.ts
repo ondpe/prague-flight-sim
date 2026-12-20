@@ -70,7 +70,9 @@ export class AutopilotController {
 
   private spec: AircraftSpec;
   private pitchIntegral = 0;
-  private thrIntegral = 0;
+  private thrIntegral = 0.5;
+  private lastThrottleCmd = 0.5;
+  private engageBlend = 1;
   private smoothBankCmd = 0;
   private smoothPitchCmd = 0;
   private hdgPreselected = false;
@@ -109,16 +111,17 @@ export class AutopilotController {
     this.state.aprPhase = 'OFF';
     if (!keepAutothrottle) {
       this.state.atEngaged = false;
-      this.thrIntegral = 0;
+      this.thrIntegral = 0.5;
     }
     this.state.fmaText = '';
     this.state.cueText = '';
     this.pitchIntegral = 0;
+    this.engageBlend = 1;
     this.smoothBankCmd = 0;
     this.smoothPitchCmd = 0;
   }
 
-  engage(telemetry: AircraftTelemetry): boolean {
+  engage(telemetry: AircraftTelemetry, currentThrottle?: number): boolean {
     if (!this.state.available) return false;
     if (telemetry.onGround) return false;
     const ap = this.spec.autopilot!;
@@ -126,7 +129,7 @@ export class AutopilotController {
     this.state.lateralMode = 'HDG';
     this.state.aprPhase = 'OFF';
 
-    // If nothing was pre-selected before engaging, capture current heading, speed, and climb/descent rate
+    // Capture current flown configuration first for a bumpless handoff (no abrupt pitch/bank/throttle jerks)
     if (!this.hdgPreselected) {
       this.state.hdgBugDeg = Math.round(wrap360(telemetry.headingDeg));
     }
@@ -143,10 +146,15 @@ export class AutopilotController {
       this.state.altBugFt = clamp(Math.round(telemetry.altitudeFt / 100) * 100, 500, this.state.maxAltFt);
     }
 
-    this.pitchIntegral = 0;
+    this.pitchIntegral = clamp(telemetry.pitchDeg - 1.8, -4.5, 6.5);
     this.smoothBankCmd = telemetry.rollDeg;
     this.smoothPitchCmd = telemetry.pitchDeg;
+    this.engageBlend = 0;
+
     if (this.state.hasAutothrottle) {
+      const initThr = clamp(currentThrottle ?? this.lastThrottleCmd, 0.05, 0.96);
+      this.thrIntegral = initThr;
+      this.lastThrottleCmd = initThr;
       this.state.atEngaged = true;
       if (!this.spdPreselected) {
         this.state.spdBugKt = Math.round(
@@ -157,12 +165,12 @@ export class AutopilotController {
     return true;
   }
 
-  toggle(telemetry: AircraftTelemetry): boolean {
+  toggle(telemetry: AircraftTelemetry, currentThrottle?: number): boolean {
     if (this.state.engaged) {
       this.disengage(false);
       return false;
     }
-    return this.engage(telemetry);
+    return this.engage(telemetry, currentThrottle);
   }
 
   setHeadingBug(deg: number): void {
@@ -201,7 +209,7 @@ export class AutopilotController {
     this.setSpeedBug(this.state.spdBugKt + deltaKt);
   }
 
-  toggleAutothrottle(telemetry: AircraftTelemetry): boolean {
+  toggleAutothrottle(telemetry: AircraftTelemetry, currentThrottle?: number): boolean {
     if (!this.state.hasAutothrottle) return false;
     if (telemetry.onGround && !this.state.atEngaged) return false;
     this.state.atEngaged = !this.state.atEngaged;
@@ -211,7 +219,9 @@ export class AutopilotController {
           clamp(telemetry.iasKt, this.spec.speedsKt.approach * 1.05, this.spec.speedsKt.vno * 0.94),
         );
       }
-      this.thrIntegral = 0;
+      const initThr = clamp(currentThrottle ?? this.lastThrottleCmd, 0.05, 0.96);
+      this.thrIntegral = initThr;
+      this.lastThrottleCmd = initThr;
     }
     return this.state.atEngaged;
   }
@@ -221,6 +231,7 @@ export class AutopilotController {
     telemetry: AircraftTelemetry,
     ilsStation: IlsStation | null,
     activeLeg: ActiveNavLeg | null = null,
+    currentThrottle?: number,
   ): void {
     if (!this.state.available) return;
     if (mode === 'OFF') {
@@ -232,7 +243,7 @@ export class AutopilotController {
     if (mode === 'NAV' && !activeLeg) return;
 
     if (!this.state.engaged) {
-      if (!this.engage(telemetry)) return;
+      if (!this.engage(telemetry, currentThrottle)) return;
     }
     this.state.lateralMode = mode;
     if (mode === 'ILS') {
@@ -240,6 +251,23 @@ export class AutopilotController {
     } else {
       this.state.aprPhase = 'OFF';
     }
+  }
+
+  /** Smooth, FADEC-like rate-limited autothrottle step (never slams throttle) */
+  private stepAutothrottle(dt: number, telemetry: AircraftTelemetry, inputs: ControlInputs, targetKt: number): void {
+    let safeTargetKt = targetKt;
+    if (telemetry.flapDeg > 2) {
+      safeTargetKt = Math.min(safeTargetKt, this.spec.speedsKt.vfe * 0.92);
+    }
+    const spdErr = safeTargetKt - telemetry.iasKt;
+    this.thrIntegral = clamp(this.thrIntegral + spdErr * dt * 0.0085, 0.06, 0.95);
+    const desiredThr = clamp(this.thrIntegral + spdErr * 0.017, 0.04, 1.0);
+    // Rate-limit thrust lever movement (~0.12/s) and soften during initial engage blend
+    const maxRate = 0.12 * (0.35 + 0.65 * this.engageBlend);
+    const curThr = this.lastThrottleCmd;
+    const nextThr = clamp(curThr + clamp(desiredThr - curThr, -maxRate * dt, maxRate * dt), 0.04, 1.0);
+    this.lastThrottleCmd = nextThr;
+    inputs.throttle = nextThr;
   }
 
   /**
@@ -266,26 +294,28 @@ export class AutopilotController {
       return;
     }
 
+    // Track live throttle while A/T is inactive so activation always starts seamlessly from current lever position
+    if (!this.state.atEngaged) {
+      this.lastThrottleCmd = inputs.throttle;
+    }
+
     // Independent Autothrust (A/T) when AP lateral/vertical is OFF (e.g. manual flying with A/T)
     if (!this.state.engaged) {
       if (telemetry.onGround && this.state.atEngaged) {
         this.state.atEngaged = false;
       }
       if (this.state.hasAutothrottle && this.state.atEngaged && !telemetry.onGround) {
-        let targetKt = this.state.spdBugKt;
-        if (telemetry.flapDeg > 2) {
-          targetKt = Math.min(targetKt, this.spec.speedsKt.vfe * 0.92);
-        }
-        const spdErr = targetKt - telemetry.iasKt;
-        this.thrIntegral = clamp(this.thrIntegral + spdErr * dt * 0.015, 0.08, 0.95);
-        inputs.throttle = clamp(this.thrIntegral + spdErr * 0.028, 0.02, 1.0);
-        this.state.fmaText = `A/THR ${Math.round(targetKt)} kt`;
+        this.engageBlend = Math.min(1, this.engageBlend + dt * 0.45);
+        this.stepAutothrottle(dt, telemetry, inputs, this.state.spdBugKt);
+        this.state.fmaText = `A/THR ${Math.round(this.state.spdBugKt)} kt`;
       } else {
         this.state.fmaText = '';
       }
       this.state.cueText = '';
       return;
     }
+
+    this.engageBlend = Math.min(1, this.engageBlend + dt * 0.45);
 
     // Fall back cleanly to HDG+ALT if ILS or Flight Plan is no longer active
     if (this.state.lateralMode === 'ILS' && !ilsStation) {
@@ -327,7 +357,7 @@ export class AutopilotController {
       this.state.fmaText = `AP · ${vertFma}${this.state.atEngaged ? ' · A/T' : ''}`;
     } else if (this.state.lateralMode === 'HDG') {
       const hdgErr = wrap180(this.state.hdgBugDeg - telemetry.headingDeg);
-      targetBankDeg = clamp(hdgErr * 1.35, -maxBank, maxBank);
+      targetBankDeg = clamp(hdgErr * 0.82, -maxBank, maxBank);
       this.state.fmaText = `AP · HDG ${String(this.state.hdgBugDeg).padStart(3, '0')}° · ${vertFma}`;
     } else if (this.state.lateralMode === 'NAV' && activeLeg) {
       const wp = activeLeg.waypoint;
@@ -588,9 +618,22 @@ export class AutopilotController {
     );
     const targetPitchDeg = directTargetPitchDeg ?? computedPitchDeg;
 
-    // Smooth bank & pitch targets so control inputs feel like a real flight director
-    this.smoothBankCmd += (targetBankDeg - this.smoothBankCmd) * Math.min(1, dt * 3.2);
-    this.smoothPitchCmd += (targetPitchDeg - this.smoothPitchCmd) * Math.min(1, dt * 3.0);
+    // Smooth rate-limited bank & pitch targets so turns & level-offs feel like a real flight director
+    const maxBankRateDegS = (this.state.hasAutothrottle ? 4.5 : 6.0) * (0.4 + 0.6 * this.engageBlend);
+    const bankDelta = clamp(
+      (targetBankDeg - this.smoothBankCmd) * Math.min(1, dt * 1.8),
+      -maxBankRateDegS * dt,
+      maxBankRateDegS * dt,
+    );
+    this.smoothBankCmd += bankDelta;
+
+    const maxPitchRateDegS = (this.state.aprPhase === 'FLARE' ? 4.0 : 2.2) * (0.35 + 0.65 * this.engageBlend);
+    const pitchDelta = clamp(
+      (targetPitchDeg - this.smoothPitchCmd) * Math.min(1, dt * 2.1),
+      -maxPitchRateDegS * dt,
+      maxPitchRateDegS * dt,
+    );
+    this.smoothPitchCmd += pitchDelta;
 
     // =========================================================================
     // 3. INNER-LOOP ATTITUDE PD CONTROLLERS (SCALE-INVARIANT ACROSS ALL AIRCRAFT)
@@ -601,8 +644,8 @@ export class AutopilotController {
     const bankErr = this.smoothBankCmd - telemetry.rollDeg;
     const pitchErr = this.smoothPitchCmd - telemetry.pitchDeg;
 
-    const cmdRoll = clamp(bankErr * 0.032 - rollRateDegS * 0.018, -0.75, 0.75);
-    const cmdPitch = clamp(pitchErr * 0.052 - pitchRateDegS * 0.032, -0.65, 0.75);
+    const cmdRoll = clamp(bankErr * 0.025 - rollRateDegS * 0.022, -0.55, 0.55);
+    const cmdPitch = clamp(pitchErr * 0.048 - pitchRateDegS * 0.032, -0.60, 0.70);
 
     if (this.state.lateralMode !== 'OFF') {
       inputs.roll = cmdRoll;
@@ -620,14 +663,8 @@ export class AutopilotController {
     // 4. OPTIONAL AUTOTHROTTLE (A/T) FOR JETS
     // =========================================================================
     if (this.state.hasAutothrottle && this.state.atEngaged && this.state.aprPhase !== 'FLARE') {
-      let targetKt = targetSpeedOverrideKt ?? this.state.spdBugKt;
-      // Respect flap speed limit when flaps are extended
-      if (telemetry.flapDeg > 2) {
-        targetKt = Math.min(targetKt, this.spec.speedsKt.vfe * 0.92);
-      }
-      const spdErr = targetKt - telemetry.iasKt;
-      this.thrIntegral = clamp(this.thrIntegral + spdErr * dt * 0.015, 0.08, 0.95);
-      inputs.throttle = clamp(this.thrIntegral + spdErr * 0.028, 0.02, 1.0);
+      const targetKt = targetSpeedOverrideKt ?? this.state.spdBugKt;
+      this.stepAutothrottle(dt, telemetry, inputs, targetKt);
     }
   }
 }

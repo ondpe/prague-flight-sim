@@ -5,6 +5,7 @@ import type { IlsStation } from '../world/types';
 
 export interface AutopilotUiCallbacks {
   getTelemetry: () => AircraftTelemetry;
+  getThrottle?: () => number;
   getActiveIls: () => IlsStation | null;
   getActiveNavLeg: () => ActiveNavLeg | null;
   onSkipWaypoint?: () => void;
@@ -167,7 +168,7 @@ export class AutopilotPanel {
 
     this.btnMaster.addEventListener('click', () => {
       this.btnMaster.blur();
-      this.ap.toggle(this.cb.getTelemetry());
+      this.ap.toggle(this.cb.getTelemetry(), this.cb.getThrottle?.());
       notify();
     });
 
@@ -176,7 +177,13 @@ export class AutopilotPanel {
       if (this.ap.state.engaged && this.ap.state.lateralMode === 'HDG') {
         this.ap.setLateralMode('OFF', this.cb.getTelemetry(), this.cb.getActiveIls(), this.cb.getActiveNavLeg());
       } else {
-        this.ap.setLateralMode('HDG', this.cb.getTelemetry(), this.cb.getActiveIls(), this.cb.getActiveNavLeg());
+        this.ap.setLateralMode(
+          'HDG',
+          this.cb.getTelemetry(),
+          this.cb.getActiveIls(),
+          this.cb.getActiveNavLeg(),
+          this.cb.getThrottle?.(),
+        );
       }
       notify();
     });
@@ -229,7 +236,7 @@ export class AutopilotPanel {
       if (this.ap.state.engaged && this.ap.state.lateralMode === 'NAV') {
         this.ap.setLateralMode('OFF', this.cb.getTelemetry(), this.cb.getActiveIls(), leg);
       } else if (leg) {
-        this.ap.setLateralMode('NAV', this.cb.getTelemetry(), this.cb.getActiveIls(), leg);
+        this.ap.setLateralMode('NAV', this.cb.getTelemetry(), this.cb.getActiveIls(), leg, this.cb.getThrottle?.());
       }
       notify();
     });
@@ -246,7 +253,7 @@ export class AutopilotPanel {
       if (this.ap.state.engaged && this.ap.state.lateralMode === 'ILS') {
         this.ap.setLateralMode('OFF', this.cb.getTelemetry(), ils, this.cb.getActiveNavLeg());
       } else if (ils) {
-        this.ap.setLateralMode('ILS', this.cb.getTelemetry(), ils, this.cb.getActiveNavLeg());
+        this.ap.setLateralMode('ILS', this.cb.getTelemetry(), ils, this.cb.getActiveNavLeg(), this.cb.getThrottle?.());
       }
       notify();
     });
@@ -257,7 +264,7 @@ export class AutopilotPanel {
         this.ap.setSpeedBug(this.pendingSpd);
         this.pendingSpd = null;
       }
-      this.ap.toggleAutothrottle(this.cb.getTelemetry());
+      this.ap.toggleAutothrottle(this.cb.getTelemetry(), this.cb.getThrottle?.());
       notify();
     });
     (this.el.querySelector('#ap-spd-m10') as HTMLButtonElement).addEventListener('click', (e) => {

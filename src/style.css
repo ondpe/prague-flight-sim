@@ -411,9 +411,9 @@ body.mobile-mode .start-item {
 
 .callout-pill {
   position: fixed;
-  top: 60px;
-  right: 16px;
-  z-index: 28;
+  top: 58px;
+  left: 16px;
+  z-index: 36;
   padding: 5px 14px;
   border-radius: 999px;
   background: rgba(8, 14, 24, 0.86);
@@ -1559,12 +1559,14 @@ body.mobile-mode .ap-step {
   stroke: #f08a82 !important;
 }
 
-/* Compact floating COM1 Radio & ATC text panel */
+/* Compact floating COM1 Radio & ATC text panel (top-right, visible even with Nav map open) */
 .atc-panel {
   position: fixed;
-  left: 12px;
-  bottom: 14px;
-  z-index: 26;
+  top: 52px;
+  right: 12px;
+  left: auto;
+  bottom: auto;
+  z-index: 38;
   width: min(335px, calc(100vw - 24px));
   background: rgba(10, 15, 24, 0.84);
   border: 1px solid rgba(148, 163, 184, 0.3);
@@ -1674,7 +1676,8 @@ body.mobile-mode .ap-step {
 }
 
 body.mobile-mode .atc-panel {
-  left: max(8px, env(safe-area-inset-left));
+  left: auto;
+  right: max(8px, env(safe-area-inset-right));
   top: max(56px, calc(env(safe-area-inset-top) + 46px));
   bottom: auto;
   width: min(295px, 60vw);
@@ -1683,6 +1686,52 @@ body.mobile-mode .atc-panel {
 body.mobile-mode .atc-confirm-btn {
   height: 36px;
   font-size: 12px;
+}
+
+/* 3D Live Air Traffic proximity labels */
+.traffic-labels-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 8;
+  overflow: hidden;
+}
+
+.traffic-tag {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform: translate(-50%, -100%);
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(8, 15, 26, 0.74);
+  border: 1px solid rgba(56, 189, 248, 0.58);
+  color: #e0f2fe;
+  font-family: monospace;
+  font-size: 10px;
+  line-height: 1.22;
+  white-space: nowrap;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+  will-change: transform;
+}
+
+.traffic-tag .t-call {
+  font-weight: 800;
+  color: #38bdf8;
+}
+
+.traffic-tag .t-meta {
+  color: #cbd5e1;
+  font-size: 9.5px;
+}
+
+.traffic-tag.close {
+  border-color: rgba(251, 191, 36, 0.92);
+  background: rgba(55, 28, 6, 0.84);
+}
+
+.traffic-tag.close .t-call {
+  color: #fde047;
 }
 
 @media (orientation: portrait) {
