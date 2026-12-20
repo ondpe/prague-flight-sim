@@ -18,12 +18,12 @@ export interface WeatherPreset {
 }
 
 export const WEATHER_PRESETS: WeatherPreset[] = [
-  { level: 0, name: '0 — CAVOK', baseWindKt: 2, gustKt: 0, turbulence: 0.0, visibilityM: 55000, cloudDensity: 0.0, cloudBaseM: 2200, cloudDarkness: 0.0, rainIntensity: 0, lightningRate: 0 },
-  { level: 1, name: '1 — Jasno, vánek', baseWindKt: 5, gustKt: 1, turbulence: 0.04, visibilityM: 38000, cloudDensity: 0.14, cloudBaseM: 2000, cloudDarkness: 0.05, rainIntensity: 0, lightningRate: 0 },
+  { level: 0, name: '0 — CAVOK (jasno)', baseWindKt: 2, gustKt: 0, turbulence: 0.0, visibilityM: 55000, cloudDensity: 0.0, cloudBaseM: 2200, cloudDarkness: 0.0, rainIntensity: 0, lightningRate: 0 },
+  { level: 1, name: '1 — Jasno', baseWindKt: 5, gustKt: 1, turbulence: 0.04, visibilityM: 38000, cloudDensity: 0.14, cloudBaseM: 2000, cloudDarkness: 0.05, rainIntensity: 0, lightningRate: 0 },
   { level: 2, name: '2 — Polojasno', baseWindKt: 8, gustKt: 3, turbulence: 0.10, visibilityM: 28000, cloudDensity: 0.30, cloudBaseM: 1750, cloudDarkness: 0.12, rainIntensity: 0, lightningRate: 0 },
   { level: 3, name: '3 — Oblačno', baseWindKt: 12, gustKt: 4, turbulence: 0.18, visibilityM: 19000, cloudDensity: 0.50, cloudBaseM: 1450, cloudDarkness: 0.24, rainIntensity: 0, lightningRate: 0 },
-  { level: 4, name: '4 — Větrno', baseWindKt: 16, gustKt: 6, turbulence: 0.28, visibilityM: 14000, cloudDensity: 0.65, cloudBaseM: 1200, cloudDarkness: 0.36, rainIntensity: 0, lightningRate: 0 },
-  { level: 5, name: '5 — Zataženo, silný vítr', baseWindKt: 20, gustKt: 8, turbulence: 0.40, visibilityM: 9500, cloudDensity: 0.80, cloudBaseM: 980, cloudDarkness: 0.52, rainIntensity: 0.1, lightningRate: 0 },
+  { level: 4, name: '4 — Skoro zataženo', baseWindKt: 16, gustKt: 6, turbulence: 0.28, visibilityM: 14000, cloudDensity: 0.65, cloudBaseM: 1200, cloudDarkness: 0.36, rainIntensity: 0, lightningRate: 0 },
+  { level: 5, name: '5 — Zataženo', baseWindKt: 20, gustKt: 8, turbulence: 0.40, visibilityM: 9500, cloudDensity: 0.80, cloudBaseM: 980, cloudDarkness: 0.52, rainIntensity: 0.1, lightningRate: 0 },
   { level: 6, name: '6 — Přeháňky', baseWindKt: 24, gustKt: 10, turbulence: 0.52, visibilityM: 6000, cloudDensity: 0.88, cloudBaseM: 820, cloudDarkness: 0.65, rainIntensity: 0.4, lightningRate: 0 },
   { level: 7, name: '7 — Hustý déšť', baseWindKt: 29, gustKt: 13, turbulence: 0.66, visibilityM: 3600, cloudDensity: 0.94, cloudBaseM: 680, cloudDarkness: 0.76, rainIntensity: 0.72, lightningRate: 0.5 },
   { level: 8, name: '8 — Bouřka', baseWindKt: 35, gustKt: 16, turbulence: 0.82, visibilityM: 2300, cloudDensity: 1.0, cloudBaseM: 580, cloudDarkness: 0.86, rainIntensity: 0.9, lightningRate: 4.0 },
@@ -32,6 +32,8 @@ export const WEATHER_PRESETS: WeatherPreset[] = [
 
 export interface WeatherState {
   level: number;
+  /** Independent base wind speed in knots (0..55 kt), decoupled from cloudiness/precip level */
+  windSpeedKt: number;
   /** Meteorological wind FROM direction (degrees true: 270 = blowing from West to East) */
   windFromDeg: number;
   /** Time of day in hours [0..24) */
@@ -84,6 +86,7 @@ const C_GROUND_DAY = new THREE.Color('#5a6b48');
 export class WeatherSystem {
   readonly state: WeatherState = {
     level: 0,
+    windSpeedKt: 2,
     windFromDeg: 250,
     timeHours: 14.5,
     timeScale: 1,
@@ -329,11 +332,24 @@ export class WeatherSystem {
     this.metarOverride = metarToPreset(metar, 364);
     this.state.liveMetar = metar;
     this.state.level = metar.estimatedLevel;
+    this.state.windSpeedKt = metar.windSpeedKt;
     this.state.windFromDeg = metar.windFromDeg;
     this.state.qnhHpa = metar.qnhHpa;
     this.state.timeHours = ((pragueTimeHours % 24) + 24) % 24;
     this.state.timeScale = 1;
     this.skyDirty = true;
+    this.cloudUpdateAccum = 1;
+  }
+
+  setWindSpeedKt(kt: number): void {
+    this.state.windSpeedKt = Math.max(0, Math.min(55, Math.round(kt)));
+    if (this.metarOverride) {
+      this.metarOverride = {
+        ...this.metarOverride,
+        baseWindKt: this.state.windSpeedKt,
+        gustKt: this.state.windSpeedKt > 6 ? Math.round(this.state.windSpeedKt * 0.35) : 0,
+      };
+    }
     this.cloudUpdateAccum = 1;
   }
 
@@ -351,14 +367,22 @@ export class WeatherSystem {
     const p = this.preset;
     const shear = 0.68 + 0.32 * Math.min(1, Math.max(0, aglM) / 80);
 
+    const baseWindKt = this.state.windSpeedKt;
+    const gustKt = this.metarOverride
+      ? this.metarOverride.gustKt
+      : baseWindKt > 6
+        ? Math.round(baseWindKt * 0.35)
+        : 0;
+    const turbulence = Math.max(Math.min(1, baseWindKt / 42) * 0.72, p.rainIntensity * 0.65);
+
     const gustWave =
       0.5 +
       0.32 * Math.sin(this.simTime * 0.42 + x * 0.0003) +
       0.18 * Math.sin(this.simTime * 1.13 + z * 0.0004);
-    const speedKt = (p.baseWindKt + p.gustKt * gustWave) * shear;
+    const speedKt = (baseWindKt + gustKt * gustWave) * shear;
     const speedMps = speedKt * KT_TO_MPS;
 
-    const dirJitter = p.turbulence * 12 * Math.sin(this.simTime * 0.27);
+    const dirJitter = turbulence * 12 * Math.sin(this.simTime * 0.27);
     const fromDeg = ((this.state.windFromDeg + dirJitter) % 360 + 360) % 360;
     const fromRad = fromDeg * DEG_TO_RAD;
 
@@ -366,8 +390,8 @@ export class WeatherSystem {
     let wz = Math.cos(fromRad) * speedMps;
     let wy = 0;
 
-    if (p.turbulence > 0.01) {
-      const turbScale = p.turbulence * (0.3 + 0.7 * Math.min(1, aglM / 35));
+    if (turbulence > 0.01) {
+      const turbScale = turbulence * (0.3 + 0.7 * Math.min(1, aglM / 35));
       const t = this.simTime;
       wx += turbScale * 3.8 * (Math.sin(t * 1.9 + y * 0.03) * 0.6 + Math.cos(t * 3.1 + z * 0.01) * 0.4);
       wz += turbScale * 3.8 * (Math.cos(t * 1.7 + x * 0.01) * 0.6 + Math.sin(t * 2.8 + y * 0.03) * 0.4);

@@ -773,6 +773,7 @@ async function bootstrap(): Promise<void> {
     onWeatherChange: (patch) => {
       if (patch.level !== undefined) weather.setLevel(patch.level);
       if (patch.maxVisibilityKm !== undefined) weather.setMaxVisibilityKm(patch.maxVisibilityKm);
+      if (patch.windSpeedKt !== undefined) weather.setWindSpeedKt(patch.windSpeedKt);
       if (patch.windFromDeg !== undefined) weather.setWindFromDeg(patch.windFromDeg);
       if (patch.timeHours !== undefined) weather.setTimeHours(patch.timeHours);
       if (patch.timeScale !== undefined) weather.state.timeScale = patch.timeScale;

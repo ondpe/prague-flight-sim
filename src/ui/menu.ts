@@ -205,7 +205,7 @@ export function buildTopBar(
 
       <div class="wx-section">
         <div class="wx-row">
-          <label for="wx-level"><b>Počasí (0–9)</b></label>
+          <label for="wx-level"><b>Oblačnost & srážky (0–9)</b></label>
           <span id="wx-level-label" class="wx-val">${initPreset.name}</span>
         </div>
         <input id="wx-level" type="range" min="0" max="9" step="1" value="${initialWeather.level}" />
@@ -243,6 +243,18 @@ export function buildTopBar(
 
       <div class="wx-section">
         <div class="wx-row">
+          <label for="wx-wind-spd"><b>Rychlost větru</b></label>
+          <span id="wx-wind-spd-label" class="wx-val">${Math.round(initialWeather.windSpeedKt)} kt</span>
+        </div>
+        <input id="wx-wind-spd" type="range" min="0" max="45" step="1" value="${Math.round(initialWeather.windSpeedKt)}" />
+        <div class="wx-chips">
+          <button class="bar-btn" data-wspd="0">0 kt</button>
+          <button class="bar-btn" data-wspd="8">8 kt</button>
+          <button class="bar-btn" data-wspd="18">18 kt</button>
+          <button class="bar-btn" data-wspd="32">32 kt</button>
+        </div>
+
+        <div class="wx-row" style="margin-top:6px;">
           <label for="wx-wind-dir"><b>Směr větru</b></label>
           <span id="wx-wind-dir-label" class="wx-val">${String(Math.round(initialWeather.windFromDeg)).padStart(3, '0')}°</span>
         </div>
@@ -490,6 +502,8 @@ export function buildTopBar(
   const wxLevelInput = weatherModal.querySelector('#wx-level') as HTMLInputElement;
   const wxLevelLabel = weatherModal.querySelector('#wx-level-label') as HTMLElement;
   const wxSummary = weatherModal.querySelector('#wx-summary') as HTMLElement;
+  const wxWindSpdInput = weatherModal.querySelector('#wx-wind-spd') as HTMLInputElement;
+  const wxWindSpdLabel = weatherModal.querySelector('#wx-wind-spd-label') as HTMLElement;
   const wxWindDirInput = weatherModal.querySelector('#wx-wind-dir') as HTMLInputElement;
   const wxWindDirLabel = weatherModal.querySelector('#wx-wind-dir-label') as HTMLElement;
   const wxTimeInput = weatherModal.querySelector('#wx-time') as HTMLInputElement;
@@ -516,8 +530,8 @@ export function buildTopBar(
     wxLevelLabel.textContent = p.name;
     const visM = level === 0 ? Number(wxVisInput.value) * 1000 : Math.min(p.visibilityM, Number(wxVisInput.value) * 1000);
     const visKm = (visM / 1000).toFixed(visM < 5000 ? 1 : 0);
-    const gustTxt = p.gustKt > 0 ? ` G${p.baseWindKt + p.gustKt}` : '';
-    wxSummary.textContent = `${p.baseWindKt}${gustTxt} kt · ${visKm} km · mraky ${Math.round(p.cloudBaseM * 3.28084)} ft`;
+    const cloudPct = Math.round(p.cloudDensity * 100);
+    wxSummary.textContent = `Dohled ${visKm} km · oblačnost ${cloudPct}% · základna ${Math.round(p.cloudBaseM * 3.28084)} ft`;
     wxLiveStatus.textContent = 'Ruční';
     wxMetarRaw.classList.add('hidden');
     btnLiveMetar.classList.remove('active');
@@ -543,6 +557,8 @@ export function buildTopBar(
     try {
       const metar = await callbacks.onLoadLiveMetar();
       wxLevelInput.value = String(metar.estimatedLevel);
+      wxWindSpdInput.value = String(Math.min(45, Math.round(metar.windSpeedKt)));
+      wxWindSpdLabel.textContent = `${Math.round(metar.windSpeedKt)} kt`;
       wxWindDirInput.value = String(Math.round(metar.windFromDeg / 5) * 5);
       wxWindDirLabel.textContent = `${String(metar.windFromDeg).padStart(3, '0')}°`;
       tscaleBtns.forEach((x) => x.classList.toggle('active', x.dataset.tscale === '1'));
@@ -595,6 +611,16 @@ export function buildTopBar(
       seasonBtns.forEach((x) => x.classList.toggle('active', x === b));
       callbacks.onSeasonChange(season);
     });
+  });
+
+  const applyWindSpd = (kt: number) => {
+    wxWindSpdInput.value = String(kt);
+    wxWindSpdLabel.textContent = `${kt} kt`;
+    callbacks.onWeatherChange({ windSpeedKt: kt });
+  };
+  wxWindSpdInput.addEventListener('input', () => applyWindSpd(Number(wxWindSpdInput.value)));
+  weatherModal.querySelectorAll<HTMLButtonElement>('[data-wspd]').forEach((b) => {
+    b.addEventListener('click', () => applyWindSpd(Number(b.dataset.wspd)));
   });
 
   wxWindDirInput.addEventListener('input', () => {
