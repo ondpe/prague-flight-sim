@@ -452,15 +452,21 @@ export function buildAirportsWorld(
 
   const lightSphereGeom = new THREE.SphereGeometry(0.42, 6, 5);
   const rwyCenterLightGeom = new THREE.SphereGeometry(0.24, 5, 4);
+  const alsWhiteGeom = new THREE.SphereGeometry(0.55, 6, 5);
+  const alsRedGeom = new THREE.SphereGeometry(0.50, 6, 5);
+  const alsStanchionGeom = new THREE.CylinderGeometry(0.08, 0.12, 1.3, 4);
   const taxiLightGeom = new THREE.SphereGeometry(0.28, 6, 5);
   const taxiCenterGeom = new THREE.SphereGeometry(0.20, 5, 4);
   const poleGeom = new THREE.CylinderGeometry(0.16, 0.24, 9.5, 6);
   const poleMat = new THREE.MeshLambertMaterial({ color: '#e2e8f0', flatShading: true });
+  const alsStanchionMat = new THREE.MeshLambertMaterial({ color: '#94a3b8', flatShading: true });
 
   const rwyGreenMat = new THREE.MeshBasicMaterial({ color: '#39ff7a' });
   const rwyRedMat = new THREE.MeshBasicMaterial({ color: '#ff3b3b' });
   const rwyEdgeMat = new THREE.MeshBasicMaterial({ color: '#ffe8a8' });
   const rwyCenterMat = new THREE.MeshBasicMaterial({ color: '#f8fafc', transparent: true, opacity: 0.88 });
+  const alsWhiteMat = new THREE.MeshBasicMaterial({ color: '#ffffff' });
+  const alsRedMat = new THREE.MeshBasicMaterial({ color: '#ff2b2b' });
 
   // Night taxiway lighting materials (faded in smoothly from dusk to night)
   const taxiBlueMat = new THREE.MeshBasicMaterial({ color: '#38a8ff', transparent: true, opacity: 0.92 });
@@ -566,6 +572,9 @@ export function buildAirportsWorld(
     const redLights: number[] = [];
     const edgeLights: number[] = [];
     const rwyCenterLights: number[] = [];
+    const alsWhiteLights: number[] = [];
+    const alsRedLights: number[] = [];
+    const alsStanchions: number[] = [];
     const poleCoords: number[] = [];
 
     const createWindsock = (wx: number, wy: number, wz: number, phase: number) => {
@@ -703,6 +712,53 @@ export function buildAirportsWorld(
           for (let i = -3; i <= 3; i++) {
             const lx = (i / 3) * (halfW - 1);
             toLocal(lx, 0.22, endSign * (halfL + 1.5), lightBucket);
+          }
+
+          // ICAO Precision Approach Lighting System (ALSF-II / Calvert) before threshold on large / ILS runways
+          if (endData.ils || rwy.lengthM >= 1800) {
+            const isPrecision = Boolean(endData.ils) || rwy.lengthM >= 2200;
+            const alsLenM = isPrecision ? 720 : 420;
+
+            // Green threshold wing-bars outside runway edges
+            for (const side of [-1, 1]) {
+              toLocal(side * (halfW + 3.5), 0.32, endSign * (halfL + 1.5), greenLights);
+              toLocal(side * (halfW + 6.5), 0.32, endSign * (halfL + 1.5), greenLights);
+            }
+
+            // Centerline white barrettes every 30 m + stanchions
+            for (let d = 30; d <= alsLenM; d += 30) {
+              const lz = endSign * (halfL + d);
+              toLocal(0, 0.0, lz, alsStanchions);
+              toLocal(-2.1, 0.68, lz, alsWhiteLights);
+              toLocal(0, 0.68, lz, alsWhiteLights);
+              toLocal(2.1, 0.68, lz, alsWhiteLights);
+
+              // ALSF-II red side-row barrettes in the final 270 m
+              if (isPrecision && d <= 270) {
+                for (const side of [-1, 1]) {
+                  toLocal(side * 11.0, 0.62, lz, alsRedLights);
+                  toLocal(side * 13.5, 0.62, lz, alsRedLights);
+                }
+              }
+            }
+
+            // Wide ICAO 300 m white crossbar
+            const lz300 = endSign * (halfL + 300);
+            for (const side of [-1, 1]) {
+              for (const xOff of [5.5, 9.0, 12.5, 16.0, 19.5]) {
+                toLocal(side * xOff, 0.72, lz300, alsWhiteLights);
+              }
+            }
+
+            // Secondary 150 m white crossbar on precision runways
+            if (isPrecision) {
+              const lz150 = endSign * (halfL + 150);
+              for (const side of [-1, 1]) {
+                for (const xOff of [6.5, 10.0]) {
+                  toLocal(side * xOff, 0.68, lz150, alsWhiteLights);
+                }
+              }
+            }
           }
         }
 
@@ -868,9 +924,15 @@ export function buildAirportsWorld(
     const rLightMesh = makeInstancedSpheres(redLights, lightSphereGeom, rwyRedMat);
     const eLightMesh = makeInstancedSpheres(edgeLights, lightSphereGeom, rwyEdgeMat);
     const cLightMesh = makeInstancedSpheres(rwyCenterLights, rwyCenterLightGeom, rwyCenterMat);
+    const alsWMesh = makeInstancedSpheres(alsWhiteLights, alsWhiteGeom, alsWhiteMat);
+    const alsRMesh = makeInstancedSpheres(alsRedLights, alsRedGeom, alsRedMat);
+    const alsPoleMesh = makeInstancedSpheres(alsStanchions, alsStanchionGeom, alsStanchionMat);
     if (gLightMesh) apGroup.add(gLightMesh);
     if (rLightMesh) apGroup.add(rLightMesh);
     if (eLightMesh) apGroup.add(eLightMesh);
+    if (alsWMesh) apGroup.add(alsWMesh);
+    if (alsRMesh) apGroup.add(alsRMesh);
+    if (alsPoleMesh) apGroup.add(alsPoleMesh);
     if (cLightMesh) {
       cLightMesh.visible = false;
       apGroup.add(cLightMesh);

@@ -19,6 +19,7 @@ interface LoadedBldgTile {
   cx: number;
   cz: number;
   mesh: THREE.InstancedMesh | null;
+  beacons: THREE.Points | null;
   infraGroup: THREE.Group | null;
   totalCount: number;
   hasDetailDem: boolean;
@@ -80,6 +81,7 @@ function polylineLengthM(flat: number[]): number {
 export class DynamicCzechBuildingsStreamer {
   readonly group = new THREE.Group();
   private readonly buildingGroup = new THREE.Group();
+  private readonly beaconGroup = new THREE.Group();
   private readonly infraGroup = new THREE.Group();
   mode: BuildingMode = 'auto';
 
@@ -94,6 +96,7 @@ export class DynamicCzechBuildingsStreamer {
 
   private readonly boxGeo = new THREE.BoxGeometry(1, 1, 1);
   private readonly mat = new THREE.MeshLambertMaterial({ flatShading: true });
+  private readonly beaconMat: THREE.PointsMaterial;
   private readonly minorRoadMat = new THREE.MeshLambertMaterial({
     color: '#9399a2',
     flatShading: true,
@@ -179,8 +182,41 @@ export class DynamicCzechBuildingsStreamer {
     this.maxInfraRadiusM = isTouch ? 10500 : 14500;
     this.adaptiveRadiusM = isTouch ? 11500 : 15500;
 
+    const c = document.createElement('canvas');
+    c.width = 32;
+    c.height = 32;
+    const g = c.getContext('2d')!;
+    const grad = g.createRadialGradient(16, 16, 1, 16, 16, 15);
+    grad.addColorStop(0, 'rgba(255, 210, 195, 1)');
+    grad.addColorStop(0.28, 'rgba(255, 42, 24, 0.95)');
+    grad.addColorStop(0.65, 'rgba(220, 20, 12, 0.38)');
+    grad.addColorStop(1, 'rgba(220, 20, 12, 0)');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, 32, 32);
+    const beaconTex = new THREE.CanvasTexture(c);
+    beaconTex.needsUpdate = true;
+
+    this.beaconMat = new THREE.PointsMaterial({
+      color: '#ff3020',
+      map: beaconTex,
+      size: 6.5,
+      sizeAttenuation: false,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+
     this.group.add(this.infraGroup);
     this.group.add(this.buildingGroup);
+    this.group.add(this.beaconGroup);
+  }
+
+  setNightFactor(nightFactor: number, timeSec: number): void {
+    const nf = Math.max(0, Math.min(1, nightFactor));
+    const pulse = 0.74 + 0.26 * Math.sin(timeSec * 3.2 + 1.1);
+    this.beaconMat.size = 5.2 + nf * 3.4;
+    this.beaconMat.opacity = (0.34 + nf * 0.64) * pulse;
   }
 
   setTileTemplate(template: string): void {
@@ -247,6 +283,10 @@ export class DynamicCzechBuildingsStreamer {
     if (tile.mesh) {
       this.buildingGroup.remove(tile.mesh);
       tile.mesh.dispose();
+    }
+    if (tile.beacons) {
+      this.beaconGroup.remove(tile.beacons);
+      tile.beacons.geometry.dispose();
     }
     if (tile.infraGroup) {
       this.infraGroup.remove(tile.infraGroup);
@@ -315,6 +355,7 @@ export class DynamicCzechBuildingsStreamer {
 
       const showBuildings = this.mode !== 'off' && this.adaptiveDensity > 0.02;
       this.buildingGroup.visible = showBuildings;
+      this.beaconGroup.visible = showBuildings;
       const maxBldgDist = Math.min(this.adaptiveRadiusM, Math.max(6000, effectiveVisibilityM * 1.05));
       const maxInfraDist = Math.min(this.maxInfraRadiusM, Math.max(6000, effectiveVisibilityM * 1.05));
 
@@ -326,6 +367,9 @@ export class DynamicCzechBuildingsStreamer {
 
         if (tile.infraGroup) {
           tile.infraGroup.visible = dist <= maxInfraDist;
+        }
+        if (tile.beacons) {
+          tile.beacons.visible = showBuildings && dist <= maxBldgDist;
         }
 
         if (!tile.mesh) continue;
@@ -558,6 +602,7 @@ export class DynamicCzechBuildingsStreamer {
       }
 
       let mesh: THREE.InstancedMesh | null = null;
+      let beacons: THREE.Points | null = null;
       let keptCount = 0;
 
       if (rawBuildings.length > 0) {
@@ -569,6 +614,11 @@ export class DynamicCzechBuildingsStreamer {
 
         let minY = Infinity;
         let maxY = -Infinity;
+        let sumH = 0;
+        for (let k = 0; k < keptCount; k++) sumH += rawBuildings[k].h;
+        const avgH = sumH / Math.max(1, keptCount);
+        const beaconCoords: number[] = [];
+
         for (let k = 0; k < keptCount; k++) {
           const b = rawBuildings[k];
           const slopeDrop = Math.min(35, Math.max(0, b.baseY - b.minGroundY));
@@ -600,6 +650,30 @@ export class DynamicCzechBuildingsStreamer {
           }
           this.color.multiplyScalar(0.92 + (hHash / 100) * 0.16);
           mesh.setColorAt(k, this.color);
+
+          // Red aviation obstruction lights on tall buildings, chimneys/towers, and isolated tall structures
+          const footprint = b.w * b.d;
+          const maxSpan = Math.max(b.w, b.d);
+          const isTall = b.h >= 38;
+          const isSlenderTowerOrChimney = b.h >= 22 && footprint <= 300 && b.h / Math.max(1, maxSpan) >= 1.5;
+          let isIsolatedTall = false;
+          if (!isTall && !isSlenderTowerOrChimney && b.h >= 26 && b.h >= avgH + 12) {
+            isIsolatedTall = true;
+            for (let j = 0; j < keptCount; j++) {
+              if (j === k) continue;
+              const o = rawBuildings[j];
+              if (o.h >= b.h - 3 && Math.hypot(o.cx - b.cx, o.cz - b.cz) < 110) {
+                isIsolatedTall = false;
+                break;
+              }
+            }
+          }
+          if (isTall || isSlenderTowerOrChimney || isIsolatedTall) {
+            beaconCoords.push(b.cx, b.baseY + b.h + 1.5, b.cz);
+            if (b.h >= 90) {
+              beaconCoords.push(b.cx, b.baseY + b.h * 0.56, b.cz);
+            }
+          }
         }
 
         mesh.instanceMatrix.needsUpdate = true;
@@ -610,6 +684,18 @@ export class DynamicCzechBuildingsStreamer {
         );
         mesh.frustumCulled = true;
         this.buildingGroup.add(mesh);
+
+        if (beaconCoords.length > 0) {
+          const bGeo = new THREE.BufferGeometry();
+          bGeo.setAttribute('position', new THREE.Float32BufferAttribute(beaconCoords, 3));
+          bGeo.boundingSphere = new THREE.Sphere(
+            new THREE.Vector3(item.cx, (minY + maxY) * 0.5, item.cz),
+            1400,
+          );
+          beacons = new THREE.Points(bGeo, this.beaconMat);
+          beacons.frustumCulled = true;
+          this.beaconGroup.add(beacons);
+        }
       }
 
       // 2. COMPLETE surface local streets (minor/residential, service), tramways & rail station yards/sidings
@@ -701,6 +787,7 @@ export class DynamicCzechBuildingsStreamer {
         cx: item.cx,
         cz: item.cz,
         mesh,
+        beacons,
         infraGroup: tileInfraGroup,
         totalCount: keptCount,
         hasDetailDem,

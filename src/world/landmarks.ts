@@ -350,30 +350,48 @@ export function buildCzechLandmarks(terrain: TerrainQuery): CzechLandmarksHandle
   }
 
   // 4. Red aviation obstruction beacons on all tall masts, towers & chimneys (1 draw call!)
+  const makeBeaconTex = (): THREE.CanvasTexture => {
+    const c = document.createElement('canvas');
+    c.width = 32;
+    c.height = 32;
+    const g = c.getContext('2d')!;
+    const grad = g.createRadialGradient(16, 16, 1, 16, 16, 15);
+    grad.addColorStop(0, 'rgba(255, 210, 195, 1)');
+    grad.addColorStop(0.28, 'rgba(255, 42, 24, 0.95)');
+    grad.addColorStop(0.65, 'rgba(220, 20, 12, 0.38)');
+    grad.addColorStop(1, 'rgba(220, 20, 12, 0)');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, 32, 32);
+    const tex = new THREE.CanvasTexture(c);
+    tex.needsUpdate = true;
+    return tex;
+  };
+
   const beaconGeo = new THREE.BufferGeometry();
   const beaconPosAttr = new THREE.Float32BufferAttribute(beaconCoords, 3);
   beaconGeo.setAttribute('position', beaconPosAttr);
   const beaconMat = new THREE.PointsMaterial({
-    color: '#ff2b1a',
-    size: 5.2,
+    color: '#ff3020',
+    map: makeBeaconTex(),
+    size: 8.5,
     sizeAttenuation: false,
     transparent: true,
-    opacity: 0,
+    opacity: 0.45,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
   });
   const beacons = new THREE.Points(beaconGeo, beaconMat);
   beacons.frustumCulled = false;
-  beacons.visible = false;
+  beacons.visible = true;
   group.add(beacons);
 
   return {
     group,
-    update(nightFactor: number, _timeSec: number) {
-      const active = nightFactor > 0.04;
-      beacons.visible = active;
-      if (!active) return;
-      beaconMat.opacity = Math.min(0.85, nightFactor * 0.85);
+    update(nightFactor: number, timeSec: number) {
+      const pulse = 0.72 + 0.28 * Math.sin(timeSec * 3.8);
+      const nf = Math.max(0, Math.min(1, nightFactor));
+      beaconMat.size = 6.2 + nf * 4.2;
+      beaconMat.opacity = (0.36 + nf * 0.64) * pulse;
     },
     resnapElevations() {
       let changed = false;
