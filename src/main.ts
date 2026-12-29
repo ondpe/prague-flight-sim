@@ -14,7 +14,7 @@ import { EngineAudio } from './audio/engineSound';
 import { FlightControls } from './input/controls';
 import { detectTouchDevice, MobileFlightController } from './input/mobileControls';
 import { AtcSystem } from './nav/atc';
-import { fmtAltOrFl, generateIfrFlightPlan } from './nav/europeRouting';
+import { fmtAltOrFl, generateIfrFlightPlan, getRealApproachWaypoints } from './nav/europeRouting';
 import { AutopilotController } from './nav/autopilot';
 import { FlightPlanManager } from './nav/flightPlan';
 import { buildIlsStations, computeIlsReading } from './nav/ils';
@@ -372,7 +372,11 @@ async function bootstrap(): Promise<void> {
   atc.setAircraft(currentSpec.id);
   const audio = new EngineAudio();
   const callouts = new CockpitCallouts();
-  const instruments = new InstrumentPanel(instrumentsEl, currentSpec);
+  const instruments = new InstrumentPanel(instrumentsEl, currentSpec, () => {
+    if (flightPlan.skipActive()) {
+      syncFlightPlanUi();
+    }
+  });
   const hud = new FlightHud(hudSvg);
   hud.setVisible(false);
 
@@ -542,8 +546,19 @@ async function bootstrap(): Promise<void> {
     },
     onAtcConfirm: handleAtcConfirm,
     onSimRateCycle: cycleSimRate,
-    onNdRangeCycle: () => {
-      instruments.cycleNdRange();
+    onNdRangeCycle: (zoomOut) => {
+      instruments.cycleNdRange(zoomOut);
+    },
+    onAudioToggle: () => {
+      const on = audio.toggle();
+      topBarHandle?.setAudioActive(on);
+    },
+    onFullscreenToggle: () => {
+      if (document.fullscreenElement) {
+        void document.exitFullscreen?.();
+      } else {
+        void document.documentElement.requestFullscreen?.();
+      }
     },
     onPointerLockChange: () => {},
     isAutopilotEngaged: () => autopilot.state.engaged,
@@ -667,15 +682,16 @@ async function bootstrap(): Promise<void> {
         flightPlan.addWaypoint(sidX, sidZ, 'SID', 'waypoint');
       }
 
-      // 2. Compute arrival IAF (10 NM final on destination runway centerline)
+      // 2. Check for real-world terrain-safe approach corridor (e.g. Innsbruck Inn Valley RTT -> AB -> OEJ)
+      const realApp = getRealApproachWaypoints(dest.icao, dest.runwayIdent, meta);
       const rwyRad = dest.headingDeg * DEG_TO_RAD;
       const rwyDirX = Math.sin(rwyRad);
       const rwyDirZ = -Math.cos(rwyRad);
       const iafDistM = 10 * 1852;
-      const iafX = Math.round(dest.x - rwyDirX * iafDistM);
-      const iafZ = Math.round(dest.z - rwyDirZ * iafDistM);
+      const iafX = realApp && realApp.length > 0 ? realApp[0].x : Math.round(dest.x - rwyDirX * iafDistM);
+      const iafZ = realApp && realApp.length > 0 ? realApp[0].z : Math.round(dest.z - rwyDirZ * iafDistM);
 
-      // 3. Enroute real European fixes (keep clean spacing from SID & IAF)
+      // 3. Enroute real European fixes (keep clean spacing from SID & approach entry)
       let prevX = sidX;
       let prevZ = sidZ;
       for (const wp of plan.waypoints) {
@@ -686,8 +702,12 @@ async function bootstrap(): Promise<void> {
         prevZ = wp.z;
       }
 
-      // 4. Arrival transition: add smooth STAR turn point if incoming angle onto final exceeds 75°, then IAF
-      if (totalDistM > 14 * 1852) {
+      // 4. Arrival transition: use real terrain-safe corridor if available, otherwise generic STAR + IAF
+      if (realApp && realApp.length > 0) {
+        for (const fix of realApp) {
+          flightPlan.addWaypoint(fix.x, fix.z, fix.ident, 'waypoint');
+        }
+      } else if (totalDistM > 14 * 1852) {
         const inDx = iafX - prevX;
         const inDz = iafZ - prevZ;
         const inLen = Math.hypot(inDx, inDz);
@@ -751,6 +771,7 @@ async function bootstrap(): Promise<void> {
       );
       instruments.setAircraft(next);
       applyPreset(currentPreset);
+      apPanel.setOpen(next.id === 'airbusA320' || next.id === 'airbusA220');
     },
     onPresetChange: (presetId) => {
       const p = presets.find((x) => x.id === presetId);
@@ -841,6 +862,9 @@ async function bootstrap(): Promise<void> {
   });
   if (isTouch) {
     mobileCtrl.setEnabled(true, true);
+  }
+  if (currentSpec.id === 'airbusA320' || currentSpec.id === 'airbusA220') {
+    apPanel.setOpen(true);
   }
   syncApUi();
 

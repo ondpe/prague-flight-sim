@@ -6,8 +6,24 @@ export class EngineAudio {
   private engineGain: GainNode | null = null;
   private windGain: GainNode | null = null;
   private stallGain: GainNode | null = null;
-  enabled = false;
+  enabled = true;
   private paused = false;
+
+  constructor() {
+    const unlock = () => {
+      if (!this.enabled) return;
+      if (!this.ctx) this.init();
+      if (this.ctx && !this.paused && this.ctx.state === 'suspended') {
+        void this.ctx.resume();
+      }
+      if (this.ctx && this.ctx.state === 'running') {
+        window.removeEventListener('pointerdown', unlock);
+        window.removeEventListener('keydown', unlock);
+      }
+    };
+    window.addEventListener('pointerdown', unlock, { passive: true });
+    window.addEventListener('keydown', unlock, { passive: true });
+  }
 
   setPaused(paused: boolean): void {
     this.paused = paused;
@@ -37,7 +53,7 @@ export class EngineAudio {
     }
     this.enabled = !this.enabled;
     if (this.ctx && this.enabled && !this.paused && this.ctx.state === 'suspended') {
-      this.ctx.resume();
+      void this.ctx.resume();
     }
     if (!this.enabled) {
       if (this.engineGain) this.engineGain.gain.value = 0;

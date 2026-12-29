@@ -93,20 +93,13 @@ export function buildTopBar(
   const firstLabel = presets[0]?.label ?? 'Start';
   container.innerHTML = `
     <div class="bar-group">
+      <button id="btn-hamburger" type="button" class="bar-btn icon-btn hamburger-btn" title="Menu — výběr letadla a ILS">☰</button>
       <span class="brand" title="Simple Flight Sim 3D">Simple Flight Sim 3D</span>
-      <label class="bar-field" title="Letadlo">
-        ${ICO_PLANE}
-        <select id="sel-aircraft"></select>
-      </label>
       <button id="btn-start" type="button" class="bar-btn start-btn" title="Místo startu — předvolby a vyhledávání všech prahů drah">
         ${ICO_PIN}
         <span id="btn-start-txt">${firstLabel}</span>
         <span class="start-caret">▾</span>
       </button>
-      <label class="bar-field" title="Naladění ILS">
-        ${ICO_ILS}
-        <select id="sel-ils"></select>
-      </label>
     </div>
     <div class="bar-group">
       <button id="btn-nav" class="bar-btn icon-btn" title="Navigační mapa [N]">${ICO_MAP}</button>
@@ -116,18 +109,53 @@ export function buildTopBar(
       <button id="btn-mobile" class="bar-btn icon-btn" title="Mobilní / gyroskopický kokpit">${ICO_MOBILE}</button>
       <button id="btn-hud" class="bar-btn icon-btn" title="HUD displej [H]">${ICO_HUD}</button>
       <button id="btn-autoyaw" class="bar-btn icon-btn active" title="Auto-koordinace směrovky">${ICO_YAW}</button>
-      <button id="btn-audio" class="bar-btn icon-btn" title="Zvuk motoru">${ICO_VOL_OFF}</button>
+      <button id="btn-audio" class="bar-btn icon-btn active" title="Zvuk motoru [Shift+M]">${ICO_VOL_ON}</button>
       <button id="btn-reset" class="bar-btn icon-btn" title="Reset pozice [Backspace]">${ICO_RESET}</button>
-      <button id="btn-fullscreen" class="bar-btn icon-btn" title="Celá obrazovka [F11]">${ICO_FS_ENTER}</button>
+      <button id="btn-fullscreen" class="bar-btn icon-btn" title="Celá obrazovka [Shift+F]">${ICO_FS_ENTER}</button>
       <button id="btn-help" class="bar-btn icon-btn" title="Ovládání">${ICO_HELP}</button>
     </div>
   `;
 
   // Mount overlays directly on document.body so #top-bar's backdrop-filter doesn't trap position:fixed
+  document.getElementById('hamburger-menu')?.remove();
   document.getElementById('pause-banner')?.remove();
   document.getElementById('help-modal')?.remove();
   document.getElementById('weather-modal')?.remove();
   document.getElementById('start-modal')?.remove();
+
+  const hamburgerMenu = document.createElement('div');
+  hamburgerMenu.id = 'hamburger-menu';
+  hamburgerMenu.className = 'hamburger-menu hidden';
+  hamburgerMenu.innerHTML = `
+    <div class="hm-row">
+      <label class="hm-label" for="sel-aircraft">${ICO_PLANE} <span>Letadlo</span></label>
+      <select id="sel-aircraft" class="hm-select"></select>
+    </div>
+    <div class="hm-row">
+      <label class="hm-label" for="sel-ils">${ICO_ILS} <span>Naladění ILS</span></label>
+      <select id="sel-ils" class="hm-select"></select>
+    </div>
+  `;
+  document.body.appendChild(hamburgerMenu);
+
+  const btnHamburger = container.querySelector('#btn-hamburger') as HTMLButtonElement;
+  btnHamburger.addEventListener('click', (e) => {
+    e.stopPropagation();
+    btnHamburger.blur();
+    const isOpen = !hamburgerMenu.classList.contains('hidden');
+    hamburgerMenu.classList.toggle('hidden', isOpen);
+    btnHamburger.classList.toggle('active', !isOpen);
+  });
+  document.addEventListener('click', (e) => {
+    if (
+      !hamburgerMenu.classList.contains('hidden') &&
+      !hamburgerMenu.contains(e.target as Node) &&
+      e.target !== btnHamburger
+    ) {
+      hamburgerMenu.classList.add('hidden');
+      btnHamburger.classList.remove('active');
+    }
+  });
 
   const pauseBanner = document.createElement('button');
   pauseBanner.id = 'pause-banner';
@@ -289,7 +317,7 @@ export function buildTopBar(
   `;
   document.body.appendChild(weatherModal);
 
-  const selAircraft = container.querySelector('#sel-aircraft') as HTMLSelectElement;
+  const selAircraft = hamburgerMenu.querySelector('#sel-aircraft') as HTMLSelectElement;
   for (const a of aircraftList) {
     const opt = document.createElement('option');
     opt.value = a.id;
@@ -471,7 +499,7 @@ export function buildTopBar(
     }
   });
 
-  const selIls = container.querySelector('#sel-ils') as HTMLSelectElement;
+  const selIls = hamburgerMenu.querySelector('#sel-ils') as HTMLSelectElement;
   const offOpt = document.createElement('option');
   offOpt.value = '';
   offOpt.textContent = 'ILS vyp.';

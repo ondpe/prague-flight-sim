@@ -305,21 +305,21 @@ function sampleTaxiwayLights(
     const rx = -uz;
     const rz = ux;
 
-    // Blue elevated edge lights on both outer sides
+    // Blue low-profile edge lights on both outer sides
     let d = edgeAccum;
     while (d < segLen) {
       const px = x0 + ux * d;
       const pz = z0 + uz * d;
-      blueEdgeOut.push(px + rx * edgeOff, elevY + 0.48, pz + rz * edgeOff);
-      blueEdgeOut.push(px - rx * edgeOff, elevY + 0.48, pz - rz * edgeOff);
+      blueEdgeOut.push(px + rx * edgeOff, elevY + 0.22, pz + rz * edgeOff);
+      blueEdgeOut.push(px - rx * edgeOff, elevY + 0.22, pz - rz * edgeOff);
       d += edgeStep;
     }
     edgeAccum = d - segLen;
 
-    // Green inset centerline lights
+    // Green flush inset centerline lights
     let dc = centerAccum;
     while (dc < segLen) {
-      greenCenterOut.push(x0 + ux * dc, elevY + 0.24, z0 + uz * dc);
+      greenCenterOut.push(x0 + ux * dc, elevY + 0.08, z0 + uz * dc);
       dc += centerStep;
     }
     centerAccum = dc - segLen;
@@ -328,14 +328,14 @@ function sampleTaxiwayLights(
     if (i === 0 && segLen > 12) {
       const gx = x0 + ux * 6;
       const gz = z0 + uz * 6;
-      amberGuardOut.push(gx + rx * (edgeOff + 0.8), elevY + 0.55, gz + rz * (edgeOff + 0.8));
-      amberGuardOut.push(gx - rx * (edgeOff + 0.8), elevY + 0.55, gz - rz * (edgeOff + 0.8));
+      amberGuardOut.push(gx + rx * (edgeOff + 0.8), elevY + 0.24, gz + rz * (edgeOff + 0.8));
+      amberGuardOut.push(gx - rx * (edgeOff + 0.8), elevY + 0.24, gz - rz * (edgeOff + 0.8));
     }
     if (i === numPts - 2 && segLen > 12) {
       const gx = x1 - ux * 6;
       const gz = z1 - uz * 6;
-      amberGuardOut.push(gx + rx * (edgeOff + 0.8), elevY + 0.55, gz + rz * (edgeOff + 0.8));
-      amberGuardOut.push(gx - rx * (edgeOff + 0.8), elevY + 0.55, gz - rz * (edgeOff + 0.8));
+      amberGuardOut.push(gx + rx * (edgeOff + 0.8), elevY + 0.24, gz + rz * (edgeOff + 0.8));
+      amberGuardOut.push(gx - rx * (edgeOff + 0.8), elevY + 0.24, gz - rz * (edgeOff + 0.8));
     }
   }
 }
@@ -450,15 +450,17 @@ export function buildAirportsWorld(
   const matGrassTdzCore = makePolyMat('#856e43', -11);
   const matMarking = makePolyMat('#f2f4f7', -12, true);
 
-  const lightSphereGeom = new THREE.SphereGeometry(1.05, 6, 5);
-  const taxiLightGeom = new THREE.SphereGeometry(0.68, 6, 5);
-  const taxiCenterGeom = new THREE.SphereGeometry(0.46, 5, 4);
+  const lightSphereGeom = new THREE.SphereGeometry(0.42, 6, 5);
+  const rwyCenterLightGeom = new THREE.SphereGeometry(0.24, 5, 4);
+  const taxiLightGeom = new THREE.SphereGeometry(0.28, 6, 5);
+  const taxiCenterGeom = new THREE.SphereGeometry(0.20, 5, 4);
   const poleGeom = new THREE.CylinderGeometry(0.16, 0.24, 9.5, 6);
   const poleMat = new THREE.MeshLambertMaterial({ color: '#e2e8f0', flatShading: true });
 
   const rwyGreenMat = new THREE.MeshBasicMaterial({ color: '#39ff7a' });
   const rwyRedMat = new THREE.MeshBasicMaterial({ color: '#ff3b3b' });
-  const rwyEdgeMat = new THREE.MeshBasicMaterial({ color: '#ffe599' });
+  const rwyEdgeMat = new THREE.MeshBasicMaterial({ color: '#ffe8a8' });
+  const rwyCenterMat = new THREE.MeshBasicMaterial({ color: '#f8fafc', transparent: true, opacity: 0.88 });
 
   // Night taxiway lighting materials (faded in smoothly from dusk to night)
   const taxiBlueMat = new THREE.MeshBasicMaterial({ color: '#38a8ff', transparent: true, opacity: 0.92 });
@@ -563,6 +565,7 @@ export function buildAirportsWorld(
     const greenLights: number[] = [];
     const redLights: number[] = [];
     const edgeLights: number[] = [];
+    const rwyCenterLights: number[] = [];
     const poleCoords: number[] = [];
 
     const createWindsock = (wx: number, wy: number, wz: number, phase: number) => {
@@ -699,14 +702,21 @@ export function buildAirportsWorld(
           const lightBucket = endSign === 1 ? greenLights : redLights;
           for (let i = -3; i <= 3; i++) {
             const lx = (i / 3) * (halfW - 1);
-            toLocal(lx, 0.6, endSign * (halfL + 1.5), lightBucket);
+            toLocal(lx, 0.22, endSign * (halfL + 1.5), lightBucket);
           }
         }
 
-        // Runway edge lights along length (every 60 m for crisp night approach guidance)
+        // Low-profile runway edge lights along length (every 60 m)
         for (let z = -halfL + 50; z <= halfL - 50; z += 60) {
           for (const side of [-1, 1]) {
-            toLocal(side * (halfW + 2.2), 0.55, z, edgeLights);
+            toLocal(side * (halfW + 1.8), 0.24, z, edgeLights);
+          }
+        }
+
+        // Flush inset runway centerline lights on major runways (>= 2000 m)
+        if (rwy.lengthM >= 2000) {
+          for (let z = -halfL + 45; z <= halfL - 45; z += 30) {
+            toLocal(0, 0.08, z, rwyCenterLights);
           }
         }
       } else {
@@ -857,9 +867,15 @@ export function buildAirportsWorld(
     const gLightMesh = makeInstancedSpheres(greenLights, lightSphereGeom, rwyGreenMat);
     const rLightMesh = makeInstancedSpheres(redLights, lightSphereGeom, rwyRedMat);
     const eLightMesh = makeInstancedSpheres(edgeLights, lightSphereGeom, rwyEdgeMat);
+    const cLightMesh = makeInstancedSpheres(rwyCenterLights, rwyCenterLightGeom, rwyCenterMat);
     if (gLightMesh) apGroup.add(gLightMesh);
     if (rLightMesh) apGroup.add(rLightMesh);
     if (eLightMesh) apGroup.add(eLightMesh);
+    if (cLightMesh) {
+      cLightMesh.visible = false;
+      apGroup.add(cLightMesh);
+      taxiLightMeshes.push(cLightMesh);
+    }
 
     const tBlueMesh = makeInstancedSpheres(taxiBlueLights, taxiLightGeom, taxiBlueMat);
     const tGreenMesh = makeInstancedSpheres(taxiGreenLights, taxiCenterGeom, taxiGreenMat);

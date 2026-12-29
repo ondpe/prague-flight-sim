@@ -9,7 +9,9 @@ export interface ControlCallbacks {
   onHudToggle?: () => void;
   onAtcConfirm?: () => void;
   onSimRateCycle?: () => void;
-  onNdRangeCycle?: () => void;
+  onNdRangeCycle?: (zoomOut: boolean) => void;
+  onAudioToggle?: () => void;
+  onFullscreenToggle?: () => void;
   isAutopilotEngaged?: () => boolean;
 }
 
@@ -231,13 +233,17 @@ export class FlightControls {
         return;
       }
 
-      // M: toggle mouse joystick control (Pointer Lock ON/OFF)
+      // Shift+M: toggle audio; M: toggle mouse joystick control (Pointer Lock ON/OFF)
       if (code === 'KeyM') {
-        this.toggleMouseControl();
+        if (e.shiftKey) {
+          this.callbacks.onAudioToggle?.();
+        } else {
+          this.toggleMouseControl();
+        }
         return;
       }
 
-      // N: toggle left-side navigation map drawer (keeps M mouse steering active!)
+      // N: toggle navigation map window (keeps M mouse steering active!)
       if (code === 'KeyN') {
         this.callbacks.onNavMapToggle();
         return;
@@ -266,9 +272,13 @@ export class FlightControls {
         return;
       }
 
-      // F: extend flaps +1 notch, R: retract flaps -1 notch
+      // Shift+F: toggle fullscreen; F: extend flaps +1 notch; R: retract flaps -1 notch
       if (code === 'KeyF') {
-        this.state.flapNotch = Math.min(this.maxFlapNotch, this.state.flapNotch + 1);
+        if (e.shiftKey) {
+          this.callbacks.onFullscreenToggle?.();
+        } else {
+          this.state.flapNotch = Math.min(this.maxFlapNotch, this.state.flapNotch + 1);
+        }
       } else if (code === 'KeyR') {
         this.state.flapNotch = Math.max(0, this.state.flapNotch - 1);
       } else if (code === 'KeyG' && this.retractableGear) {
@@ -286,7 +296,7 @@ export class FlightControls {
       } else if (code === 'KeyH') {
         this.callbacks.onHudToggle?.();
       } else if (code === 'KeyX') {
-        this.callbacks.onNdRangeCycle?.();
+        this.callbacks.onNdRangeCycle?.(e.shiftKey);
       } else if (code === 'KeyT') {
         this.callbacks.onAtcConfirm?.();
       } else if (code === 'KeyP') {

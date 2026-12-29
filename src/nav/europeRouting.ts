@@ -203,9 +203,120 @@ export function fmtAltOrFl(altFt: number): string {
   return `${rounded} ft`;
 }
 
+/** Real-world terrain-safe valley/sea approach corridors for mountainous European airports */
+const REAL_APPROACH_CORRIDORS: Record<string, { ident: string; lat: number; lon: number }[]> = {
+  // Innsbruck RWY 26: Famous LOC/DME East Inn Valley approach (Rattenberg -> Absam -> OEJ final, clears Karwendel Alps)
+  LOWI_26: [
+    { ident: 'RTT', lat: 47.431, lon: 11.940 },
+    { ident: 'AB', lat: 47.291, lon: 11.503 },
+    { ident: 'OEJ', lat: 47.269, lon: 11.418 },
+  ],
+  // Innsbruck RWY 08: Inn Valley West corridor
+  LOWI_08: [
+    { ident: 'KTI', lat: 47.274, lon: 11.020 },
+    { ident: 'INN08', lat: 47.258, lon: 11.245 },
+  ],
+  // Bolzano RWY 01: Adige Valley approach from South
+  LIPB_01: [
+    { ident: 'TRN', lat: 46.070, lon: 11.120 },
+    { ident: 'BZO01', lat: 46.365, lon: 11.300 },
+  ],
+  // Bolzano RWY 19: Isarco Valley from North
+  LIPB_19: [
+    { ident: 'BRX', lat: 46.690, lon: 11.610 },
+    { ident: 'BZO19', lat: 46.535, lon: 11.355 },
+  ],
+  // Salzburg RWY 15: North plain approach avoiding Untersberg massif
+  LOWS_15: [
+    { ident: 'SBG', lat: 47.960, lon: 12.900 },
+    { ident: 'SI15', lat: 47.880, lon: 12.962 },
+  ],
+  // Nice RWY 04L/04R: Mediterranean sea approach clear of Maritime Alps
+  LFMN_04L: [
+    { ident: 'MUS', lat: 43.515, lon: 7.050 },
+    { ident: 'NC04', lat: 43.588, lon: 7.125 },
+  ],
+  LFMN_04R: [
+    { ident: 'MUS', lat: 43.515, lon: 7.050 },
+    { ident: 'NC04', lat: 43.588, lon: 7.125 },
+  ],
+  // Geneva RWY 22 & 04: Lake Geneva corridor between Jura and Alps
+  LSGG_22: [
+    { ident: 'SPR', lat: 46.405, lon: 6.435 },
+    { ident: 'GV22', lat: 46.310, lon: 6.235 },
+  ],
+  LSGG_04: [
+    { ident: 'PAS', lat: 46.055, lon: 5.935 },
+    { ident: 'GV04', lat: 46.165, lon: 6.025 },
+  ],
+  // Palermo RWY 25: Sea approach clear of Monte Pellegrino
+  LICJ_25: [
+    { ident: 'PRS', lat: 38.245, lon: 13.340 },
+    { ident: 'PM25', lat: 38.200, lon: 13.215 },
+  ],
+};
+
+/** Return terrain-safe real-world approach corridor fixes for mountainous airports if available */
+export function getRealApproachWaypoints(
+  icao: string,
+  runwayIdent: string,
+  meta: RegionMetadata,
+): { ident: string; x: number; z: number }[] | null {
+  const key = `${icao.toUpperCase()}_${runwayIdent.toUpperCase()}`;
+  const fixes = REAL_APPROACH_CORRIDORS[key];
+  if (!fixes) return null;
+  const mPerLon = 111320 * Math.cos(meta.originLat * DEG_TO_RAD);
+  return fixes.map((f) => ({
+    ident: f.ident,
+    x: Math.round((f.lon - meta.originLon) * mPerLon),
+    z: Math.round(-(f.lat - meta.originLat) * 111320),
+  }));
+}
+
+/** Estimate Minimum Off-Route Altitude (MORA, ft) along a European route corridor for terrain clearance */
+function estimateRouteMoraFt(
+  originX: number,
+  originZ: number,
+  destX: number,
+  destZ: number,
+  meta: RegionMetadata,
+): number {
+  const mPerLon = 111320 * Math.cos(meta.originLat * DEG_TO_RAD);
+  let maxMoraFt = 5000;
+  for (let i = 0; i <= 14; i++) {
+    const t = i / 14;
+    const x = originX + (destX - originX) * t;
+    const z = originZ + (destZ - originZ) * t;
+    const lat = meta.originLat - z / 111320;
+    const lon = meta.originLon + x / mPerLon;
+
+    // High Alps (Switzerland, Tyrol, Dolomites, Mont Blanc, Hohe Tauern)
+    if (lat >= 45.3 && lat <= 47.7 && lon >= 6.0 && lon <= 14.8) {
+      maxMoraFt = Math.max(maxMoraFt, 15000);
+    } else if (lat >= 42.2 && lat <= 43.3 && lon >= -1.5 && lon <= 2.8) {
+      // Pyrenees
+      maxMoraFt = Math.max(maxMoraFt, 13000);
+    } else if (
+      (lat >= 44.0 && lat <= 47.9 && lon >= 5.2 && lon <= 16.0) ||
+      (lat >= 48.6 && lat <= 49.4 && lon >= 19.2 && lon <= 20.8)
+    ) {
+      // Alpine foothills & High Tatras
+      maxMoraFt = Math.max(maxMoraFt, 10000);
+    } else if (
+      (lat >= 56.2 && lat <= 58.2 && lon >= -5.8 && lon <= -2.8) ||
+      (lat >= 40.5 && lat <= 44.3 && lon >= 11.0 && lon <= 15.8) ||
+      (lat >= 59.5 && lat <= 64.0 && lon >= 5.5 && lon <= 11.5)
+    ) {
+      // Scottish Highlands, Apennines, Norwegian mountains
+      maxMoraFt = Math.max(maxMoraFt, 8500);
+    }
+  }
+  return maxMoraFt;
+}
+
 /**
  * Generate a realistic European IFR flight plan from current position/airport to destination:
- * - Selects an appropriate ICAO semicircular cruise level (odd Eastbound, even Westbound)
+ * - Selects an appropriate ICAO semicircular cruise level (odd Eastbound, even Westbound) with MORA terrain clearance
  * - Chains real European 5-letter waypoints / VORs smoothly along the route corridor
  * - Computes the exact ordered list of traversed FIRs (e.g. LKAA -> LOVV -> LIPP -> LIRR)
  */
@@ -231,7 +342,8 @@ export function generateIfrFlightPlan(
   const routeTrackDeg = ((Math.atan2(dx, -dz) * RAD_TO_DEG) + 360) % 360;
   const eastbound = routeTrackDeg < 180;
 
-  // Choose realistic cruise altitude scaled by distance & capped by aircraft service ceiling
+  // Choose realistic cruise altitude scaled by distance, enforcing minimum terrain clearance (MORA)
+  const routeMoraFt = estimateRouteMoraFt(originX, originZ, destination.x, destination.z, meta);
   let baseFl: number;
   if (totalDistNm < 55) baseFl = 50;
   else if (totalDistNm < 120) baseFl = 90;
@@ -239,7 +351,8 @@ export function generateIfrFlightPlan(
   else if (totalDistNm < 380) baseFl = 280;
   else baseFl = 350;
 
-  const maxCruiseFl = Math.max(50, Math.floor((serviceCeilingFt - 2000) / 1000) * 10);
+  baseFl = Math.max(baseFl, Math.ceil(routeMoraFt / 1000) * 10);
+  const maxCruiseFl = Math.max(50, Math.floor((serviceCeilingFt - 1500) / 1000) * 10);
   baseFl = Math.min(baseFl, maxCruiseFl);
 
   // Adjust FL parity (odd tens for eastbound 000-179°, even tens for westbound 180-359°)

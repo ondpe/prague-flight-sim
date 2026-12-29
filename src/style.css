@@ -3,6 +3,27 @@
   margin: 0;
   padding: 0;
   user-select: none;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(100, 140, 180, 0.45) rgba(10, 15, 24, 0.4);
+}
+
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+  background: rgba(10, 15, 24, 0.42);
+  border-radius: 4px;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: rgba(100, 140, 180, 0.46);
+  border-radius: 4px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: rgba(125, 211, 252, 0.72);
 }
 
 html,
@@ -362,32 +383,24 @@ body.mobile-mode .start-item {
 
 .dial-row.has-glass {
   align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
+  gap: clamp(6px, 0.9vw, 12px);
+  padding: clamp(5px, 0.8vh, 9px) clamp(8px, 1.1vw, 14px);
 }
 
-.dial-side-col {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+.dial-row.analog-only .dial-svg {
+  width: clamp(68px, 11.5vh, 108px);
+  height: clamp(68px, 11.5vh, 108px);
 }
 
-.dial-side-grid {
-  display: grid;
-  grid-template-columns: repeat(2, auto);
-  gap: 6px;
-  justify-items: center;
-}
-
-.dial-row.has-glass .dial-svg {
-  width: 98px;
-  height: 98px;
+.glass-nd-wrap {
+  position: relative;
+  display: inline-flex;
 }
 
 .glass-pfd-svg,
 .glass-nd-svg {
-  width: 216px;
-  height: 216px;
+  width: clamp(162px, 24.5vh, 268px);
+  height: clamp(162px, 24.5vh, 268px);
   display: block;
   flex-shrink: 0;
 }
@@ -397,22 +410,83 @@ body.mobile-mode .start-item {
   cursor: pointer;
 }
 
-@media (max-width: 1180px) {
-  .dial-row.has-glass .dial-svg {
-    width: 78px;
-    height: 78px;
-  }
-  .glass-pfd-svg,
-  .glass-nd-svg {
-    width: 172px;
-    height: 172px;
-  }
+.nd-skip-btn {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 4;
+  pointer-events: auto;
+  background: rgba(15, 23, 42, 0.86);
+  border: 1px solid rgba(232, 121, 249, 0.65);
+  color: #f5d0fe;
+  font-family: monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.nd-skip-btn:hover {
+  background: rgba(192, 38, 211, 0.35);
+  color: #ffffff;
+}
+
+.hamburger-btn {
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.hamburger-menu {
+  position: fixed;
+  top: 48px;
+  left: 10px;
+  z-index: 65;
+  width: min(300px, calc(100vw - 20px));
+  background: rgba(11, 16, 24, 0.94);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 10px;
+  padding: 10px 12px;
+  backdrop-filter: blur(12px);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hm-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.hm-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #94a3b8;
+}
+
+.hm-select {
+  width: 100%;
+  height: 30px;
+  background: rgba(20, 30, 46, 0.92);
+  color: #e6eef7;
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  border-radius: 6px;
+  padding: 0 8px;
+  font-size: 12.5px;
+  outline: none;
 }
 
 .callout-pill {
   position: fixed;
-  top: 58px;
-  left: 16px;
+  top: 56px;
+  left: 50%;
+  transform: translateX(-50%);
   z-index: 36;
   padding: 5px 14px;
   border-radius: 999px;
@@ -492,32 +566,34 @@ body.mobile-mode .start-item {
   display: none !important;
 }
 
-/* Left-side Navigation Map drawer (toggled with N) */
+/* Floating draggable Navigation Map window (toggled with N) */
 .nav-drawer {
   position: fixed;
-  top: 44px;
-  left: 0;
-  bottom: 0;
-  width: min(450px, 92vw);
+  top: 102px;
+  left: 16px;
+  width: min(465px, 92vw);
+  height: min(74vh, 650px);
   z-index: 35;
-  display: flex;
+  display: none;
   flex-direction: column;
   background: rgba(11, 16, 24, 0.92);
   backdrop-filter: blur(10px);
-  border-right: 1px solid rgba(148, 163, 184, 0.28);
-  box-shadow: 12px 0 36px rgba(0, 0, 0, 0.45);
-  transform: translateX(-105%);
-  transition: transform 0.22s ease;
+  border: 1px solid rgba(148, 163, 184, 0.34);
+  border-radius: 12px;
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.56);
+  overflow: hidden;
+  resize: both;
 }
 
 .nav-drawer.open {
-  transform: translateX(0);
+  display: flex;
 }
 
 .nav-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  cursor: grab;
   gap: 8px;
   padding: 8px 10px;
   border-bottom: 1px solid rgba(148, 163, 184, 0.2);
@@ -1407,9 +1483,9 @@ body.mobile-mode .ap-top-btn {
 
 .ap-panel {
   position: fixed;
-  top: 48px;
-  left: 50%;
-  transform: translateX(-50%);
+  top: 52px;
+  left: 12px;
+  transform: none;
   z-index: 32;
   max-width: min(96vw, 920px);
   background: rgba(11, 16, 24, 0.88);

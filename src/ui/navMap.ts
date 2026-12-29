@@ -300,7 +300,50 @@ export class NavMapPanel {
     this.btnZoomOut = this.drawer.querySelector('#nav-zoom-out') as HTMLButtonElement;
 
     this.bindUi();
+    this.enableFloatingDrag();
     this.resizeCanvas();
+  }
+
+  private enableFloatingDrag(): void {
+    const header = this.drawer.querySelector('.nav-header') as HTMLElement | null;
+    if (!header) return;
+    let draggingWin = false;
+    let startX = 0;
+    let startY = 0;
+    let origLeft = 0;
+    let origTop = 0;
+
+    header.addEventListener('pointerdown', (e) => {
+      if ((e.target as HTMLElement)?.closest('button')) return;
+      draggingWin = true;
+      const rect = this.drawer.getBoundingClientRect();
+      origLeft = rect.left;
+      origTop = rect.top;
+      startX = e.clientX;
+      startY = e.clientY;
+      this.drawer.style.left = `${origLeft}px`;
+      this.drawer.style.top = `${origTop}px`;
+      this.drawer.style.right = 'auto';
+      this.drawer.style.bottom = 'auto';
+      header.setPointerCapture?.(e.pointerId);
+    });
+
+    header.addEventListener('pointermove', (e) => {
+      if (!draggingWin) return;
+      const rect = this.drawer.getBoundingClientRect();
+      const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
+      const maxTop = Math.max(46, window.innerHeight - rect.height - 8);
+      const nextLeft = Math.max(8, Math.min(maxLeft, origLeft + (e.clientX - startX)));
+      const nextTop = Math.max(46, Math.min(maxTop, origTop + (e.clientY - startY)));
+      this.drawer.style.left = `${nextLeft}px`;
+      this.drawer.style.top = `${nextTop}px`;
+    });
+
+    const endDrag = () => {
+      draggingWin = false;
+    };
+    header.addEventListener('pointerup', endDrag);
+    header.addEventListener('pointercancel', endDrag);
   }
 
   toggle(): boolean {

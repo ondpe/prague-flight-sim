@@ -60,20 +60,22 @@ function arcPath(cx: number, cy: number, r: number, startDeg: number, endDeg: nu
 export class InstrumentPanel {
   private readonly container: HTMLElement;
   private spec: AircraftSpec;
+  private cockpitMode: 'airbus' | 'garmin' | 'analog' = 'analog';
   private hasGlass = false;
   private ndRangeIdx = 2; // Default 40 NM
+  private readonly onSkipWaypoint?: () => void;
 
-  private asiNeedle!: SVGLineElement;
-  private asiText!: SVGTextElement;
-  private tcPlane!: SVGGElement;
-  private slipBall!: SVGCircleElement;
-  private altShort!: SVGLineElement;
-  private altLong!: SVGLineElement;
-  private altText!: SVGTextElement;
-  private altQnhText!: SVGTextElement;
-  private hdgCard!: SVGGElement;
-  private hdgText!: SVGTextElement;
-  private vsiNeedle!: SVGLineElement;
+  private asiNeedle: SVGLineElement | null = null;
+  private asiText: SVGTextElement | null = null;
+  private tcPlane: SVGGElement | null = null;
+  private slipBall: SVGCircleElement | null = null;
+  private altShort: SVGLineElement | null = null;
+  private altLong: SVGLineElement | null = null;
+  private altText: SVGTextElement | null = null;
+  private altQnhText: SVGTextElement | null = null;
+  private hdgCard: SVGGElement | null = null;
+  private hdgText: SVGTextElement | null = null;
+  private vsiNeedle: SVGLineElement | null = null;
   private statusEl!: HTMLElement;
   private currentQnhHpa = 1013;
   private lastStatusHtml = '';
@@ -117,11 +119,13 @@ export class InstrumentPanel {
   private ndRingMidTxt: SVGTextElement | null = null;
   private ndRangeBadgeTxt: SVGTextElement | null = null;
   private ndVorTxt: SVGTextElement | null = null;
+  private ndSkipBtn: HTMLButtonElement | null = null;
   private lastRouteRedrawMs = 0;
 
-  constructor(container: HTMLElement, spec: AircraftSpec) {
+  constructor(container: HTMLElement, spec: AircraftSpec, onSkipWaypoint?: () => void) {
     this.container = container;
     this.spec = spec;
+    this.onSkipWaypoint = onSkipWaypoint;
     this.render();
   }
 
@@ -129,9 +133,10 @@ export class InstrumentPanel {
     return ND_RANGES_NM[this.ndRangeIdx];
   }
 
-  /** Cycle ND map zoom range (10 -> 20 -> 40 -> 80 -> 160 -> 320 NM), bound to key X & ND click */
-  cycleNdRange(): number {
-    this.ndRangeIdx = (this.ndRangeIdx + 1) % ND_RANGES_NM.length;
+  /** Cycle ND map zoom range: X zooms in (smaller NM), Shift+X zooms out (larger NM) */
+  cycleNdRange(zoomOut = false): number {
+    const n = ND_RANGES_NM.length;
+    this.ndRangeIdx = zoomOut ? (this.ndRangeIdx + 1) % n : (this.ndRangeIdx - 1 + n) % n;
     this.updateNdRangeLabels();
     this.lastRouteRedrawMs = 0;
     return this.ndRangeNm;
@@ -161,12 +166,33 @@ export class InstrumentPanel {
     }
   }
 
+  private detectCockpitMode(spec: AircraftSpec): 'airbus' | 'garmin' | 'analog' {
+    if (spec.id === 'airbusA320' || spec.id === 'airbusA220') return 'airbus';
+    if (spec.autopilot || spec.id === 'sharkUl') return 'garmin';
+    return 'analog';
+  }
+
   private render(): void {
     this.container.innerHTML = '';
-    this.hasGlass = Boolean(this.spec.autopilot);
+    this.cockpitMode = this.detectCockpitMode(this.spec);
+    this.hasGlass = this.cockpitMode !== 'analog';
+
+    this.asiNeedle = null;
+    this.asiText = null;
+    this.tcPlane = null;
+    this.slipBall = null;
+    this.altShort = null;
+    this.altLong = null;
+    this.altText = null;
+    this.altQnhText = null;
+    this.hdgCard = null;
+    this.hdgText = null;
+    this.vsiNeedle = null;
+
     this.pfdHorizonG = null;
     this.ndCompassG = null;
     this.ndRouteG = null;
+    this.ndSkipBtn = null;
     this.lastRouteRedrawMs = 0;
 
     const status = document.createElement('div');
@@ -175,25 +201,28 @@ export class InstrumentPanel {
     this.container.appendChild(status);
 
     const row = document.createElement('div');
-    row.className = this.hasGlass ? 'dial-row has-glass' : 'dial-row';
+    row.className = this.hasGlass ? `dial-row has-glass glass-${this.cockpitMode}` : 'dial-row analog-only';
 
     if (this.hasGlass) {
-      // Analog dials stacked in 2 rows on the left & right flanking the large central Glass Cockpit PFD + ND
-      const leftSide = document.createElement('div');
-      leftSide.className = 'dial-side-col';
-      leftSide.appendChild(this.buildAsi());
-      leftSide.appendChild(this.buildTurnSlip());
-
-      const rightSide = document.createElement('div');
-      rightSide.className = 'dial-side-grid';
-      rightSide.appendChild(this.buildAltimeter());
-      rightSide.appendChild(this.buildVsi());
-      rightSide.appendChild(this.buildHeading());
-
-      row.appendChild(leftSide);
       row.appendChild(this.buildGlassPfd());
-      row.appendChild(this.buildGlassNd());
-      row.appendChild(rightSide);
+      const ndWrap = document.createElement('div');
+      ndWrap.className = 'glass-nd-wrap';
+      ndWrap.appendChild(this.buildGlassNd());
+      if (this.onSkipWaypoint) {
+        const skipBtn = document.createElement('button');
+        skipBtn.type = 'button';
+        skipBtn.className = 'nd-skip-btn hidden';
+        skipBtn.title = 'Přeskočit aktivní waypoint';
+        skipBtn.textContent = 'SKIP ⏭';
+        skipBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          skipBtn.blur();
+          this.onSkipWaypoint?.();
+        });
+        ndWrap.appendChild(skipBtn);
+        this.ndSkipBtn = skipBtn;
+      }
+      row.appendChild(ndWrap);
     } else {
       row.appendChild(this.buildAsi());
       row.appendChild(this.buildTurnSlip());
@@ -208,14 +237,28 @@ export class InstrumentPanel {
   private buildGlassPfd(): SVGSVGElement {
     const svg = el('svg', { viewBox: '0 0 200 200', class: 'glass-pfd-svg' });
 
-    // Full-bleed dark screen (no bulky bezel)
+    const isGarmin = this.cockpitMode === 'garmin';
+    // Full-bleed dark screen (Airbus A320 EIS2 vs Garmin G1000)
     svg.appendChild(
-      el('rect', { x: 0.75, y: 0.75, width: 198.5, height: 198.5, rx: 6, fill: '#030712', stroke: '#243244', 'stroke-width': 1.2 }),
+      el('rect', {
+        x: 0.75,
+        y: 0.75,
+        width: 198.5,
+        height: 198.5,
+        rx: 6,
+        fill: isGarmin ? '#06101f' : '#030712',
+        stroke: isGarmin ? '#1e3a5f' : '#243244',
+        'stroke-width': 1.2,
+      }),
     );
 
     const defs = el('defs', {});
     const ahClipPath = el('clipPath', { id: 'pfd-ah-clip' });
-    ahClipPath.appendChild(el('rect', { x: 48, y: 36, width: 96, height: 112, rx: 28 }));
+    ahClipPath.appendChild(
+      isGarmin
+        ? el('rect', { x: 4, y: 29, width: 192, height: 139, rx: 4 })
+        : el('rect', { x: 48, y: 36, width: 96, height: 112, rx: 28 }),
+    );
     defs.appendChild(ahClipPath);
 
     const spdClipPath = el('clipPath', { id: 'pfd-spd-clip' });
@@ -231,14 +274,17 @@ export class InstrumentPanel {
     defs.appendChild(hdgClipPath);
     svg.appendChild(defs);
 
-    // 1. Top 4-column FMA strip (y=9..30)
-    svg.appendChild(el('line', { x1: 52, y1: 10, x2: 52, y2: 29, stroke: '#334155', 'stroke-width': 0.9 }));
-    svg.appendChild(el('line', { x1: 99, y1: 10, x2: 99, y2: 29, stroke: '#334155', 'stroke-width': 0.9 }));
-    svg.appendChild(el('line', { x1: 146, y1: 10, x2: 146, y2: 29, stroke: '#334155', 'stroke-width': 0.9 }));
-    this.pfdFmaSpdTxt = el('text', { x: 30, y: 21, fill: '#4ade80', 'font-size': 7.5, 'font-weight': '700', 'text-anchor': 'middle', 'font-family': 'monospace' }, 'MAN');
-    this.pfdFmaVertTxt = el('text', { x: 75.5, y: 21, fill: '#4ade80', 'font-size': 7.5, 'font-weight': '700', 'text-anchor': 'middle', 'font-family': 'monospace' }, 'ALT');
-    this.pfdFmaLatTxt = el('text', { x: 122.5, y: 21, fill: '#4ade80', 'font-size': 7.5, 'font-weight': '700', 'text-anchor': 'middle', 'font-family': 'monospace' }, 'HDG');
-    this.pfdFmaApTxt = el('text', { x: 170, y: 21, fill: '#e2e8f0', 'font-size': 7.2, 'font-weight': '700', 'text-anchor': 'middle', 'font-family': 'monospace' }, 'FD');
+    // 1. Top 4-column FMA / Garmin AP status bar (y=9..28)
+    if (isGarmin) {
+      svg.appendChild(el('rect', { x: 4, y: 5, width: 192, height: 22, rx: 3, fill: '#020814', stroke: '#1e3a5f', 'stroke-width': 0.8 }));
+    }
+    svg.appendChild(el('line', { x1: 52, y1: 10, x2: 52, y2: 26, stroke: '#334155', 'stroke-width': 0.9 }));
+    svg.appendChild(el('line', { x1: 99, y1: 10, x2: 99, y2: 26, stroke: '#334155', 'stroke-width': 0.9 }));
+    svg.appendChild(el('line', { x1: 146, y1: 10, x2: 146, y2: 26, stroke: '#334155', 'stroke-width': 0.9 }));
+    this.pfdFmaSpdTxt = el('text', { x: 30, y: 20, fill: isGarmin ? '#38bdf8' : '#4ade80', 'font-size': 7.5, 'font-weight': '700', 'text-anchor': 'middle', 'font-family': 'monospace' }, 'MAN');
+    this.pfdFmaVertTxt = el('text', { x: 75.5, y: 20, fill: '#4ade80', 'font-size': 7.5, 'font-weight': '700', 'text-anchor': 'middle', 'font-family': 'monospace' }, 'ALT');
+    this.pfdFmaLatTxt = el('text', { x: 122.5, y: 20, fill: isGarmin ? '#e879f9' : '#4ade80', 'font-size': 7.5, 'font-weight': '700', 'text-anchor': 'middle', 'font-family': 'monospace' }, 'HDG');
+    this.pfdFmaApTxt = el('text', { x: 170, y: 20, fill: '#e2e8f0', 'font-size': 7.2, 'font-weight': '700', 'text-anchor': 'middle', 'font-family': 'monospace' }, isGarmin ? 'G1000' : 'FD');
     svg.appendChild(this.pfdFmaSpdTxt);
     svg.appendChild(this.pfdFmaVertTxt);
     svg.appendChild(this.pfdFmaLatTxt);
@@ -250,9 +296,9 @@ export class InstrumentPanel {
     const ahClip = el('g', { 'clip-path': 'url(#pfd-ah-clip)' });
     const horizonG = el('g', { transform: `translate(${ahCx} ${ahCy}) rotate(0) translate(0 0)` });
     this.pfdHorizonG = horizonG;
-    horizonG.appendChild(el('rect', { x: -160, y: -180, width: 320, height: 180, fill: '#0b6e8e' }));
-    horizonG.appendChild(el('rect', { x: -160, y: 0, width: 320, height: 180, fill: '#7c491c' }));
-    horizonG.appendChild(el('line', { x1: -160, y1: 0, x2: 160, y2: 0, stroke: '#ffffff', 'stroke-width': 1.5 }));
+    horizonG.appendChild(el('rect', { x: -220, y: -220, width: 440, height: 220, fill: isGarmin ? '#1976d2' : '#1674b8' }));
+    horizonG.appendChild(el('rect', { x: -220, y: 0, width: 440, height: 220, fill: isGarmin ? '#7a4b1e' : '#8a5523' }));
+    horizonG.appendChild(el('line', { x1: -220, y1: 0, x2: 220, y2: 0, stroke: '#ffffff', 'stroke-width': 1.5 }));
     for (const deg of [-20, -15, -10, -5, 5, 10, 15, 20]) {
       const y = -deg * 2.5;
       const major = deg % 10 === 0;
@@ -276,12 +322,27 @@ export class InstrumentPanel {
     rollPtrG.appendChild(el('polygon', { points: `${ahCx},${ahCy - 45} ${ahCx - 3.5},${ahCy - 39} ${ahCx + 3.5},${ahCy - 39}`, fill: '#facc15' }));
     ahClip.appendChild(rollPtrG);
 
-    // Fixed yellow Airbus-style aircraft reference symbol
-    ahClip.appendChild(el('path', { d: `M ${ahCx - 25} ${ahCy} H ${ahCx - 9} V ${ahCy + 4.5}`, fill: 'none', stroke: '#facc15', 'stroke-width': 2.3 }));
-    ahClip.appendChild(el('path', { d: `M ${ahCx + 25} ${ahCy} H ${ahCx + 9} V ${ahCy + 4.5}`, fill: 'none', stroke: '#facc15', 'stroke-width': 2.3 }));
-    ahClip.appendChild(el('rect', { x: ahCx - 2, y: ahCy - 2, width: 4, height: 4, fill: 'none', stroke: '#facc15', 'stroke-width': 1.4 }));
+    // Fixed yellow aircraft reference symbol: Garmin G1000 chevron vs Airbus A320 square bars
+    if (isGarmin) {
+      ahClip.appendChild(
+        el('polygon', {
+          points: `${ahCx},${ahCy} ${ahCx - 20},${ahCy + 8} ${ahCx - 14},${ahCy + 8} ${ahCx},${ahCy + 2.5} ${ahCx + 14},${ahCy + 8} ${ahCx + 20},${ahCy + 8}`,
+          fill: '#facc15',
+          stroke: '#0f172a',
+          'stroke-width': 0.7,
+        }),
+      );
+      ahClip.appendChild(el('rect', { x: ahCx - 28, y: ahCy - 1.2, width: 7, height: 2.4, fill: '#facc15' }));
+      ahClip.appendChild(el('rect', { x: ahCx + 21, y: ahCy - 1.2, width: 7, height: 2.4, fill: '#facc15' }));
+    } else {
+      ahClip.appendChild(el('path', { d: `M ${ahCx - 25} ${ahCy} H ${ahCx - 9} V ${ahCy + 4.5}`, fill: 'none', stroke: '#facc15', 'stroke-width': 2.3 }));
+      ahClip.appendChild(el('path', { d: `M ${ahCx + 25} ${ahCy} H ${ahCx + 9} V ${ahCy + 4.5}`, fill: 'none', stroke: '#facc15', 'stroke-width': 2.3 }));
+      ahClip.appendChild(el('rect', { x: ahCx - 2, y: ahCy - 2, width: 4, height: 4, fill: 'none', stroke: '#facc15', 'stroke-width': 1.4 }));
+    }
     svg.appendChild(ahClip);
-    svg.appendChild(el('rect', { x: 48, y: 36, width: 96, height: 112, rx: 28, fill: 'none', stroke: '#475569', 'stroke-width': 0.9 }));
+    if (!isGarmin) {
+      svg.appendChild(el('rect', { x: 48, y: 36, width: 96, height: 112, rx: 28, fill: 'none', stroke: '#475569', 'stroke-width': 0.9 }));
+    }
 
     // 3. Left Scrolling Airspeed Tape (x=10..42, y=40..150, 0.9 px per knot)
     svg.appendChild(el('rect', { x: 10, y: 40, width: 32, height: 110, fill: '#17202e', stroke: '#475569', 'stroke-width': 0.9 }));
@@ -686,35 +747,47 @@ export class InstrumentPanel {
   }
 
   update(t: AircraftTelemetry, inputs: ControlInputs, glassCtx?: GlassNavContext): void {
-    // ASI
-    const asiDeg = (Math.max(0, Math.min(this.spec.speedsKt.maxDial, t.iasKt)) / this.spec.speedsKt.maxDial) * 320 + 20;
-    this.asiNeedle.setAttribute('transform', `rotate(${asiDeg.toFixed(1)} 60 60)`);
-    this.asiText.textContent = `${Math.round(t.iasKt)}`;
+    // Analog 6-pack dials (only present in 'analog' cockpit mode)
+    if (this.asiNeedle && this.asiText) {
+      const asiDeg = (Math.max(0, Math.min(this.spec.speedsKt.maxDial, t.iasKt)) / this.spec.speedsKt.maxDial) * 320 + 20;
+      this.asiNeedle.setAttribute('transform', `rotate(${asiDeg.toFixed(1)} 60 60)`);
+      this.asiText.textContent = `${Math.round(t.iasKt)}`;
+    }
 
-    // Turn & Slip (3 deg/s = 20 deg bank symbol; slip ball slides along curved arc)
-    const tcAngle = Math.max(-32, Math.min(32, (t.turnRateDegS / 3.0) * 20));
-    this.tcPlane.setAttribute('transform', `rotate(${tcAngle.toFixed(1)} 60 52)`);
-    const bx = 60 + t.slipBall * 25;
-    const by = 92 - (t.slipBall * t.slipBall) * 4.5;
-    this.slipBall.setAttribute('cx', bx.toFixed(1));
-    this.slipBall.setAttribute('cy', by.toFixed(1));
+    if (this.tcPlane && this.slipBall) {
+      const tcAngle = Math.max(-32, Math.min(32, (t.turnRateDegS / 3.0) * 20));
+      this.tcPlane.setAttribute('transform', `rotate(${tcAngle.toFixed(1)} 60 52)`);
+      const bx = 60 + t.slipBall * 25;
+      const by = 92 - (t.slipBall * t.slipBall) * 4.5;
+      this.slipBall.setAttribute('cx', bx.toFixed(1));
+      this.slipBall.setAttribute('cy', by.toFixed(1));
+    }
 
-    // Altimeter
-    const alt100Deg = ((t.altitudeFt % 1000) / 1000) * 360;
-    const alt1000Deg = ((t.altitudeFt % 10000) / 10000) * 360;
-    this.altLong.setAttribute('transform', `rotate(${alt100Deg.toFixed(1)} 60 60)`);
-    this.altShort.setAttribute('transform', `rotate(${alt1000Deg.toFixed(1)} 60 60)`);
-    this.altText.textContent = `${Math.round(t.altitudeFt)}`;
+    if (this.altLong && this.altShort && this.altText) {
+      const alt100Deg = ((t.altitudeFt % 1000) / 1000) * 360;
+      const alt1000Deg = ((t.altitudeFt % 10000) / 10000) * 360;
+      this.altLong.setAttribute('transform', `rotate(${alt100Deg.toFixed(1)} 60 60)`);
+      this.altShort.setAttribute('transform', `rotate(${alt1000Deg.toFixed(1)} 60 60)`);
+      this.altText.textContent = `${Math.round(t.altitudeFt)}`;
+    }
 
-    // Heading
-    this.hdgCard.setAttribute('transform', `rotate(${(-t.headingDeg).toFixed(1)} 60 60)`);
     const hdgStr = `${String(Math.round(t.headingDeg) % 360).padStart(3, '0')}°`;
-    this.hdgText.textContent = hdgStr;
+    if (this.hdgCard && this.hdgText) {
+      this.hdgCard.setAttribute('transform', `rotate(${(-t.headingDeg).toFixed(1)} 60 60)`);
+      this.hdgText.textContent = hdgStr;
+    }
 
-    // VSI
-    const vsiClamped = Math.max(-2000, Math.min(2000, t.vsiFpm));
-    const vsiDeg = (vsiClamped / 2000) * 165; // relative to pointing left (270°)
-    this.vsiNeedle.setAttribute('transform', `rotate(${vsiDeg.toFixed(1)} 60 60)`);
+    if (this.vsiNeedle) {
+      const vsiClamped = Math.max(-2000, Math.min(2000, t.vsiFpm));
+      const vsiDeg = (vsiClamped / 2000) * 165;
+      this.vsiNeedle.setAttribute('transform', `rotate(${vsiDeg.toFixed(1)} 60 60)`);
+    }
+
+    if (this.ndSkipBtn) {
+      const leg = glassCtx?.activeLeg ?? null;
+      const canSkip = leg !== null && (leg.index < leg.total - 1 || !leg.isFinalDestination);
+      this.ndSkipBtn.classList.toggle('hidden', !canSkip);
+    }
 
     // Glass Cockpit PFD & ND update
     if (this.hasGlass && this.pfdHorizonG && this.ndCompassG) {
@@ -1056,27 +1129,53 @@ export class InstrumentPanel {
       nodes.push({ x: wps[i].x, z: wps[i].z, passed: wps[i].passed, skipped: wps[i].skipped });
     }
 
-    // 1. Solid magenta planned route segments (same magenta line as NavMap!)
+    const isAirbus = this.cockpitMode === 'airbus';
+    const isManagedNav = ctx.apEngaged && (ctx.apLateralMode === 'NAV' || ctx.apLateralMode === 'ILS');
+    const originOffset = fpl.origin ? 1 : 0;
+
+    // 1. Standard aviation route leg styling:
+    // - Airbus A320/A220: green active flight plan (solid in managed NAV, dashed in HDG/manual)
+    // - Garmin G1000: bright magenta active leg, crisp white subsequent planned legs
     for (let i = 0; i < nodes.length - 1; i++) {
       const p0 = nodes[i];
       const p1 = nodes[i + 1];
       if (p1.skipped) continue;
+      const wpIdx1 = i + 1 - originOffset;
+      const isActiveLeg = wpIdx1 === activeIdx;
       const [x0, y0] = toNd(p0.x, p0.z);
       const [x1, y1] = toNd(p1.x, p1.z);
+
+      let stroke: string;
+      let width: number;
+      let dash: string;
+      if (p1.passed) {
+        stroke = 'rgba(148, 163, 184, 0.32)';
+        width = 1.0;
+        dash = '3 3';
+      } else if (isAirbus) {
+        stroke = '#22c55e';
+        width = isActiveLeg ? 2.1 : 1.7;
+        dash = isManagedNav ? 'none' : '5 3';
+      } else {
+        stroke = isActiveLeg ? '#ff4de6' : '#f1f5f9';
+        width = isActiveLeg ? 2.2 : 1.55;
+        dash = 'none';
+      }
+
       g.appendChild(
         el('line', {
           x1: x0.toFixed(1),
           y1: y0.toFixed(1),
           x2: x1.toFixed(1),
           y2: y1.toFixed(1),
-          stroke: p1.passed ? 'rgba(148, 163, 184, 0.35)' : '#e879f9',
-          'stroke-width': p1.passed ? 1.1 : 1.9,
-          'stroke-dasharray': p1.passed ? '3 3' : 'none',
+          stroke,
+          'stroke-width': width,
+          'stroke-dasharray': dash,
         }),
       );
     }
 
-    // 2. Dashed magenta direct-to line from aircraft nose to active waypoint
+    // 2. Direct-to guidance line from aircraft nose to active waypoint
     if (activeIdx >= 0 && activeIdx < wps.length) {
       const awp = wps[activeIdx];
       const [ax, ay] = toNd(awp.x, awp.z);
@@ -1086,8 +1185,8 @@ export class InstrumentPanel {
           y1: ND_CY,
           x2: ax.toFixed(1),
           y2: ay.toFixed(1),
-          stroke: '#ff52e5',
-          'stroke-width': 1.5,
+          stroke: isAirbus ? '#4ade80' : '#ff4de6',
+          'stroke-width': 1.4,
           'stroke-dasharray': '4 3',
         }),
       );
