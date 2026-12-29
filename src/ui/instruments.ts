@@ -85,6 +85,9 @@ export class InstrumentPanel {
   private pfdHorizonG: SVGGElement | null = null;
   private pfdRollPtrG: SVGGElement | null = null;
   private pfdSpdTapeG: SVGGElement | null = null;
+  private pfdSpdOverlayG: SVGGElement | null = null;
+  private lastSpdOverlayKey = '';
+  private currentVmaxKt = 350;
   private pfdAltTapeG: SVGGElement | null = null;
   private pfdHdgTapeG: SVGGElement | null = null;
   private pfdFmaSpdTxt: SVGTextElement | null = null;
@@ -190,6 +193,8 @@ export class InstrumentPanel {
     this.vsiNeedle = null;
 
     this.pfdHorizonG = null;
+    this.pfdSpdOverlayG = null;
+    this.lastSpdOverlayKey = '';
     this.ndCompassG = null;
     this.ndRouteG = null;
     this.ndSkipBtn = null;
@@ -268,6 +273,17 @@ export class InstrumentPanel {
     const spdClipPath = el('clipPath', { id: 'pfd-spd-clip' });
     spdClipPath.appendChild(el('rect', { x: 10, y: 40, width: 32, height: 110 }));
     defs.appendChild(spdClipPath);
+
+    // Authentic Airbus red/black barber-pole pattern for Vmo/Vfe overspeed band
+    const barberPat = el('pattern', {
+      id: 'pfd-barber-pole',
+      width: 4,
+      height: 6,
+      patternUnits: 'userSpaceOnUse',
+    });
+    barberPat.appendChild(el('rect', { x: 0, y: 0, width: 4, height: 3, fill: '#ef4444' }));
+    barberPat.appendChild(el('rect', { x: 0, y: 3, width: 4, height: 3, fill: '#090d16' }));
+    defs.appendChild(barberPat);
 
     const altClipPath = el('clipPath', { id: 'pfd-alt-clip' });
     altClipPath.appendChild(el('rect', { x: 150, y: 40, width: 32, height: 110 }));
@@ -363,6 +379,8 @@ export class InstrumentPanel {
         spdTapeG.appendChild(el('text', { x: 33, y: y + 2.8, fill: '#e2e8f0', 'font-size': 7.5, 'text-anchor': 'end', 'font-family': 'monospace' }, String(kt)));
       }
     }
+    this.pfdSpdOverlayG = el('g', {});
+    spdTapeG.appendChild(this.pfdSpdOverlayG);
     spdClip.appendChild(spdTapeG);
     svg.appendChild(spdClip);
     // Fixed IAS digital box
@@ -808,6 +826,17 @@ export class InstrumentPanel {
       this.pfdRollPtrG?.setAttribute('transform', `rotate(${rollPtrDeg.toFixed(1)} ${ahCx} ${ahCy})`);
 
       // Scrolling PFD Speed, Altitude, and Heading tapes
+      const detents = this.spec.flapDetentsDeg;
+      let flapDetentIdx = 0;
+      let bestDiff = Infinity;
+      for (let i = 0; i < detents.length; i++) {
+        const d = Math.abs(detents[i] - t.flapDeg);
+        if (d < bestDiff) {
+          bestDiff = d;
+          flapDetentIdx = i;
+        }
+      }
+      this.updatePfdSpeedLimits(flapDetentIdx, t.gearPos > 0.1);
       const iasClamped = Math.max(0, Math.min(440, t.iasKt));
       this.pfdSpdTapeG?.setAttribute('transform', `translate(0 ${(92.5 + iasClamped * 0.9).toFixed(1)})`);
       const altClamped = Math.max(0, Math.min(45000, t.altitudeFt));
@@ -815,7 +844,10 @@ export class InstrumentPanel {
       const normHdg = ((t.headingDeg % 360) + 360) % 360;
       this.pfdHdgTapeG?.setAttribute('transform', `translate(${(96 - normHdg * 1.5).toFixed(1)} 0)`);
 
-      if (this.pfdIasTxt) this.pfdIasTxt.textContent = `${Math.round(t.iasKt)}`;
+      if (this.pfdIasTxt) {
+        this.pfdIasTxt.textContent = `${Math.round(t.iasKt)}`;
+        this.pfdIasTxt.setAttribute('fill', t.iasKt > this.currentVmaxKt + 2 ? '#ff4444' : '#4ade80');
+      }
       if (this.pfdAltTxt) this.pfdAltTxt.textContent = `${Math.round(t.altitudeFt)}`;
 
       // Far-right VSI bar
@@ -990,6 +1022,161 @@ export class InstrumentPanel {
     if (nextHtml !== this.lastStatusHtml) {
       this.lastStatusHtml = nextHtml;
       this.statusEl.innerHTML = nextHtml;
+    }
+  }
+
+  /**
+   * Render configuration-dependent speed tape markings on the Glass Cockpit PFD:
+   * - Vmax (Vmo/Vne clean, Vfe per flap detent, Vle with gear down) as a red/black barber pole (Airbus) or red band (Garmin)
+   * - Vfe Next amber `=` double-bar (Airbus) / white flap operating arc + VFE tick (Garmin)
+   * - Flap/Slat maneuvering bugs (`F`, `S`, Green Dot `○` on Airbus)
+   * - Bottom stall / Vls minimum speed protection strip
+   */
+  private updatePfdSpeedLimits(flapDetent: number, gearDown: boolean): void {
+    const g = this.pfdSpdOverlayG;
+    if (!g) return;
+    const key = `${this.spec.id}_${this.cockpitMode}_${flapDetent}_${gearDown ? 1 : 0}`;
+    if (key === this.lastSpdOverlayKey) return;
+    this.lastSpdOverlayKey = key;
+    g.innerHTML = '';
+
+    const s = this.spec.speedsKt;
+    const detents = this.spec.flapDetentsDeg;
+    const maxDetent = Math.max(0, detents.length - 1);
+    const clampedDetent = Math.max(0, Math.min(maxDetent, flapDetent));
+    const isAirbus = this.cockpitMode === 'airbus';
+
+    // Maximum permitted speed (Vfe) for a given flap detent index (1..maxDetent)
+    const vfeForDetent = (idx: number): number => {
+      if (idx <= 0 || maxDetent === 0) return s.vne;
+      if (maxDetent === 1) return s.vfe;
+      const frac = (idx - 1) / (maxDetent - 1); // 0 at Conf 1 -> 1 at Full
+      return Math.round(s.vfe * (1 - 0.23 * frac));
+    };
+
+    let vMaxKt = vfeForDetent(clampedDetent);
+    if (this.spec.retractableGear && gearDown) {
+      const vleKt = Math.round(Math.min(s.vno, Math.max(s.vfe * 1.15, s.approach * 1.65)));
+      vMaxKt = Math.min(vMaxKt, vleKt);
+    }
+    this.currentVmaxKt = vMaxKt;
+
+    const flapFrac = maxDetent > 0 ? clampedDetent / maxDetent : 0;
+    const vsCurr = s.vs1 + (s.vs0 - s.vs1) * flapFrac;
+    const vlsKt = vsCurr * 1.2;
+    const yOf = (kt: number) => -kt * 0.9;
+
+    // 1. Garmin G1000 color-coded operating bands (green normal, yellow caution, white flap range)
+    if (!isAirbus) {
+      const yVno = yOf(s.vno);
+      const yVs1 = yOf(s.vs1);
+      g.appendChild(
+        el('rect', {
+          x: 39.6,
+          y: yVno.toFixed(1),
+          width: 2.2,
+          height: Math.max(0, yVs1 - yVno).toFixed(1),
+          fill: '#22c55e',
+        }),
+      );
+      if (s.vne > s.vno) {
+        const yVne = yOf(s.vne);
+        g.appendChild(
+          el('rect', {
+            x: 39.6,
+            y: yVne.toFixed(1),
+            width: 2.2,
+            height: Math.max(0, yVno - yVne).toFixed(1),
+            fill: '#eab308',
+          }),
+        );
+      }
+      // White flap operating arc (Vs0 .. Vfe)
+      const yVfe = yOf(s.vfe);
+      const yVs0 = yOf(s.vs0);
+      g.appendChild(
+        el('rect', {
+          x: 40.5,
+          y: yVfe.toFixed(1),
+          width: 1.5,
+          height: Math.max(0, yVs0 - yVfe).toFixed(1),
+          fill: '#f8fafc',
+        }),
+      );
+    }
+
+    // 2. Top Vmax overspeed strip (red/black barber pole on Airbus, solid red on Garmin)
+    const yTop = yOf(460);
+    const yVmax = yOf(vMaxKt);
+    g.appendChild(
+      el('rect', {
+        x: 38.8,
+        y: yTop.toFixed(1),
+        width: 3.1,
+        height: Math.max(0, yVmax - yTop).toFixed(1),
+        fill: isAirbus ? 'url(#pfd-barber-pole)' : '#ef4444',
+      }),
+    );
+
+    // 3. Bottom stall / Vls minimum speed protection strip
+    const yVls = yOf(vlsKt);
+    const yVs = yOf(vsCurr);
+    const yZero = yOf(0);
+    g.appendChild(
+      el('rect', {
+        x: 39.2,
+        y: yVls.toFixed(1),
+        width: 2.6,
+        height: Math.max(0, yVs - yVls).toFixed(1),
+        fill: '#f59e0b',
+      }),
+    );
+    g.appendChild(
+      el('rect', {
+        x: 38.8,
+        y: yVs.toFixed(1),
+        width: 3.1,
+        height: Math.max(0, yZero - yVs).toFixed(1),
+        fill: '#ef4444',
+      }),
+    );
+
+    // 4. Next flap limit (Vfe Next) marker:
+    // - Airbus: iconic amber `=` double horizontal bar on the right edge of the speed tape
+    // - Garmin: crisp white/cyan `F` tick at next Vfe
+    if (clampedDetent < maxDetent) {
+      const vfeNextKt = vfeForDetent(clampedDetent + 1);
+      const yNext = yOf(vfeNextKt);
+      if (isAirbus) {
+        g.appendChild(el('line', { x1: 36.2, y1: (yNext - 1.1).toFixed(1), x2: 41.8, y2: (yNext - 1.1).toFixed(1), stroke: '#f59e0b', 'stroke-width': 1.15 }));
+        g.appendChild(el('line', { x1: 36.2, y1: (yNext + 1.1).toFixed(1), x2: 41.8, y2: (yNext + 1.1).toFixed(1), stroke: '#f59e0b', 'stroke-width': 1.15 }));
+      } else {
+        g.appendChild(el('line', { x1: 35.5, y1: yNext.toFixed(1), x2: 42.0, y2: yNext.toFixed(1), stroke: '#38bdf8', 'stroke-width': 1.2 }));
+        g.appendChild(
+          el('text', { x: 34.4, y: (yNext + 2.2).toFixed(1), fill: '#38bdf8', 'font-size': 5.6, 'font-weight': '700', 'text-anchor': 'end', 'font-family': 'monospace' }, 'F'),
+        );
+      }
+    }
+
+    // 5. Airbus flap/slat retraction & clean maneuvering bugs (`F`, `S`, Green Dot `○`)
+    if (isAirbus) {
+      if (clampedDetent >= 2) {
+        const fKt = Math.round(s.vs0 * 1.24 + 14);
+        const yF = yOf(fKt);
+        g.appendChild(el('line', { x1: 37.5, y1: yF.toFixed(1), x2: 42.0, y2: yF.toFixed(1), stroke: '#22c55e', 'stroke-width': 1.1 }));
+        g.appendChild(el('text', { x: 36.5, y: (yF + 2.2).toFixed(1), fill: '#4ade80', 'font-size': 5.8, 'font-weight': '700', 'text-anchor': 'end', 'font-family': 'monospace' }, 'F'));
+      }
+      if (clampedDetent >= 1) {
+        const sKt = Math.round(s.vs1 * 1.26 + 12);
+        const yS = yOf(sKt);
+        g.appendChild(el('line', { x1: 37.5, y1: yS.toFixed(1), x2: 42.0, y2: yS.toFixed(1), stroke: '#22c55e', 'stroke-width': 1.1 }));
+        g.appendChild(el('text', { x: 36.5, y: (yS + 2.2).toFixed(1), fill: '#4ade80', 'font-size': 5.8, 'font-weight': '700', 'text-anchor': 'end', 'font-family': 'monospace' }, 'S'));
+      } else {
+        // Green Dot (clean best L/D maneuvering speed)
+        const gdKt = Math.round(s.vs1 * 1.42);
+        const yGd = yOf(gdKt);
+        g.appendChild(el('circle', { cx: 39.2, cy: yGd.toFixed(1), r: 2.1, fill: 'none', stroke: '#4ade80', 'stroke-width': 1.2 }));
+      }
     }
   }
 
