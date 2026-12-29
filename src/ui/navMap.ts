@@ -40,6 +40,7 @@ export interface NavMapCallbacks {
   onRemoveWaypoint: (id: string) => void;
   onClearFlightPlan: () => void;
   onGenerateAndFileIfr: () => void;
+  onTuneIls?: (airport: AirportData, runway: RunwayData, end: RunwayEndData) => void;
 }
 
 interface ThresholdCandidate {
@@ -1096,6 +1097,11 @@ export class NavMapPanel {
         addItem(`🎯 Cíl: ${tag}`, ilsTxt, () => {
           this.callbacks.onSetDestinationThreshold(hit.airport, hit.runway, hit.end);
         });
+        if (hit.end.ils && this.callbacks.onTuneIls) {
+          addItem(`📡 Naladit ILS: ${tag}`, `${hit.end.ils.ident} ${hit.end.ils.freqMhz.toFixed(2)} MHz`, () => {
+            this.callbacks.onTuneIls?.(hit.airport, hit.runway, hit.end);
+          });
+        }
       }
 
       addItem(`🛬 Finále 5 NM: RWY ${best.end.ident}`, '3° sestup + cíl', () => {

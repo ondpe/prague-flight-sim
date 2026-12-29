@@ -40,7 +40,6 @@ export interface TopBarCallbacks {
 
 const ICO_PLANE = `<svg class="ui-ico" viewBox="0 0 24 24"><path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"/></svg>`;
 const ICO_PIN = `<svg class="ui-ico" viewBox="0 0 24 24"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>`;
-const ICO_ILS = `<svg class="ui-ico" viewBox="0 0 24 24"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5M19.1 4.9c3.9 3.9 3.9 10.2 0 14.1M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><circle cx="12" cy="12" r="2"/></svg>`;
 const ICO_MAP = `<svg class="ui-ico" viewBox="0 0 24 24"><polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21"/><line x1="9" y1="3" x2="9" y2="18"/><line x1="15" y1="6" x2="15" y2="21"/></svg>`;
 const ICO_WX = `<svg class="ui-ico" viewBox="0 0 24 24"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>`;
 const ICO_HUD = `<svg class="ui-ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/></svg>`;
@@ -75,7 +74,7 @@ export function buildTopBar(
   aircraftList: AircraftSpec[],
   presets: StartPreset[],
   airports: AirportData[],
-  ilsStations: IlsStation[],
+  _ilsStations: IlsStation[],
   initialWeather: WeatherState,
   callbacks: TopBarCallbacks,
 ): {
@@ -92,31 +91,10 @@ export function buildTopBar(
 } {
   const firstLabel = presets[0]?.label ?? 'Start';
   container.innerHTML = `
-    <div class="bar-group">
-      <button id="btn-hamburger" type="button" class="bar-btn icon-btn hamburger-btn" title="Menu — výběr letadla a ILS">☰</button>
-      <span class="brand" title="Simple Flight Sim 3D">Simple Flight Sim 3D</span>
-      <button id="btn-start" type="button" class="bar-btn start-btn" title="Místo startu — předvolby a vyhledávání všech prahů drah">
-        ${ICO_PIN}
-        <span id="btn-start-txt">${firstLabel}</span>
-        <span class="start-caret">▾</span>
-      </button>
-    </div>
-    <div class="bar-group">
-      <button id="btn-nav" class="bar-btn icon-btn" title="Navigační mapa [N]">${ICO_MAP}</button>
-      <button id="btn-ap" class="bar-btn ap-top-btn" title="Autopilot (HDG / ALT / ILS) [Z]">AP</button>
-      <button id="btn-simrate" class="bar-btn ap-top-btn simrate-btn" title="Rychlost simulace (1× / 2× / 4× / 8× / 16×) [Tab]">1×</button>
-      <button id="btn-weather" class="bar-btn wx-btn" title="Počasí, dohled, výkon a čas dne">${ICO_WX}<span id="btn-weather-txt">${initialWeather.level} · ${formatTime(initialWeather.timeHours)}</span></button>
-      <button id="btn-mobile" class="bar-btn icon-btn" title="Mobilní / gyroskopický kokpit">${ICO_MOBILE}</button>
-      <button id="btn-hud" class="bar-btn icon-btn" title="HUD displej [H]">${ICO_HUD}</button>
-      <button id="btn-autoyaw" class="bar-btn icon-btn active" title="Auto-koordinace směrovky">${ICO_YAW}</button>
-      <button id="btn-audio" class="bar-btn icon-btn active" title="Zvuk motoru [Shift+M]">${ICO_VOL_ON}</button>
-      <button id="btn-reset" class="bar-btn icon-btn" title="Reset pozice [Backspace]">${ICO_RESET}</button>
-      <button id="btn-fullscreen" class="bar-btn icon-btn" title="Celá obrazovka [Shift+F]">${ICO_FS_ENTER}</button>
-      <button id="btn-help" class="bar-btn icon-btn" title="Ovládání">${ICO_HELP}</button>
-    </div>
+    <button id="btn-hamburger" type="button" class="bar-btn icon-btn hamburger-btn" title="Menu — Simple Flight Sim 3D">☰</button>
   `;
 
-  // Mount overlays directly on document.body so #top-bar's backdrop-filter doesn't trap position:fixed
+  // Mount overlays directly on document.body so position:fixed is never trapped
   document.getElementById('hamburger-menu')?.remove();
   document.getElementById('pause-banner')?.remove();
   document.getElementById('help-modal')?.remove();
@@ -127,16 +105,45 @@ export function buildTopBar(
   hamburgerMenu.id = 'hamburger-menu';
   hamburgerMenu.className = 'hamburger-menu hidden';
   hamburgerMenu.innerHTML = `
+    <div class="hm-header">
+      <span class="brand" title="Simple Flight Sim 3D">Simple Flight Sim 3D</span>
+    </div>
+    <div class="hm-icon-grid">
+      <button id="btn-nav" type="button" class="bar-btn icon-btn" title="Navigační mapa [N]">${ICO_MAP}</button>
+      <button id="btn-ap" type="button" class="bar-btn ap-top-btn" title="Autopilot (HDG / ALT / NAV / ILS) [Z]">AP</button>
+      <button id="btn-simrate" type="button" class="bar-btn ap-top-btn simrate-btn" title="Rychlost simulace (1× / 2× / 4× / 8× / 16×) [Tab]">1×</button>
+      <button id="btn-hud" type="button" class="bar-btn icon-btn" title="HUD displej [H]">${ICO_HUD}</button>
+      <button id="btn-autoyaw" type="button" class="bar-btn icon-btn active" title="Auto-koordinace směrovky">${ICO_YAW}</button>
+      <button id="btn-audio" type="button" class="bar-btn icon-btn active" title="Zvuk motoru [Shift+M]">${ICO_VOL_ON}</button>
+      <button id="btn-mobile" type="button" class="bar-btn icon-btn" title="Mobilní / gyroskopický kokpit">${ICO_MOBILE}</button>
+      <button id="btn-fullscreen" type="button" class="bar-btn icon-btn" title="Celá obrazovka [Shift+F]">${ICO_FS_ENTER}</button>
+      <button id="btn-reset" type="button" class="bar-btn icon-btn" title="Reset pozice [Backspace]">${ICO_RESET}</button>
+      <button id="btn-help" type="button" class="bar-btn icon-btn" title="Ovládání">${ICO_HELP}</button>
+    </div>
     <div class="hm-row">
       <label class="hm-label" for="sel-aircraft">${ICO_PLANE} <span>Letadlo</span></label>
       <select id="sel-aircraft" class="hm-select"></select>
     </div>
     <div class="hm-row">
-      <label class="hm-label" for="sel-ils">${ICO_ILS} <span>Naladění ILS</span></label>
-      <select id="sel-ils" class="hm-select"></select>
+      <span class="hm-label">${ICO_PIN} <span>Místo startu</span></span>
+      <button id="btn-start" type="button" class="bar-btn start-btn hm-full-btn" title="Místo startu — předvolby a vyhledávání všech prahů drah">
+        <span id="btn-start-txt">${firstLabel}</span>
+        <span class="start-caret">▾</span>
+      </button>
+    </div>
+    <div class="hm-row">
+      <span class="hm-label">${ICO_WX} <span>Počasí, čas & výkon</span></span>
+      <button id="btn-weather" type="button" class="bar-btn wx-btn hm-full-btn" title="Počasí, dohled, výkon a čas dne">
+        ${ICO_WX}<span id="btn-weather-txt">${initialWeather.level} · ${formatTime(initialWeather.timeHours)}</span>
+      </button>
     </div>
   `;
   document.body.appendChild(hamburgerMenu);
+
+  const closeHamburger = () => {
+    hamburgerMenu.classList.add('hidden');
+    btnHamburger.classList.remove('active');
+  };
 
   const btnHamburger = container.querySelector('#btn-hamburger') as HTMLButtonElement;
   btnHamburger.addEventListener('click', (e) => {
@@ -152,8 +159,7 @@ export function buildTopBar(
       !hamburgerMenu.contains(e.target as Node) &&
       e.target !== btnHamburger
     ) {
-      hamburgerMenu.classList.add('hidden');
-      btnHamburger.classList.remove('active');
+      closeHamburger();
     }
   });
 
@@ -329,8 +335,8 @@ export function buildTopBar(
     callbacks.onAircraftChange(selAircraft.value);
   });
 
-  const btnStart = container.querySelector('#btn-start') as HTMLButtonElement;
-  const btnStartTxt = container.querySelector('#btn-start-txt') as HTMLElement;
+  const btnStart = hamburgerMenu.querySelector('#btn-start') as HTMLButtonElement;
+  const btnStartTxt = hamburgerMenu.querySelector('#btn-start-txt') as HTMLElement;
 
   const startModal = document.createElement('div');
   startModal.id = 'start-modal';
@@ -499,30 +505,15 @@ export function buildTopBar(
     }
   });
 
-  const selIls = hamburgerMenu.querySelector('#sel-ils') as HTMLSelectElement;
-  const offOpt = document.createElement('option');
-  offOpt.value = '';
-  offOpt.textContent = 'ILS vyp.';
-  selIls.appendChild(offOpt);
-  for (const s of ilsStations) {
-    const opt = document.createElement('option');
-    opt.value = s.id;
-    opt.textContent = s.label;
-    selIls.appendChild(opt);
-  }
-  selIls.addEventListener('change', () => {
-    selIls.blur();
-    callbacks.onIlsChange(selIls.value || null);
-  });
-
-  const btnNav = container.querySelector('#btn-nav') as HTMLButtonElement;
+  const btnNav = hamburgerMenu.querySelector('#btn-nav') as HTMLButtonElement;
   btnNav.addEventListener('click', () => {
     btnNav.blur();
+    closeHamburger();
     callbacks.onNavMapToggle();
   });
 
-  const btnWeather = container.querySelector('#btn-weather') as HTMLButtonElement;
-  const btnWeatherTxt = container.querySelector('#btn-weather-txt') as HTMLElement;
+  const btnWeather = hamburgerMenu.querySelector('#btn-weather') as HTMLButtonElement;
+  const btnWeatherTxt = hamburgerMenu.querySelector('#btn-weather-txt') as HTMLElement;
   const btnWeatherClose = weatherModal.querySelector('#btn-weather-close') as HTMLButtonElement;
   const btnLiveMetar = weatherModal.querySelector('#btn-live-metar') as HTMLButtonElement;
   const wxLiveStatus = weatherModal.querySelector('#wx-live-status') as HTMLElement;
@@ -687,26 +678,27 @@ export function buildTopBar(
     });
   });
 
-  const btnAp = container.querySelector('#btn-ap') as HTMLButtonElement;
+  const btnAp = hamburgerMenu.querySelector('#btn-ap') as HTMLButtonElement;
   btnAp.addEventListener('click', () => {
     btnAp.blur();
+    closeHamburger();
     callbacks.onApPanelToggle();
   });
 
-  const btnSimRate = container.querySelector('#btn-simrate') as HTMLButtonElement;
+  const btnSimRate = hamburgerMenu.querySelector('#btn-simrate') as HTMLButtonElement;
   btnSimRate.addEventListener('click', () => {
     btnSimRate.blur();
     callbacks.onSimRateCycle();
   });
 
-  const btnMobile = container.querySelector('#btn-mobile') as HTMLButtonElement;
+  const btnMobile = hamburgerMenu.querySelector('#btn-mobile') as HTMLButtonElement;
   btnMobile.addEventListener('click', () => {
     const on = callbacks.onMobileToggle();
     btnMobile.classList.toggle('active', on);
     btnMobile.blur();
   });
 
-  const btnHud = container.querySelector('#btn-hud') as HTMLButtonElement;
+  const btnHud = hamburgerMenu.querySelector('#btn-hud') as HTMLButtonElement;
   let hudOn = false;
   btnHud.addEventListener('click', () => {
     hudOn = !hudOn;
@@ -715,7 +707,7 @@ export function buildTopBar(
     callbacks.onHudToggle(hudOn);
   });
 
-  const btnAutoYaw = container.querySelector('#btn-autoyaw') as HTMLButtonElement;
+  const btnAutoYaw = hamburgerMenu.querySelector('#btn-autoyaw') as HTMLButtonElement;
   let autoYawOn = true;
   btnAutoYaw.addEventListener('click', () => {
     autoYawOn = !autoYawOn;
@@ -724,7 +716,7 @@ export function buildTopBar(
     callbacks.onAutoYawToggle(autoYawOn);
   });
 
-  const btnAudio = container.querySelector('#btn-audio') as HTMLButtonElement;
+  const btnAudio = hamburgerMenu.querySelector('#btn-audio') as HTMLButtonElement;
   btnAudio.addEventListener('click', () => {
     const on = callbacks.onAudioToggle();
     btnAudio.classList.toggle('active', on);
@@ -732,19 +724,20 @@ export function buildTopBar(
     btnAudio.blur();
   });
 
-  const btnReset = container.querySelector('#btn-reset') as HTMLButtonElement;
+  const btnReset = hamburgerMenu.querySelector('#btn-reset') as HTMLButtonElement;
   btnReset.addEventListener('click', () => {
     btnReset.blur();
+    closeHamburger();
     callbacks.onReset();
   });
 
-  const btnFullscreen = container.querySelector('#btn-fullscreen') as HTMLButtonElement;
+  const btnFullscreen = hamburgerMenu.querySelector('#btn-fullscreen') as HTMLButtonElement;
   const syncFullscreenBtn = () => {
     const doc = document as Document & { webkitFullscreenElement?: Element | null };
     const isFs = Boolean(doc.fullscreenElement || doc.webkitFullscreenElement);
     btnFullscreen.classList.toggle('active', isFs);
     btnFullscreen.innerHTML = isFs ? ICO_FS_EXIT : ICO_FS_ENTER;
-    btnFullscreen.title = isFs ? 'Ukončit celou obrazovku [Esc / F11]' : 'Celá obrazovka [F11]';
+    btnFullscreen.title = isFs ? 'Ukončit celou obrazovku [Esc / Shift+F]' : 'Celá obrazovka [Shift+F]';
   };
   btnFullscreen.addEventListener('click', () => {
     btnFullscreen.blur();
@@ -766,10 +759,11 @@ export function buildTopBar(
   document.addEventListener('webkitfullscreenchange', syncFullscreenBtn);
   syncFullscreenBtn();
 
-  const btnHelp = container.querySelector('#btn-help') as HTMLButtonElement;
+  const btnHelp = hamburgerMenu.querySelector('#btn-help') as HTMLButtonElement;
   const btnHelpClose = helpModal.querySelector('#btn-help-close') as HTMLButtonElement;
   const closeHelp = () => helpModal.classList.add('hidden');
   btnHelp.addEventListener('click', () => {
+    closeHamburger();
     helpModal.classList.toggle('hidden');
     btnHelp.blur();
   });
@@ -780,6 +774,7 @@ export function buildTopBar(
 
   window.addEventListener('keydown', (e) => {
     if (e.code === 'Escape') {
+      if (!hamburgerMenu.classList.contains('hidden')) closeHamburger();
       if (!helpModal.classList.contains('hidden')) closeHelp();
       if (!weatherModal.classList.contains('hidden')) closeWeather();
       if (!startModal.classList.contains('hidden')) closeStartModal();
@@ -790,8 +785,8 @@ export function buildTopBar(
     setStartLabel(label: string) {
       btnStartTxt.textContent = label;
     },
-    setIlsValue(id: string | null) {
-      selIls.value = id ?? '';
+    setIlsValue(_id: string | null) {
+      // ILS is tuned via the Navigation Map (runway click or IFR flight plan)
     },
     setPauseBanner(paused: boolean) {
       pauseBanner.classList.toggle('hidden', !paused);

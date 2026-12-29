@@ -208,20 +208,6 @@ export class InstrumentPanel {
       const ndWrap = document.createElement('div');
       ndWrap.className = 'glass-nd-wrap';
       ndWrap.appendChild(this.buildGlassNd());
-      if (this.onSkipWaypoint) {
-        const skipBtn = document.createElement('button');
-        skipBtn.type = 'button';
-        skipBtn.className = 'nd-skip-btn hidden';
-        skipBtn.title = 'Přeskočit aktivní waypoint';
-        skipBtn.textContent = 'SKIP ⏭';
-        skipBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          skipBtn.blur();
-          this.onSkipWaypoint?.();
-        });
-        ndWrap.appendChild(skipBtn);
-        this.ndSkipBtn = skipBtn;
-      }
       row.appendChild(ndWrap);
     } else {
       row.appendChild(this.buildAsi());
@@ -231,6 +217,24 @@ export class InstrumentPanel {
       row.appendChild(this.buildVsi());
     }
     this.container.appendChild(row);
+
+    if (this.onSkipWaypoint) {
+      const footer = document.createElement('div');
+      footer.className = 'panel-footer';
+      const skipBtn = document.createElement('button');
+      skipBtn.type = 'button';
+      skipBtn.className = 'nd-skip-btn hidden';
+      skipBtn.title = 'Přeskočit aktivní waypoint';
+      skipBtn.textContent = 'SKIP WP ⏭';
+      skipBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        skipBtn.blur();
+        this.onSkipWaypoint?.();
+      });
+      footer.appendChild(skipBtn);
+      this.container.appendChild(footer);
+      this.ndSkipBtn = skipBtn;
+    }
   }
 
   /** Clean frameless airliner Glass Cockpit PFD (200x200): FMA, Attitude Sphere, Scrolling IAS/ALT/HDG Tapes & ILS */
@@ -480,8 +484,9 @@ export class InstrumentPanel {
     windArrG.appendChild(el('polygon', { points: '0,6 -2.5,2 2.5,2', fill: '#4ade80' }));
     svg.appendChild(windArrG);
 
-    // Top-right Active Waypoint & DME
-    this.ndWpNameTxt = el('text', { x: 189, y: 17, fill: '#f0abfc', 'font-size': 7.8, 'font-weight': '700', 'text-anchor': 'end', 'font-family': 'monospace' }, 'NO FPL');
+    // Top-right Active Waypoint & DME (Airbus: white TO-WPT; Garmin: magenta active WPT)
+    const wpHeaderColor = this.cockpitMode === 'airbus' ? '#ffffff' : '#f0abfc';
+    this.ndWpNameTxt = el('text', { x: 189, y: 17, fill: wpHeaderColor, 'font-size': 7.8, 'font-weight': '700', 'text-anchor': 'end', 'font-family': 'monospace' }, 'NO FPL');
     svg.appendChild(this.ndWpNameTxt);
     this.ndWpDistTxt = el('text', { x: 189, y: 26, fill: '#4ade80', 'font-size': 7.2, 'text-anchor': 'end', 'font-family': 'monospace' }, '');
     svg.appendChild(this.ndWpDistTxt);
@@ -878,7 +883,12 @@ export class InstrumentPanel {
 
         // ND ARC Compass, HDG Bug, GS/TAS & Wind Arrow
         this.ndCompassG.setAttribute('transform', `rotate(${(-t.headingDeg).toFixed(1)} ${ND_CX} ${ND_CY})`);
-        this.ndHdgBugG?.setAttribute('transform', `rotate(${glassCtx.hdgBugDeg.toFixed(1)} ${ND_CX} ${ND_CY})`);
+        if (this.ndHdgBugG) {
+          this.ndHdgBugG.setAttribute('transform', `rotate(${glassCtx.hdgBugDeg.toFixed(1)} ${ND_CX} ${ND_CY})`);
+          const hideInManagedNav =
+            this.cockpitMode === 'airbus' && glassCtx.apEngaged && glassCtx.apLateralMode === 'NAV';
+          this.ndHdgBugG.setAttribute('display', hideInManagedNav ? 'none' : 'inline');
+        }
         if (this.ndHdgBoxTxt) this.ndHdgBoxTxt.textContent = hdgStr;
         if (this.ndGsTxt) this.ndGsTxt.textContent = `GS ${Math.round(t.gsKt)}  TAS ${Math.round(t.tasKt)}`;
         if (this.ndWindTxt) {
@@ -983,25 +993,49 @@ export class InstrumentPanel {
     }
   }
 
-  /** Render heading-up predictive flight-path trend curve + magenta flight plan route & T/D on the ARC ND */
+  /** Render heading-up predictive flight-path trend curve + authentic Airbus/Garmin route, HDG line & T/D on the ARC ND */
   private renderNdRoute(ctx: GlassNavContext, headingDeg: number, gsKt: number, turnRateDegS: number): void {
     const g = this.ndRouteG;
     if (!g) return;
     g.innerHTML = '';
+
+    const isAirbus = this.cockpitMode === 'airbus';
+    const isManagedNav = ctx.apEngaged && (ctx.apLateralMode === 'NAV' || ctx.apLateralMode === 'ILS');
 
     // Smoothly low-pass filter raw turn rate so turbulence never whips the 5/10/15m curve
     this.smoothTurnRateDegS += (turnRateDegS - this.smoothTurnRateDegS) * 0.14;
 
     const pxPerM = ND_ARC_R / (this.ndRangeNm * 1852);
 
-    // 0. Stabilized predictive flight-path trend vector (5 / 10 / 15 min intervals)
-    // On modern AP-equipped aircraft, reflects active AP lateral target (HDG / NAV / ILS):
-    // arcs smoothly onto the target heading and then continues straight along it.
+    // 0a. Airbus A320 Selected Heading (HDG) cyan dashed line from aircraft to compass arc
+    if (isAirbus && ctx.apEngaged && ctx.apLateralMode === 'HDG') {
+      const relHdgRad = (ctx.hdgBugDeg - headingDeg) * DEG_TO_RAD;
+      const hx = ND_CX + Math.sin(relHdgRad) * ND_ARC_R;
+      const hy = ND_CY - Math.cos(relHdgRad) * ND_ARC_R;
+      g.appendChild(
+        el('line', {
+          x1: ND_CX,
+          y1: ND_CY,
+          x2: hx.toFixed(1),
+          y2: hy.toFixed(1),
+          stroke: '#38bdf8',
+          'stroke-width': 1.25,
+          'stroke-dasharray': '5 3.5',
+          opacity: 0.9,
+        }),
+      );
+    }
+
+    // 0b. Stabilized predictive flight-path trend vector (5 / 10 / 15 min intervals)
+    // On Airbus: cyan guidance color so it never visually collides with the green flight plan.
+    // On Garmin: green trend curve distinct from magenta active / white upcoming legs.
     const gsMps = gsKt * KT_TO_MPS;
     if (gsMps > 8) {
       const stepSec = 300; // 5, 10, 15 min
       const totalSec = stepSec * 3;
       const maxTheta = Math.PI * 1.05;
+      const trendColor = isAirbus ? '#38bdf8' : '#4ade80';
+      const trendLblColor = isAirbus ? '#7dd3fc' : '#86efac';
 
       let apTargetHdgDeg: number | null = null;
       if (ctx.apEngaged) {
@@ -1063,10 +1097,10 @@ export class InstrumentPanel {
         el('path', {
           d: dPath,
           fill: 'none',
-          stroke: '#4ade80',
-          'stroke-width': 1.45,
-          'stroke-dasharray': '4 2.5',
-          opacity: 0.92,
+          stroke: trendColor,
+          'stroke-width': 1.25,
+          'stroke-dasharray': '2.5 2.5',
+          opacity: 0.85,
         }),
       );
 
@@ -1075,27 +1109,26 @@ export class InstrumentPanel {
         const tau = stepSec * m;
         const [tx, ty, theta] = samplePos(tau);
         if (tx < 10 || tx > 190 || ty < 32 || ty > 184) continue;
-        // Short perpendicular tick across the curved trend vector
         const nx = Math.cos(theta);
         const ny = Math.sin(theta);
         g.appendChild(
           el('line', {
-            x1: (tx - nx * 3.5).toFixed(1),
-            y1: (ty - ny * 3.5).toFixed(1),
-            x2: (tx + nx * 3.5).toFixed(1),
-            y2: (ty + ny * 3.5).toFixed(1),
-            stroke: '#4ade80',
-            'stroke-width': 1.3,
+            x1: (tx - nx * 3.2).toFixed(1),
+            y1: (ty - ny * 3.2).toFixed(1),
+            x2: (tx + nx * 3.2).toFixed(1),
+            y2: (ty + ny * 3.2).toFixed(1),
+            stroke: trendColor,
+            'stroke-width': 1.2,
           }),
         );
         const lbl = `${tau / 60}m`;
         const side = omega >= 0 ? 1 : -1;
         g.appendChild(
           el('text', {
-            x: (tx + side * 5.5).toFixed(1),
+            x: (tx + side * 5.2).toFixed(1),
             y: (ty + 2.2).toFixed(1),
-            fill: '#86efac',
-            'font-size': 6.0,
+            fill: trendLblColor,
+            'font-size': 5.8,
             'font-weight': '600',
             'text-anchor': side > 0 ? 'start' : 'end',
             'font-family': 'monospace',
@@ -1129,12 +1162,10 @@ export class InstrumentPanel {
       nodes.push({ x: wps[i].x, z: wps[i].z, passed: wps[i].passed, skipped: wps[i].skipped });
     }
 
-    const isAirbus = this.cockpitMode === 'airbus';
-    const isManagedNav = ctx.apEngaged && (ctx.apLateralMode === 'NAV' || ctx.apLateralMode === 'ILS');
     const originOffset = fpl.origin ? 1 : 0;
 
     // 1. Standard aviation route leg styling:
-    // - Airbus A320/A220: green active flight plan (solid in managed NAV, dashed in HDG/manual)
+    // - Airbus A320/A220: green active flight plan (solid in managed NAV/ILS, dashed in HDG/manual)
     // - Garmin G1000: bright magenta active leg, crisp white subsequent planned legs
     for (let i = 0; i < nodes.length - 1; i++) {
       const p0 = nodes[i];
@@ -1149,16 +1180,16 @@ export class InstrumentPanel {
       let width: number;
       let dash: string;
       if (p1.passed) {
-        stroke = 'rgba(148, 163, 184, 0.32)';
-        width = 1.0;
+        stroke = 'rgba(148, 163, 184, 0.28)';
+        width = 0.95;
         dash = '3 3';
       } else if (isAirbus) {
         stroke = '#22c55e';
-        width = isActiveLeg ? 2.1 : 1.7;
+        width = isActiveLeg ? 2.0 : 1.65;
         dash = isManagedNav ? 'none' : '5 3';
       } else {
         stroke = isActiveLeg ? '#ff4de6' : '#f1f5f9';
-        width = isActiveLeg ? 2.2 : 1.55;
+        width = isActiveLeg ? 2.1 : 1.5;
         dash = 'none';
       }
 
@@ -1175,8 +1206,8 @@ export class InstrumentPanel {
       );
     }
 
-    // 2. Direct-to guidance line from aircraft nose to active waypoint
-    if (activeIdx >= 0 && activeIdx < wps.length) {
+    // 2. Garmin direct-to guidance line from aircraft to active waypoint (omitted on Airbus where flight plan itself is authoritative)
+    if (!isAirbus && activeIdx >= 0 && activeIdx < wps.length) {
       const awp = wps[activeIdx];
       const [ax, ay] = toNd(awp.x, awp.z);
       g.appendChild(
@@ -1185,14 +1216,16 @@ export class InstrumentPanel {
           y1: ND_CY,
           x2: ax.toFixed(1),
           y2: ay.toFixed(1),
-          stroke: isAirbus ? '#4ade80' : '#ff4de6',
-          'stroke-width': 1.4,
+          stroke: '#ff4de6',
+          'stroke-width': 1.25,
           'stroke-dasharray': '4 3',
         }),
       );
     }
 
-    // 3. Top of Descent (T/D) amber marker along the route if in range
+    // 3. Top of Descent (T/D) marker along the route if in range
+    // Airbus A320: white downward hockey-stick pseudo-waypoint arrow + T/D
+    // Garmin G1000: amber TOD circle
     if (ctx.destination && ctx.cruiseAltFt) {
       const dest = ctx.destination;
       const appBaseFt = dest.elevationM * M_TO_FT + 3000;
@@ -1212,8 +1245,23 @@ export class InstrumentPanel {
             const tzW = pts[i][1] + (pts[i - 1][1] - pts[i][1]) * frac;
             const [tx, ty] = toNd(txW, tzW);
             if (tx >= 8 && tx <= 192 && ty >= 32 && ty <= 184) {
-              g.appendChild(el('circle', { cx: tx.toFixed(1), cy: ty.toFixed(1), r: 3.2, fill: '#030712', stroke: '#fbbf24', 'stroke-width': 1.4 }));
-              g.appendChild(el('text', { x: (tx + 5).toFixed(1), y: (ty + 2.5).toFixed(1), fill: '#fbbf24', 'font-size': 6.6, 'font-weight': '700', 'font-family': 'monospace' }, 'T/D'));
+              if (isAirbus) {
+                // Airbus white downward hockey-stick arrow
+                g.appendChild(
+                  el('path', {
+                    d: `M ${(tx - 5).toFixed(1)} ${(ty - 2).toFixed(1)} L ${tx.toFixed(1)} ${(ty - 2).toFixed(1)} L ${(tx + 4).toFixed(1)} ${(ty + 3).toFixed(1)} M ${(tx + 1.2).toFixed(1)} ${(ty + 3).toFixed(1)} L ${(tx + 4).toFixed(1)} ${(ty + 3).toFixed(1)} L ${(tx + 4).toFixed(1)} ${(ty + 0.2).toFixed(1)}`,
+                    fill: 'none',
+                    stroke: '#ffffff',
+                    'stroke-width': 1.35,
+                    'stroke-linecap': 'round',
+                    'stroke-linejoin': 'round',
+                  }),
+                );
+                g.appendChild(el('text', { x: (tx + 6).toFixed(1), y: (ty + 2.5).toFixed(1), fill: '#ffffff', 'font-size': 6.4, 'font-weight': '700', 'font-family': 'monospace' }, 'T/D'));
+              } else {
+                g.appendChild(el('circle', { cx: tx.toFixed(1), cy: ty.toFixed(1), r: 3.2, fill: '#030712', stroke: '#fbbf24', 'stroke-width': 1.4 }));
+                g.appendChild(el('text', { x: (tx + 5).toFixed(1), y: (ty + 2.5).toFixed(1), fill: '#fbbf24', 'font-size': 6.4, 'font-weight': '700', 'font-family': 'monospace' }, 'TOD'));
+              }
             }
             break;
           }
@@ -1223,24 +1271,42 @@ export class InstrumentPanel {
     }
 
     // 4. Waypoint diamonds / destination rings & labels
+    // Airbus A320: WHITE active TO waypoint, GREEN subsequent planned waypoints
+    // Garmin G1000: MAGENTA active waypoint, WHITE subsequent waypoints
     for (let i = 0; i < wps.length; i++) {
       const wp = wps[i];
       if (wp.skipped) continue;
       const [sx, sy] = toNd(wp.x, wp.z);
       if (sx < 6 || sx > 194 || sy < 30 || sy > 186) continue;
       const isActive = i === activeIdx;
-      const color = isActive ? '#ff52e5' : wp.passed ? '#64748b' : '#f0abfc';
+
+      let strokeColor: string;
+      let fillColor: string;
+      let labelColor: string;
+      if (wp.passed) {
+        strokeColor = '#64748b';
+        fillColor = '#030712';
+        labelColor = '#64748b';
+      } else if (isAirbus) {
+        strokeColor = isActive ? '#ffffff' : '#22c55e';
+        fillColor = '#030712';
+        labelColor = isActive ? '#ffffff' : '#4ade80';
+      } else {
+        strokeColor = isActive ? '#ff52e5' : '#f1f5f9';
+        fillColor = isActive ? '#ff52e5' : '#030712';
+        labelColor = isActive ? '#ffffff' : '#e2e8f0';
+      }
 
       if (wp.destination) {
-        g.appendChild(el('circle', { cx: sx.toFixed(1), cy: sy.toFixed(1), r: isActive ? 4.2 : 3.4, fill: 'none', stroke: color, 'stroke-width': 1.5 }));
+        g.appendChild(el('circle', { cx: sx.toFixed(1), cy: sy.toFixed(1), r: isActive ? 4.2 : 3.4, fill: 'none', stroke: strokeColor, 'stroke-width': 1.5 }));
       } else {
         const r = isActive ? 3.8 : 3.0;
         g.appendChild(
           el('polygon', {
             points: `${sx.toFixed(1)},${(sy - r).toFixed(1)} ${(sx + r).toFixed(1)},${sy.toFixed(1)} ${sx.toFixed(1)},${(sy + r).toFixed(1)} ${(sx - r).toFixed(1)},${sy.toFixed(1)}`,
-            fill: isActive ? '#ff52e5' : '#030712',
-            stroke: color,
-            'stroke-width': 1.3,
+            fill: fillColor,
+            stroke: strokeColor,
+            'stroke-width': 1.35,
           }),
         );
       }
@@ -1250,7 +1316,7 @@ export class InstrumentPanel {
         el('text', {
           x: (sx + 5.5).toFixed(1),
           y: (sy + 2.4).toFixed(1),
-          fill: isActive ? '#ffffff' : color,
+          fill: labelColor,
           'font-size': 6.6,
           'font-weight': isActive ? '700' : '600',
           'font-family': 'monospace',

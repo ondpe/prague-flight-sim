@@ -599,6 +599,14 @@ async function bootstrap(): Promise<void> {
     onSetDestinationThreshold: (airport, runway, end) => {
       setDestinationFromThreshold(airport, runway, end);
     },
+    onTuneIls: (airport, _runway, end) => {
+      if (!end.ils) return;
+      const station = ilsStations.find((s) => s.icao === airport.icao && s.runwayIdent === end.ident);
+      if (station) {
+        activeIls = station;
+        apPanel?.sync();
+      }
+    },
     onTeleportFinal: (airport, runway, end) => {
       setDestinationFromThreshold(airport, runway, end);
       const rad = end.headingDeg * DEG_TO_RAD;
