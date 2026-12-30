@@ -237,7 +237,7 @@ export class DynamicCzechBuildingsStreamer {
       blending: THREE.AdditiveBlending,
     });
 
-    // Soft warm yellow-white ground-level light spill around city buildings at night
+    // Hollow warm yellow-white perimeter light spill around city buildings at night (strictly outside roof/footprint)
     const gCanvas = document.createElement('canvas');
     gCanvas.width = 64;
     gCanvas.height = 64;
@@ -245,17 +245,24 @@ export class DynamicCzechBuildingsStreamer {
     const gImg = gg.createImageData(64, 64);
     for (let y = 0; y < 64; y++) {
       for (let x = 0; x < 64; x++) {
-        const r = Math.hypot((x + 0.5 - 32) / 32, (y + 0.5 - 32) / 32);
+        const dx = (x + 0.5 - 32) / 32;
+        const dy = (y + 0.5 - 32) / 32;
+        // Blend Euclidean & rounded-box distance so the hollow interior matches building walls cleanly
+        const rCirc = Math.hypot(dx, dy);
+        const rBox = Math.max(Math.abs(dx), Math.abs(dy));
+        const r = rCirc * 0.55 + rBox * 0.45;
         const idx = (y * 64 + x) * 4;
-        if (r >= 1) {
+        if (r <= 0.34 || r >= 1.0) {
           gImg.data[idx + 3] = 0;
           continue;
         }
-        const a = Math.exp(-r * r * 4.6) * Math.pow(1 - r, 1.5);
+        const innerFade = Math.min(1, (r - 0.34) / 0.14);
+        const outerFade = Math.exp(-Math.pow((r - 0.46) * 3.1, 2)) * Math.pow(1 - r, 1.35);
+        const a = innerFade * outerFade;
         gImg.data[idx] = 255;
-        gImg.data[idx + 1] = 238;
-        gImg.data[idx + 2] = 198;
-        gImg.data[idx + 3] = Math.round(a * 255);
+        gImg.data[idx + 1] = 236;
+        gImg.data[idx + 2] = 190;
+        gImg.data[idx + 3] = Math.round(Math.min(1, a * 1.15) * 255);
       }
     }
     gg.putImageData(gImg, 0, 0);
@@ -263,14 +270,14 @@ export class DynamicCzechBuildingsStreamer {
     groundGlowTex.needsUpdate = true;
     this.groundGlowMat = new THREE.MeshBasicMaterial({
       map: groundGlowTex,
-      color: '#fff1cc',
+      color: '#ffefbf',
       transparent: true,
       opacity: 0,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
       polygonOffset: true,
-      polygonOffsetFactor: -6,
-      polygonOffsetUnits: -6,
+      polygonOffsetFactor: -1.5,
+      polygonOffsetUnits: -1.5,
     });
 
     this.group.add(this.infraGroup);
@@ -291,7 +298,7 @@ export class DynamicCzechBuildingsStreamer {
     this.groundGlowGroup.visible = showGlow;
     if (showGlow) {
       const alpha = Math.min(1, (nf - 0.06) / 0.38);
-      this.groundGlowMat.opacity = 0.14 * alpha;
+      this.groundGlowMat.opacity = 0.24 * alpha;
     }
   }
 
@@ -794,9 +801,9 @@ export class DynamicCzechBuildingsStreamer {
           groundGlow = new THREE.InstancedMesh(this.groundGlowGeo, this.groundGlowMat, glowCandidates.length);
           for (let k = 0; k < glowCandidates.length; k++) {
             const b = glowCandidates[k];
-            const sx = Math.min(130, b.w * 2.25 + 18);
-            const sz = Math.min(130, b.d * 2.25 + 18);
-            this.dummy.position.set(b.cx, b.baseY + 0.68, b.cz);
+            const sx = Math.min(145, b.w * 2.55 + 22);
+            const sz = Math.min(145, b.d * 2.55 + 22);
+            this.dummy.position.set(b.cx, b.minGroundY + 0.55, b.cz);
             this.dummy.rotation.set(0, -b.yaw, 0);
             this.dummy.scale.set(sx, 1, sz);
             this.dummy.updateMatrix();
