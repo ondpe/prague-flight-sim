@@ -221,18 +221,18 @@ export class NightWorldSystem {
     this.gridH = Math.ceil((terrain.meta.halfSizeZ * 2) / URBAN_GRID_CELL_M) + 2;
     this.urbanMask = new Uint8Array(this.gridW * this.gridH);
 
-    // Calm, steady pinpoint street lamps with gentle atmospheric scatter (~15 km visibility)
-    this.lampMat = createLightShaderMaterial(pixelRatio, 2.2, 8.5, 0.30, 22.0, 290.0, LIGHT_FRAGMENT_SHADER, 15000.0);
-    // Wide, gentle yellow-white atmospheric mist glow over cities, towns & villages (~68 km horizon glow)
+    // Warm, crisp street lamps along urban arteries & settlements (~28 km aerial visibility)
+    this.lampMat = createLightShaderMaterial(pixelRatio, 2.3, 9.5, 0.72, 22.0, 330.0, LIGHT_FRAGMENT_SHADER, 28000.0);
+    // Wide, warm golden-amber atmospheric mist glow over cities, towns & villages (~72 km horizon glow)
     this.cityGlowMat = createLightShaderMaterial(
       pixelRatio,
       18.0,
-      195.0,
-      0.088,
+      205.0,
+      0.125,
       1.0,
-      780.0,
+      820.0,
       CITY_GLOW_FRAGMENT_SHADER,
-      68000.0,
+      72000.0,
     );
     // Crisp moving headlights & taillights on roads (~8.5 km visibility)
     this.carMat = createLightShaderMaterial(pixelRatio, 1.9, 11.5, 0.82, 24.0, 340.0, LIGHT_FRAGMENT_SHADER, 8500.0);
@@ -641,7 +641,7 @@ export class NightWorldSystem {
       if (rd.c !== 'l') {
         this.indexRoadPath(rd.c, rd.p, tileKey);
       }
-      const spacing = rd.c === 'm' || rd.c === 't' ? 130 : rd.c === 'p' ? 120 : rd.c === 's' ? 110 : 100;
+      const spacing = rd.c === 'm' || rd.c === 't' ? 56 : rd.c === 'p' ? 52 : rd.c === 's' ? 52 : 56;
       const sideOffset = rd.c === 'm' ? 15 : rd.c === 't' ? 12 : rd.c === 'p' ? 9 : rd.c === 's' ? 7 : 5.5;
       this.appendRoadLampsToBucket(rd.p, spacing, sideOffset, (x, z) => this.isNearUrban(x, z), (x, y, z, r, g, b, sz) => {
         pos.push(x, y, z);

@@ -273,7 +273,7 @@ export class DynamicCzechBuildingsStreamer {
     groundGlowTex.needsUpdate = true;
     this.groundGlowMat = new THREE.MeshBasicMaterial({
       map: groundGlowTex,
-      color: '#ffefbf',
+      color: '#ffdb82',
       transparent: true,
       opacity: 0,
       depthWrite: false,
@@ -293,9 +293,9 @@ export class DynamicCzechBuildingsStreamer {
           float dist = max(1.0, -mvPos.z);
           gl_Position = projectionMatrix * mvPos;
           float dNorm = clamp(dist / uMaxRange, 0.0, 1.0);
-          float px = (920.0 * uPixelRatio) / dist;
-          gl_PointSize = clamp(px, 2.0 * uPixelRatio, 8.5 * uPixelRatio) * (1.0 - 0.35 * dNorm);
-          vDistFade = pow(1.0 - dNorm, 1.85);
+          float px = (1080.0 * uPixelRatio) / dist;
+          gl_PointSize = clamp(px, 2.2 * uPixelRatio, 9.2 * uPixelRatio) * (1.0 - 0.30 * dNorm);
+          vDistFade = pow(1.0 - dNorm, 1.65);
         }
       `,
       fragmentShader: /* glsl */ `
@@ -306,17 +306,17 @@ export class DynamicCzechBuildingsStreamer {
           float r2 = dot(p, p);
           if (r2 > 0.25) discard;
           float r = sqrt(r2) * 2.0;
-          float core = exp(-r * r * 20.0);
-          float scatter = exp(-r * r * 4.0) * 0.26 * pow(max(0.0, 1.0 - r), 1.7);
-          float a = (core * 0.88 + scatter) * uOpacity * vDistFade;
+          float core = exp(-r * r * 18.0);
+          float scatter = exp(-r * r * 3.6) * 0.34 * pow(max(0.0, 1.0 - r), 1.6);
+          float a = (core * 0.92 + scatter) * uOpacity * vDistFade;
           if (a <= 0.004) discard;
-          vec3 col = mix(vec3(1.0, 0.86, 0.56), vec3(1.0, 0.97, 0.88), core * 0.45);
+          vec3 col = mix(vec3(1.0, 0.72, 0.30), vec3(1.0, 0.96, 0.80), core * 0.48);
           gl_FragColor = vec4(col * a, a);
         }
       `,
       uniforms: {
         uPixelRatio: { value: dpr },
-        uMaxRange: { value: 9000.0 },
+        uMaxRange: { value: 18000.0 },
         uOpacity: { value: 0.0 },
       },
       transparent: true,
@@ -340,13 +340,13 @@ export class DynamicCzechBuildingsStreamer {
     this.beaconMat.uniforms.uNightFactor.value = nf;
     this.beaconMat.uniforms.uOpacity.value = (0.34 + nf * 0.64) * pulse;
 
-    const showGlow = nf > 0.06 && this.buildingGroup.visible;
+    const showGlow = nf > 0.05;
     this.groundGlowGroup.visible = showGlow;
-    this.streetLampGroup.visible = nf > 0.06;
-    if (nf > 0.06) {
-      const alpha = Math.min(1, (nf - 0.06) / 0.38);
-      this.groundGlowMat.opacity = 0.24 * alpha;
-      this.streetLampMat.uniforms.uOpacity.value = 0.72 * alpha;
+    this.streetLampGroup.visible = showGlow;
+    if (showGlow) {
+      const alpha = Math.min(1, (nf - 0.05) / 0.34);
+      this.groundGlowMat.opacity = 0.56 * alpha;
+      this.streetLampMat.uniforms.uOpacity.value = 0.94 * alpha;
     }
   }
 
@@ -495,7 +495,7 @@ export class DynamicCzechBuildingsStreamer {
       const showBuildings = this.mode !== 'off' && this.adaptiveDensity > 0.02;
       this.buildingGroup.visible = showBuildings;
       this.beaconGroup.visible = showBuildings;
-      this.groundGlowGroup.visible = showBuildings && this.currentNightFactor > 0.06;
+      this.groundGlowGroup.visible = this.currentNightFactor > 0.05;
       const maxBldgDist = Math.min(this.adaptiveRadiusM, Math.max(6000, effectiveVisibilityM * 1.05));
       const maxInfraDist = Math.min(this.maxInfraRadiusM, Math.max(6000, effectiveVisibilityM * 1.05));
 
@@ -515,7 +515,7 @@ export class DynamicCzechBuildingsStreamer {
           tile.beacons.visible = showBuildings && dist <= maxBldgDist;
         }
         if (tile.groundGlow) {
-          tile.groundGlow.visible = showBuildings && dist <= maxBldgDist;
+          tile.groundGlow.visible = dist <= maxInfraDist;
         }
 
         if (!tile.mesh) continue;
@@ -844,11 +844,11 @@ export class DynamicCzechBuildingsStreamer {
           this.beaconGroup.add(beacons);
         }
 
-        // Subtle warm ground-level light spill around prominent urban buildings at night (max 55 per tile)
+        // Warm ground-level perimeter light spill around urban buildings at night (max 150 per tile)
         const glowCandidates: RawBldg[] = [];
-        for (let k = 0; k < keptCount && glowCandidates.length < 55; k++) {
+        for (let k = 0; k < keptCount && glowCandidates.length < 150; k++) {
           const b = rawBuildings[k];
-          if (b.w * b.d >= 180 || b.h >= 11) {
+          if (b.w * b.d >= 90 || b.h >= 8) {
             glowCandidates.push(b);
           }
         }
@@ -856,8 +856,8 @@ export class DynamicCzechBuildingsStreamer {
           groundGlow = new THREE.InstancedMesh(this.groundGlowGeo, this.groundGlowMat, glowCandidates.length);
           for (let k = 0; k < glowCandidates.length; k++) {
             const b = glowCandidates[k];
-            const sx = Math.min(145, b.w * 2.55 + 22);
-            const sz = Math.min(145, b.d * 2.55 + 22);
+            const sx = Math.min(155, b.w * 2.75 + 26);
+            const sz = Math.min(155, b.d * 2.75 + 26);
             this.dummy.position.set(b.cx, b.minGroundY + 0.55, b.cz);
             this.dummy.rotation.set(0, -b.yaw, 0);
             this.dummy.scale.set(sx, 1, sz);
@@ -931,11 +931,11 @@ export class DynamicCzechBuildingsStreamer {
             if (isMinor) {
               appendSmoothRibbon(flat, 3.1, (x, z) => sampleH(x, z) + 0.54, minorPos, 0, 10, 95);
               // Paired streetlamps on both sides of built-up residential/city streets at street-pole height
-              if (isBuiltUpTile && streetLampCoords.length < 1440) {
-                const spacingM = 46;
+              if (isBuiltUpTile && streetLampCoords.length < 2400) {
+                const spacingM = 34;
                 const sideOffM = 4.8;
                 let carry = spacingM * 0.45;
-                for (let s = 0; s < flat.length - 2 && streetLampCoords.length < 1440; s += 2) {
+                for (let s = 0; s < flat.length - 2 && streetLampCoords.length < 2400; s += 2) {
                   const ax = flat[s];
                   const az = flat[s + 1];
                   const bx = flat[s + 2];
@@ -947,7 +947,7 @@ export class DynamicCzechBuildingsStreamer {
                   const nx = -dz / segLen;
                   const nz = dx / segLen;
                   let d = carry;
-                  while (d <= segLen && streetLampCoords.length < 1440) {
+                  while (d <= segLen && streetLampCoords.length < 2400) {
                     const t = d / segLen;
                     const px = ax + dx * t;
                     const pz = az + dz * t;
