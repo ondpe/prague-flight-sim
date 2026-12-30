@@ -366,6 +366,13 @@ body.mobile-mode .start-item {
   }
 }
 
+.instrument-panel-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+}
+
 .dial-row {
   display: flex;
   align-items: center;
@@ -375,23 +382,29 @@ body.mobile-mode .start-item {
   background: rgba(10, 15, 22, 0.62);
   backdrop-filter: blur(6px);
   border: 1px solid rgba(148, 163, 184, 0.22);
+  pointer-events: auto;
+  cursor: grab;
+}
+
+.dial-row:active {
+  cursor: grabbing;
 }
 
 .dial-svg {
-  width: 110px;
-  height: 110px;
+  width: 126px;
+  height: 126px;
   display: block;
 }
 
 .dial-row.has-glass {
   align-items: center;
-  gap: clamp(6px, 0.9vw, 12px);
-  padding: clamp(5px, 0.8vh, 9px) clamp(8px, 1.1vw, 14px);
+  gap: clamp(8px, 1.0vw, 14px);
+  padding: clamp(6px, 0.9vh, 10px) clamp(10px, 1.2vw, 16px);
 }
 
 .dial-row.analog-only .dial-svg {
-  width: clamp(68px, 11.5vh, 108px);
-  height: clamp(68px, 11.5vh, 108px);
+  width: clamp(82px, 13.5vh, 128px);
+  height: clamp(82px, 13.5vh, 128px);
 }
 
 .glass-nd-wrap {
@@ -401,8 +414,8 @@ body.mobile-mode .start-item {
 
 .glass-pfd-svg,
 .glass-nd-svg {
-  width: clamp(162px, 24.5vh, 268px);
-  height: clamp(162px, 24.5vh, 268px);
+  width: clamp(195px, 29.5vh, 325px);
+  height: clamp(195px, 29.5vh, 325px);
   display: block;
   flex-shrink: 0;
 }
@@ -1680,15 +1693,17 @@ body.mobile-mode .ap-step {
   stroke: #f08a82 !important;
 }
 
-/* Compact floating COM1 Radio & ATC text panel (top-right, visible even with Nav map open) */
+/* Compact floating COM1 Radio & ATC text panel (default: bottom-left below AP panel) */
 .atc-panel {
   position: fixed;
-  top: 52px;
-  right: 12px;
-  left: auto;
-  bottom: auto;
+  left: 12px;
+  bottom: 14px;
+  top: auto;
+  right: auto;
   z-index: 38;
   width: min(335px, calc(100vw - 24px));
+  display: flex;
+  flex-direction: column;
   background: rgba(10, 15, 24, 0.84);
   border: 1px solid rgba(148, 163, 184, 0.3);
   border-radius: 10px;
@@ -1706,6 +1721,67 @@ body.mobile-mode .ap-step {
   background: rgba(15, 23, 36, 0.85);
   border-bottom: 1px solid rgba(148, 163, 184, 0.2);
   font-size: 11px;
+  cursor: grab;
+  user-select: none;
+}
+
+.atc-head:active {
+  cursor: grabbing;
+}
+
+/* Unified drag & corner resize handles for all floating UI panels */
+.ui-floating-panel {
+  touch-action: none;
+}
+
+.ui-drag-handle {
+  user-select: none;
+}
+
+.ui-resize-handle {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 14px;
+  height: 14px;
+  cursor: nwse-resize;
+  pointer-events: auto;
+  z-index: 8;
+  opacity: 0.42;
+  transition: opacity 0.15s ease;
+  background: linear-gradient(
+    135deg,
+    transparent 38%,
+    rgba(148, 163, 184, 0.7) 38%,
+    rgba(148, 163, 184, 0.7) 50%,
+    transparent 50%,
+    transparent 68%,
+    rgba(148, 163, 184, 0.85) 68%,
+    rgba(148, 163, 184, 0.85) 80%,
+    transparent 80%
+  );
+  border-bottom-right-radius: 6px;
+}
+
+.ui-floating-panel:hover > .ui-resize-handle,
+.ui-resize-handle:hover {
+  opacity: 0.95;
+}
+
+.hm-divider {
+  height: 1px;
+  background: rgba(148, 163, 184, 0.2);
+  margin: 2px 0;
+}
+
+.hm-reset-ui-btn {
+  color: #cbd5e1;
+  font-size: 12px;
+}
+
+.hm-reset-ui-btn small {
+  color: #94a3b8;
+  font-size: 10.5px;
 }
 
 .atc-tag {

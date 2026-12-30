@@ -1,4 +1,5 @@
 import type { AutopilotController } from '../nav/autopilot';
+import { makeFloatingPanel } from './floatingPanel';
 import type { ActiveNavLeg } from '../nav/flightPlan';
 import type { AircraftTelemetry } from '../physics/fdm';
 import type { IlsStation } from '../world/types';
@@ -101,6 +102,13 @@ export class AutopilotPanel {
     this.btnConfirm = this.el.querySelector('#ap-confirm') as HTMLButtonElement;
 
     this.bindUi();
+    makeFloatingPanel({
+      id: 'ap-panel',
+      el: this.el,
+      resizeMode: 'scale',
+      minScale: 0.72,
+      maxScale: 1.45,
+    });
     this.sync();
   }
 

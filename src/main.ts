@@ -26,6 +26,7 @@ import { AutopilotPanel } from './ui/autopilotUi';
 import { FlightHud } from './ui/hud';
 import { InstrumentPanel } from './ui/instruments';
 import { buildTopBar, type StartPreset } from './ui/menu';
+import { resetAllFloatingPanels } from './ui/floatingPanel';
 import { NavMapPanel } from './ui/navMap';
 import { buildAirportsWorld } from './world/airportMesh';
 import { DynamicCzechBuildingsStreamer } from './world/dynamicBuildings';
@@ -831,6 +832,7 @@ async function bootstrap(): Promise<void> {
     onApPanelToggle: () => apPanel.toggleOpen(),
     onSimRateCycle: cycleSimRate,
     onPauseToggle: togglePause,
+    onResetUiLayout: () => resetAllFloatingPanels(),
   });
 
   apPanel = new AutopilotPanel(autopilot, {

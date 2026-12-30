@@ -1,4 +1,5 @@
 import type { AtcSnapshot, AtcSystem } from '../nav/atc';
+import { makeFloatingPanel } from './floatingPanel';
 
 export interface AtcPanelCallbacks {
   onConfirm: () => void;
@@ -68,6 +69,18 @@ export class AtcPanel {
       this.collapsed = !this.collapsed;
       this.bodyEl.classList.toggle('hidden', this.collapsed);
       this.btnToggle.textContent = this.collapsed ? '▸' : '▾';
+    });
+
+    const headEl = this.el.querySelector('.atc-head') as HTMLElement;
+    makeFloatingPanel({
+      id: 'atc-panel',
+      el: this.el,
+      dragHandle: headEl,
+      resizeMode: 'box',
+      minWidth: 250,
+      maxWidth: 640,
+      minHeight: 74,
+      maxHeight: 520,
     });
 
     this.render(this.atc.getSnapshot());

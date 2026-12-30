@@ -4,6 +4,7 @@ import type { IlsReading } from '../nav/ils';
 import type { AircraftTelemetry, ControlInputs } from '../physics/fdm';
 import { DEG_TO_RAD, KT_TO_MPS, M_TO_FT, M_TO_NM, RAD_TO_DEG } from '../physics/atmosphere';
 import type { FlightDestination, FlightPlanSnapshot, IlsStation } from '../world/types';
+import { makeFloatingPanel } from './floatingPanel';
 
 export interface GlassNavContext {
   acX: number;
@@ -125,11 +126,24 @@ export class InstrumentPanel {
   private ndSkipBtn: HTMLButtonElement | null = null;
   private lastRouteRedrawMs = 0;
 
+  private readonly contentEl: HTMLElement;
+
   constructor(container: HTMLElement, spec: AircraftSpec, onSkipWaypoint?: () => void) {
     this.container = container;
     this.spec = spec;
     this.onSkipWaypoint = onSkipWaypoint;
+    this.container.innerHTML = '';
+    this.contentEl = document.createElement('div');
+    this.contentEl.className = 'instrument-panel-inner';
+    this.container.appendChild(this.contentEl);
     this.render();
+    makeFloatingPanel({
+      id: 'instrument-panel',
+      el: this.container,
+      resizeMode: 'scale',
+      minScale: 0.65,
+      maxScale: 1.75,
+    });
   }
 
   get ndRangeNm(): number {
@@ -176,7 +190,7 @@ export class InstrumentPanel {
   }
 
   private render(): void {
-    this.container.innerHTML = '';
+    this.contentEl.innerHTML = '';
     this.cockpitMode = this.detectCockpitMode(this.spec);
     this.hasGlass = this.cockpitMode !== 'analog';
 
@@ -203,7 +217,7 @@ export class InstrumentPanel {
     const status = document.createElement('div');
     status.className = 'status-strip';
     this.statusEl = status;
-    this.container.appendChild(status);
+    this.contentEl.appendChild(status);
 
     const row = document.createElement('div');
     row.className = this.hasGlass ? `dial-row has-glass glass-${this.cockpitMode}` : 'dial-row analog-only';
@@ -221,7 +235,7 @@ export class InstrumentPanel {
       row.appendChild(this.buildHeading());
       row.appendChild(this.buildVsi());
     }
-    this.container.appendChild(row);
+    this.contentEl.appendChild(row);
 
     if (this.onSkipWaypoint) {
       const footer = document.createElement('div');
@@ -237,7 +251,7 @@ export class InstrumentPanel {
         this.onSkipWaypoint?.();
       });
       footer.appendChild(skipBtn);
-      this.container.appendChild(footer);
+      this.contentEl.appendChild(footer);
       this.ndSkipBtn = skipBtn;
     }
   }
