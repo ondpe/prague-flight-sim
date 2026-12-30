@@ -430,8 +430,8 @@ function sampleTaxiwayLights(
 ): void {
   if (pts.length < 4) return;
   const edgeOff = widthM * 0.5 + 1.1;
-  const edgeStep = 42;
-  const centerStep = 20;
+  const edgeStep = 20;
+  const centerStep = 12;
   let edgeAccum = edgeStep * 0.5;
   let centerAccum = centerStep * 0.5;
 
@@ -456,8 +456,8 @@ function sampleTaxiwayLights(
     while (d < segLen) {
       const px = x0 + ux * d;
       const pz = z0 + uz * d;
-      blueEdgeOut.push(px + rx * edgeOff, elevY + 0.22, pz + rz * edgeOff);
-      blueEdgeOut.push(px - rx * edgeOff, elevY + 0.22, pz - rz * edgeOff);
+      blueEdgeOut.push(px + rx * edgeOff, elevY + 0.28, pz + rz * edgeOff);
+      blueEdgeOut.push(px - rx * edgeOff, elevY + 0.28, pz - rz * edgeOff);
       d += edgeStep;
     }
     edgeAccum = d - segLen;
@@ -465,7 +465,7 @@ function sampleTaxiwayLights(
     // Green inset taxiway centerline lights (ICAO standard green)
     let dc = centerAccum;
     while (dc < segLen) {
-      greenCenterOut.push(x0 + ux * dc, elevY + 0.16, z0 + uz * dc);
+      greenCenterOut.push(x0 + ux * dc, elevY + 0.24, z0 + uz * dc);
       dc += centerStep;
     }
     centerAccum = dc - segLen;
@@ -617,17 +617,18 @@ export function buildAirportsWorld(
   const alsStanchionMat = new THREE.MeshLambertMaterial({ color: '#94a3b8', flatShading: true });
 
   // Realistic runway & approach lamps with distance-based attenuation & gentle atmospheric glow
-  const rwyGreenMat = makeAirportLightMat('#34f57a', 1250, 2.8, 15.0, 0.88, 0.28, 14000);
+  const rwyGreenMat = makeAirportLightMat('#18f56a', 1250, 2.8, 15.0, 0.90, 0.28, 14000);
   const rwyRedMat = makeAirportLightMat('#ff3b30', 1250, 2.8, 15.0, 0.88, 0.28, 14000);
-  const rwyEdgeMat = makeAirportLightMat('#ffe9b3', 1150, 2.6, 14.0, 0.85, 0.26, 14000);
-  const rwyCenterMat = makeAirportLightMat('#f8fafc', 820, 2.2, 10.0, 0.80, 0.22, 7500);
+  const rwyEdgeMat = makeAirportLightMat('#ffe4ad', 1180, 2.7, 14.5, 0.88, 0.28, 14500);
+  const rwyCenterMat = makeAirportLightMat('#ffebd0', 980, 2.4, 12.5, 0.88, 0.26, 12500);
+  const rwyTdzMat = makeAirportLightMat('#ffe2b0', 900, 2.2, 11.5, 0.86, 0.24, 11000);
   const alsWhiteMat = makeAirportLightMat('#fffdf5', 1480, 3.2, 17.5, 0.92, 0.32, 18000);
   const alsRedMat = makeAirportLightMat('#ff3326', 1320, 3.0, 16.0, 0.90, 0.30, 16500);
 
-  // Night taxiway lighting materials (blue edge, crisp green centerline, amber guard lights)
-  const taxiBlueMat = makeAirportLightMat('#38a8ff', 920, 2.3, 11.5, 0.86, 0.26, 4200);
-  const taxiGreenMat = makeAirportLightMat('#2eff72', 880, 2.3, 11.0, 0.90, 0.25, 4200);
-  const taxiAmberMat = makeAirportLightMat('#fbbf24', 960, 2.4, 12.0, 0.88, 0.28, 4500);
+  // Night taxiway lighting materials (vivid blue edge, emerald green centerline, amber guard lights)
+  const taxiBlueMat = makeAirportLightMat('#249eff', 940, 2.3, 11.5, 0.88, 0.26, 5000);
+  const taxiGreenMat = makeAirportLightMat('#1aff6e', 920, 2.3, 11.2, 0.92, 0.26, 5500);
+  const taxiAmberMat = makeAirportLightMat('#fbbf24', 960, 2.4, 12.0, 0.88, 0.28, 4800);
   const taxiLightMeshes: THREE.Object3D[] = [];
   const rwyLightMats = [rwyGreenMat, rwyRedMat, rwyEdgeMat, alsWhiteMat, alsRedMat];
 
@@ -721,14 +722,14 @@ export function buildAirportsWorld(
             apronPos.push(x0, y, z0, x2, y, z2, x1, y, z1);
           }
         }
-        // Subtle blue perimeter lights around aprons (every ~55m) + warm terminal apron floodlight pools
+        // Blue perimeter lights around aprons (every ~28m) + warm terminal apron floodlight pools
         const nVerts = localPts.length / 2;
         for (let i = 0; i < nVerts; i++) {
           const j = (i + 1) % nVerts;
           const ax = localPts[i * 2], az = localPts[i * 2 + 1];
           const bx = localPts[j * 2], bz = localPts[j * 2 + 1];
           const len = Math.hypot(bx - ax, bz - az);
-          const steps = Math.max(1, Math.floor(len / 55));
+          const steps = Math.max(1, Math.floor(len / 28));
           for (let s = 0; s < steps; s++) {
             const t = s / steps;
             taxiBlueLights.push(ax + (bx - ax) * t, y + 0.45, az + (bz - az) * t);
@@ -783,6 +784,7 @@ export function buildAirportsWorld(
     const redLights: number[] = [];
     const edgeLights: number[] = [];
     const rwyCenterLights: number[] = [];
+    const rwyTdzLights: number[] = [];
     const alsWhiteLights: number[] = [];
     const alsRedLights: number[] = [];
     const alsStanchions: number[] = [];
@@ -920,9 +922,10 @@ export function buildAirportsWorld(
           }
 
           const lightBucket = endSign === 1 ? greenLights : redLights;
-          for (let i = -3; i <= 3; i++) {
-            const lx = (i / 3) * (halfW - 1);
-            toLocal(lx, 0.22, endSign * (halfL + 1.5), lightBucket);
+          const thrCount = rwy.widthM >= 36 ? 6 : 4;
+          for (let i = -thrCount; i <= thrCount; i++) {
+            const lx = (i / thrCount) * (halfW - 1);
+            toLocal(lx, 0.24, endSign * (halfL + 1.5), lightBucket);
           }
 
           // ICAO Precision Approach Lighting System (ALSF-II / Calvert) before threshold on large / ILS runways
@@ -932,8 +935,23 @@ export function buildAirportsWorld(
 
             // Green threshold wing-bars outside runway edges
             for (const side of [-1, 1]) {
-              toLocal(side * (halfW + 3.5), 0.32, endSign * (halfL + 1.5), greenLights);
-              toLocal(side * (halfW + 6.5), 0.32, endSign * (halfL + 1.5), greenLights);
+              for (const xOff of [3.2, 5.8, 8.4, 11.0]) {
+                toLocal(side * (halfW + xOff), 0.30, endSign * (halfL + 1.5), greenLights);
+              }
+            }
+
+            // ICAO Touchdown Zone (TDZ) parallel 3-lamp barrettes along first 900 m (every 30 m)
+            if (isPrecision && rwy.lengthM >= 2000 && rwy.widthM >= 36) {
+              const tdzMaxD = Math.min(900, halfL - 120);
+              const tdzInner = Math.min(halfW - 7.5, Math.max(7.5, halfW * 0.40));
+              for (let d = 30; d <= tdzMaxD; d += 30) {
+                const lz = endSign * (halfL - d);
+                for (const side of [-1, 1]) {
+                  toLocal(side * tdzInner, 0.22, lz, rwyTdzLights);
+                  toLocal(side * (tdzInner + 1.6), 0.22, lz, rwyTdzLights);
+                  toLocal(side * (tdzInner + 3.2), 0.22, lz, rwyTdzLights);
+                }
+              }
             }
 
             // Centerline white barrettes every 30 m + stanchions
@@ -973,17 +991,18 @@ export function buildAirportsWorld(
           }
         }
 
-        // Low-profile runway edge lights along length (every 60 m)
-        for (let z = -halfL + 50; z <= halfL - 50; z += 60) {
+        // Low-profile runway edge lights along length (every 40 m)
+        for (let z = -halfL + 20; z <= halfL - 20; z += 40) {
           for (const side of [-1, 1]) {
-            toLocal(side * (halfW + 1.8), 0.24, z, edgeLights);
+            toLocal(side * (halfW + 1.8), 0.26, z, edgeLights);
           }
         }
 
-        // Flush inset runway centerline lights on major runways (>= 2000 m)
-        if (rwy.lengthM >= 2000) {
-          for (let z = -halfL + 45; z <= halfL - 45; z += 30) {
-            toLocal(0, 0.08, z, rwyCenterLights);
+        // Flush inset runway centerline lights (ICAO 15 m on major runways, 30 m on medium paved runways)
+        if (rwy.lengthM >= 1100) {
+          const rclStep = rwy.lengthM >= 2000 ? 15 : 30;
+          for (let z = -halfL + 15; z <= halfL - 15; z += rclStep) {
+            toLocal(0, 0.22, z, rwyCenterLights);
           }
         }
       } else {
@@ -1149,6 +1168,7 @@ export function buildAirportsWorld(
     const rLightMesh = makeSoftLightPoints(redLights, rwyRedMat);
     const eLightMesh = makeSoftLightPoints(edgeLights, rwyEdgeMat);
     const cLightMesh = makeSoftLightPoints(rwyCenterLights, rwyCenterMat);
+    const tdzLightMesh = makeSoftLightPoints(rwyTdzLights, rwyTdzMat);
     const alsWMesh = makeSoftLightPoints(alsWhiteLights, alsWhiteMat);
     const alsRMesh = makeSoftLightPoints(alsRedLights, alsRedMat);
     const alsPoleMesh = makeInstancedSpheres(alsStanchions, alsStanchionGeom, alsStanchionMat);
@@ -1160,8 +1180,15 @@ export function buildAirportsWorld(
     if (alsPoleMesh) apGroup.add(alsPoleMesh);
     if (cLightMesh) {
       cLightMesh.visible = false;
+      cLightMesh.renderOrder = 9;
       apGroup.add(cLightMesh);
       taxiLightMeshes.push(cLightMesh);
+    }
+    if (tdzLightMesh) {
+      tdzLightMesh.visible = false;
+      tdzLightMesh.renderOrder = 9;
+      apGroup.add(tdzLightMesh);
+      taxiLightMeshes.push(tdzLightMesh);
     }
 
     const tBlueMesh = makeSoftLightPoints(taxiBlueLights, taxiBlueMat);
@@ -1451,12 +1478,13 @@ export function buildAirportsWorld(
       rwyLightMats[i].uniforms.uScatter.value = rwyScat;
     }
 
-    const showTaxi = nf > 0.06;
-    const taxiAlpha = Math.min(1, (nf - 0.06) / 0.35);
+    const showTaxi = nf > 0.04;
+    const taxiAlpha = Math.min(1, (nf - 0.04) / 0.32);
     apronGlowMat.opacity = 0.24 * taxiAlpha;
-    rwyCenterMat.uniforms.uOpacity.value = 0.25 + 0.65 * taxiAlpha;
-    taxiBlueMat.uniforms.uOpacity.value = 0.25 + 0.70 * taxiAlpha;
-    taxiGreenMat.uniforms.uOpacity.value = 0.25 + 0.68 * taxiAlpha;
+    rwyCenterMat.uniforms.uOpacity.value = 0.28 + 0.68 * taxiAlpha;
+    rwyTdzMat.uniforms.uOpacity.value = 0.24 + 0.68 * taxiAlpha;
+    taxiBlueMat.uniforms.uOpacity.value = 0.28 + 0.70 * taxiAlpha;
+    taxiGreenMat.uniforms.uOpacity.value = 0.30 + 0.68 * taxiAlpha;
     taxiAmberMat.uniforms.uOpacity.value = 0.30 + 0.68 * taxiAlpha;
     for (let i = 0; i < taxiLightMeshes.length; i++) {
       taxiLightMeshes[i].visible = showTaxi;
