@@ -21,6 +21,7 @@ interface LoadedBldgTile {
   mesh: THREE.InstancedMesh | null;
   beacons: THREE.Points | null;
   groundGlow: THREE.InstancedMesh | null;
+  streetLamps: THREE.Points | null;
   infraGroup: THREE.Group | null;
   totalCount: number;
   hasDetailDem: boolean;
@@ -84,6 +85,7 @@ export class DynamicCzechBuildingsStreamer {
   private readonly buildingGroup = new THREE.Group();
   private readonly beaconGroup = new THREE.Group();
   private readonly groundGlowGroup = new THREE.Group();
+  private readonly streetLampGroup = new THREE.Group();
   private readonly infraGroup = new THREE.Group();
   mode: BuildingMode = 'auto';
 
@@ -104,6 +106,7 @@ export class DynamicCzechBuildingsStreamer {
   })();
   private readonly mat = new THREE.MeshLambertMaterial({ flatShading: true });
   private readonly beaconMat: THREE.ShaderMaterial;
+  private readonly streetLampMat: THREE.ShaderMaterial;
   private readonly groundGlowMat: THREE.MeshBasicMaterial;
   private currentNightFactor = 0;
   private readonly minorRoadMat = new THREE.MeshLambertMaterial({
@@ -280,11 +283,54 @@ export class DynamicCzechBuildingsStreamer {
       polygonOffsetUnits: -1.5,
     });
 
+    this.streetLampMat = new THREE.ShaderMaterial({
+      vertexShader: /* glsl */ `
+        uniform float uPixelRatio;
+        uniform float uMaxRange;
+        varying float vDistFade;
+        void main() {
+          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+          float dist = max(1.0, -mvPos.z);
+          gl_Position = projectionMatrix * mvPos;
+          float dNorm = clamp(dist / uMaxRange, 0.0, 1.0);
+          float px = (920.0 * uPixelRatio) / dist;
+          gl_PointSize = clamp(px, 2.0 * uPixelRatio, 8.5 * uPixelRatio) * (1.0 - 0.35 * dNorm);
+          vDistFade = pow(1.0 - dNorm, 1.85);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float uOpacity;
+        varying float vDistFade;
+        void main() {
+          vec2 p = gl_PointCoord - vec2(0.5);
+          float r2 = dot(p, p);
+          if (r2 > 0.25) discard;
+          float r = sqrt(r2) * 2.0;
+          float core = exp(-r * r * 20.0);
+          float scatter = exp(-r * r * 4.0) * 0.26 * pow(max(0.0, 1.0 - r), 1.7);
+          float a = (core * 0.88 + scatter) * uOpacity * vDistFade;
+          if (a <= 0.004) discard;
+          vec3 col = mix(vec3(1.0, 0.86, 0.56), vec3(1.0, 0.97, 0.88), core * 0.45);
+          gl_FragColor = vec4(col * a, a);
+        }
+      `,
+      uniforms: {
+        uPixelRatio: { value: dpr },
+        uMaxRange: { value: 9000.0 },
+        uOpacity: { value: 0.0 },
+      },
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+
     this.group.add(this.infraGroup);
     this.group.add(this.groundGlowGroup);
     this.group.add(this.buildingGroup);
+    this.group.add(this.streetLampGroup);
     this.group.add(this.beaconGroup);
     this.groundGlowGroup.visible = false;
+    this.streetLampGroup.visible = false;
   }
 
   setNightFactor(nightFactor: number, timeSec: number): void {
@@ -296,9 +342,11 @@ export class DynamicCzechBuildingsStreamer {
 
     const showGlow = nf > 0.06 && this.buildingGroup.visible;
     this.groundGlowGroup.visible = showGlow;
-    if (showGlow) {
+    this.streetLampGroup.visible = nf > 0.06;
+    if (nf > 0.06) {
       const alpha = Math.min(1, (nf - 0.06) / 0.38);
       this.groundGlowMat.opacity = 0.24 * alpha;
+      this.streetLampMat.uniforms.uOpacity.value = 0.72 * alpha;
     }
   }
 
@@ -374,6 +422,10 @@ export class DynamicCzechBuildingsStreamer {
     if (tile.groundGlow) {
       this.groundGlowGroup.remove(tile.groundGlow);
       tile.groundGlow.dispose();
+    }
+    if (tile.streetLamps) {
+      this.streetLampGroup.remove(tile.streetLamps);
+      tile.streetLamps.geometry.dispose();
     }
     if (tile.infraGroup) {
       this.infraGroup.remove(tile.infraGroup);
@@ -455,6 +507,9 @@ export class DynamicCzechBuildingsStreamer {
 
         if (tile.infraGroup) {
           tile.infraGroup.visible = dist <= maxInfraDist;
+        }
+        if (tile.streetLamps) {
+          tile.streetLamps.visible = dist <= maxInfraDist;
         }
         if (tile.beacons) {
           tile.beacons.visible = showBuildings && dist <= maxBldgDist;
@@ -820,8 +875,9 @@ export class DynamicCzechBuildingsStreamer {
         }
       }
 
-      // 2. COMPLETE surface local streets (minor/residential, service), tramways & rail station yards/sidings
+      // 2. COMPLETE surface local streets (minor/residential, service), tramways, rail yards & paired urban streetlamps
       let tileInfraGroup: THREE.Group | null = null;
+      let streetLamps: THREE.Points | null = null;
       const trLayer = tile.layers.transportation;
       if (trLayer) {
         const minorPos: number[] = [];
@@ -830,6 +886,8 @@ export class DynamicCzechBuildingsStreamer {
         const railSteelPos: number[] = [];
         const tramBedPos: number[] = [];
         const tramRailPos: number[] = [];
+        const streetLampCoords: number[] = [];
+        const isBuiltUpTile = rawBuildings.length >= 6;
 
         for (let i = 0; i < trLayer.length; i++) {
           const feat = trLayer.feature(i);
@@ -872,6 +930,37 @@ export class DynamicCzechBuildingsStreamer {
               this.terrain.sampleNearestLoadedHeight(x, z, item.tx >> 2, item.ty >> 2);
             if (isMinor) {
               appendSmoothRibbon(flat, 3.1, (x, z) => sampleH(x, z) + 0.54, minorPos, 0, 10, 95);
+              // Paired streetlamps on both sides of built-up residential/city streets at street-pole height
+              if (isBuiltUpTile && streetLampCoords.length < 1440) {
+                const spacingM = 46;
+                const sideOffM = 4.8;
+                let carry = spacingM * 0.45;
+                for (let s = 0; s < flat.length - 2 && streetLampCoords.length < 1440; s += 2) {
+                  const ax = flat[s];
+                  const az = flat[s + 1];
+                  const bx = flat[s + 2];
+                  const bz = flat[s + 3];
+                  const dx = bx - ax;
+                  const dz = bz - az;
+                  const segLen = Math.hypot(dx, dz);
+                  if (segLen < 2) continue;
+                  const nx = -dz / segLen;
+                  const nz = dx / segLen;
+                  let d = carry;
+                  while (d <= segLen && streetLampCoords.length < 1440) {
+                    const t = d / segLen;
+                    const px = ax + dx * t;
+                    const pz = az + dz * t;
+                    const py = sampleH(px, pz) + 6.4;
+                    streetLampCoords.push(
+                      px + nx * sideOffM, py, pz + nz * sideOffM,
+                      px - nx * sideOffM, py, pz - nz * sideOffM,
+                    );
+                    d += spacingM;
+                  }
+                  carry = d - segLen;
+                }
+              }
             } else if (isServiceRoad) {
               appendSmoothRibbon(flat, 2.2, (x, z) => sampleH(x, z) + 0.50, servicePos, 0, 12, 95);
             } else if (isRailYard) {
@@ -900,6 +989,15 @@ export class DynamicCzechBuildingsStreamer {
           if (mTramRail) tileInfraGroup.add(mTramRail);
           this.infraGroup.add(tileInfraGroup);
         }
+
+        if (streetLampCoords.length > 0) {
+          const lGeo = new THREE.BufferGeometry();
+          lGeo.setAttribute('position', new THREE.Float32BufferAttribute(streetLampCoords, 3));
+          lGeo.computeBoundingSphere();
+          streetLamps = new THREE.Points(lGeo, this.streetLampMat);
+          streetLamps.frustumCulled = true;
+          this.streetLampGroup.add(streetLamps);
+        }
       }
 
       this.loaded.set(item.key, {
@@ -911,6 +1009,7 @@ export class DynamicCzechBuildingsStreamer {
         mesh,
         beacons,
         groundGlow,
+        streetLamps,
         infraGroup: tileInfraGroup,
         totalCount: keptCount,
         hasDetailDem,

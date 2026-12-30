@@ -471,8 +471,8 @@ export class NightWorldSystem {
     for (let i = 0; i < this.staticInfra.roads.length; i++) {
       const rd = this.staticInfra.roads[i];
       if (rd.c === 'r') continue;
-      const spacing = rd.c === 'm' || rd.c === 't' ? 115 : rd.c === 'p' ? 105 : 95;
-      const sideOffset = rd.c === 'm' ? 15 : rd.c === 't' ? 12 : rd.c === 'p' ? 9 : 7;
+      const spacing = rd.c === 'm' || rd.c === 't' ? 72 : rd.c === 'p' ? 58 : 52;
+      const sideOffset = rd.c === 'm' ? 14 : rd.c === 't' ? 11 : rd.c === 'p' ? 8.5 : 6.5;
       this.appendRoadLampsToBucket(rd.p, spacing, sideOffset, (x, z) => this.isNearUrban(x, z), (x, y, z, r, g, b, sz) => {
         const ch = getChunk(x, z);
         ch.pos.push(x, y, z);
@@ -497,7 +497,6 @@ export class NightWorldSystem {
     const n = Math.floor(flat.length / 2);
     if (n < 2) return;
     let carry = spacingM * 0.5;
-    let side = 1;
 
     for (let i = 0; i < n - 1; i++) {
       const x0 = flat[i * 2];
@@ -518,13 +517,19 @@ export class NightWorldSystem {
         const px = x0 + dx * t;
         const pz = z0 + dz * t;
         if (allowFn(px, pz)) {
-          const lx = px + nx * sideOffsetM * side;
-          const lz = pz + nz * sideOffsetM * side;
-          const ly = this.terrain.sampleRawHeight(lx, lz) + 8.8;
-          const seed = hash2(lx * 0.011, lz * 0.013);
+          // Matched pair of streetlamps on both sides of the urban road at street-pole height
+          const seed = hash2(px * 0.011, pz * 0.013);
           const [r, g, b] = pickStreetLampColor(seed);
-          emit(lx, ly, lz, r, g, b, 11.5 + seed * 5.0);
-          side = -side;
+          const sz = 10.5 + seed * 3.8;
+          const lx1 = px + nx * sideOffsetM;
+          const lz1 = pz + nz * sideOffsetM;
+          const ly1 = this.terrain.sampleRawHeight(lx1, lz1) + 7.5;
+          emit(lx1, ly1, lz1, r, g, b, sz);
+
+          const lx2 = px - nx * sideOffsetM;
+          const lz2 = pz - nz * sideOffsetM;
+          const ly2 = this.terrain.sampleRawHeight(lx2, lz2) + 7.5;
+          emit(lx2, ly2, lz2, r, g, b, sz);
         }
         d += spacingM;
       }
