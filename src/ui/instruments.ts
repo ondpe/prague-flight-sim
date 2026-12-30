@@ -1029,6 +1029,7 @@ export class InstrumentPanel {
       <span class="badge" title="Trim výškovky [W/S / kolečko]">↕ ${trimPct >= 0 ? '+' : ''}${trimPct}%</span>
       ${gearBadge}
       ${sbBadge}
+      ${inputs.landingLights ? '<span class="badge ok" title="Přistávací světla [L]">☀ LDG</span>' : ''}
       ${inputs.parkingBrake ? '<span class="badge warn" title="Parkovací brzda [Mezerník]">🅿</span>' : ''}
       ${brakeActive ? `<span class="badge warn" title="Brzdy [, / .]">B ${brakeSides}</span>` : ''}
       ${t.stallWarning ? '<span class="badge danger blink" title="Varování před pádem">⚠ STALL</span>' : ''}

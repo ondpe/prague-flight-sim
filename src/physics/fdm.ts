@@ -44,6 +44,8 @@ export interface ControlInputs {
   parkingBrake: boolean;
   /** Auto-rudder yaw coordination helper */
   autoYaw: boolean;
+  /** Landing lights on/off (L key) */
+  landingLights: boolean;
 }
 
 export interface AircraftTelemetry {

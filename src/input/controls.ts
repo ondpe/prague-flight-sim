@@ -31,6 +31,7 @@ export class FlightControls {
     brakeRight: 0,
     parkingBrake: false,
     autoYaw: true,
+    landingLights: true,
   };
 
   /** Virtual stick state [-1..1] driven by mouse pointer lock, arrows, or mobile gyroscope */
@@ -285,6 +286,8 @@ export class FlightControls {
         this.state.gearDown = !this.state.gearDown;
       } else if (code === 'KeyB' && this.hasSpeedBrakes) {
         this.cycleSpeedBrakes(e.shiftKey);
+      } else if (code === 'KeyL') {
+        this.state.landingLights = !this.state.landingLights;
       } else if (code === 'Space') {
         this.state.parkingBrake = !this.state.parkingBrake;
       } else if (code === 'KeyC') {

@@ -32,6 +32,7 @@ import { buildAirportsWorld } from './world/airportMesh';
 import { DynamicCzechBuildingsStreamer } from './world/dynamicBuildings';
 import { buildCzechLandmarks } from './world/landmarks';
 import { fetchLiveMetar, getPragueSeason, getPragueTimeHours } from './world/metar';
+import { LandingLightsSystem } from './world/landingLights';
 import { NightWorldSystem } from './world/nightLife';
 import { CzechRoadStreamer } from './world/roadStreamer';
 import { DistantTerrainStreamer } from './world/distantTerrainStreamer';
@@ -317,6 +318,9 @@ async function bootstrap(): Promise<void> {
 
   const nightWorld = new NightWorldSystem(terrain, renderer.getPixelRatio(), isTouch);
   scene.add(nightWorld.group);
+
+  const landingLights = new LandingLightsSystem();
+  scene.add(landingLights.group);
 
   const distantTerrain = new DistantTerrainStreamer(terrain, seasonUniforms, isTouch);
   scene.add(distantTerrain.group);
@@ -794,6 +798,7 @@ async function bootstrap(): Promise<void> {
       fdm.setAircraft(next);
       autopilot.setAircraft(next);
       atc.setAircraft(next.id);
+      landingLights.setAircraftScale(next.engine.type === 'jet');
       controls.setAircraftCapabilities(
         next.flapDetentsDeg.length,
         next.retractableGear,
@@ -1087,6 +1092,15 @@ async function bootstrap(): Promise<void> {
     const effVisM = weather.getEffectiveVisibilityM();
     dynamicBuildings.update(rawDt, eyePos, aglM, effVisM, fdm.velocity.x, fdm.velocity.z);
     nightWorld.update(simDt, eyePos, nightFactor, weather.getFogDensity());
+    landingLights.update(
+      controls.state.landingLights,
+      eyePos,
+      fdm.orientation,
+      aglM,
+      nightFactor,
+      weather.getFogDensity(),
+      terrain,
+    );
     roadStreamer.update(fdm.position.x, fdm.position.z, fdm.velocity.x, fdm.velocity.z);
     distantTerrain.update(fdm.position.x, fdm.position.z, fdm.velocity.x, fdm.velocity.z);
 
