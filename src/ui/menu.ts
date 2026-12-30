@@ -92,6 +92,7 @@ export function buildTopBar(
 } {
   const firstLabel = presets[0]?.label ?? 'Start';
   container.innerHTML = `
+    <button id="simrate-indicator" type="button" class="simrate-indicator hidden" title="Zrychlení času — klik nebo [Tab] přepíná rychlost">⏩ 2×</button>
     <button id="btn-hamburger" type="button" class="bar-btn icon-btn hamburger-btn" title="Menu — Simple Flight Sim 3D">☰</button>
   `;
 
@@ -150,6 +151,12 @@ export function buildTopBar(
     hamburgerMenu.classList.add('hidden');
     btnHamburger.classList.remove('active');
   };
+
+  const simRateIndicator = container.querySelector('#simrate-indicator') as HTMLButtonElement;
+  simRateIndicator.addEventListener('click', () => {
+    simRateIndicator.blur();
+    callbacks.onSimRateCycle();
+  });
 
   const btnHamburger = container.querySelector('#btn-hamburger') as HTMLButtonElement;
   btnHamburger.addEventListener('click', (e) => {
@@ -835,6 +842,9 @@ export function buildTopBar(
       btnSimRate.textContent = `${rate}×`;
       btnSimRate.classList.toggle('active', rate > 1);
       btnSimRate.title = `Rychlost simulace ${rate}× (klik nebo [Tab] přepíná 1× / 2× / 4× / 8× / 16×)`;
+      simRateIndicator.textContent = `⏩ ${rate}×`;
+      simRateIndicator.classList.toggle('hidden', rate <= 1);
+      simRateIndicator.title = `Čas zrychlen ${rate}× — klik nebo [Tab] přepíná rychlost`;
     },
     updateWeatherLabel(state: WeatherState, perf?: PerformanceStats) {
       const prefix = state.liveMetar ? 'LIVE' : String(state.level);
