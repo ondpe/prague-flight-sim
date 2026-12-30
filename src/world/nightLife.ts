@@ -88,10 +88,28 @@ const LIGHT_FRAGMENT_SHADER = /* glsl */ `
     if (r2 > 0.25) discard;
     float r = sqrt(r2) * 2.0;
     float core = exp(-r * r * uCoreSharpness);
-    float halo = pow(max(0.0, 1.0 - r), 2.2) * 0.42;
+    float halo = exp(-r * r * 4.4) * 0.24 * pow(max(0.0, 1.0 - r), 1.5);
     float intensity = (core + halo) * uGain;
-    vec3 col = mix(vColor, vec3(1.0, 0.96, 0.88), core * 0.25);
+    vec3 col = mix(vColor, vec3(1.0, 0.98, 0.92), core * 0.32);
     gl_FragColor = vec4(col * intensity * vAlpha, intensity * vAlpha);
+  }
+`;
+
+const CITY_GLOW_FRAGMENT_SHADER = /* glsl */ `
+  uniform float uGain;
+  varying vec3 vColor;
+  varying float vAlpha;
+
+  void main() {
+    if (vAlpha <= 0.003) discard;
+    vec2 p = gl_PointCoord - vec2(0.5);
+    float r2 = dot(p, p);
+    if (r2 > 0.25) discard;
+    float r = sqrt(r2) * 2.0;
+    // Pure cloud-like free atmospheric scatter: zero central ball, smooth dissolution to air
+    float mist = exp(-r * r * 4.8) * pow(max(0.0, 1.0 - r), 1.5);
+    float intensity = mist * uGain;
+    gl_FragColor = vec4(vColor * intensity * vAlpha, intensity * vAlpha);
   }
 `;
 
@@ -100,12 +118,13 @@ function createLightShaderMaterial(
   minPx: number,
   maxPx: number,
   gain: number,
-  coreSharpness = 3.2,
+  coreSharpness = 16.0,
   scale = 340.0,
+  fragmentShader = LIGHT_FRAGMENT_SHADER,
 ): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     vertexShader: LIGHT_VERTEX_SHADER,
-    fragmentShader: LIGHT_FRAGMENT_SHADER,
+    fragmentShader,
     uniforms: {
       uPixelRatio: { value: pixelRatio },
       uFogDensity: { value: 0.000024 },
@@ -123,11 +142,11 @@ function createLightShaderMaterial(
 }
 
 function pickStreetLampColor(seed: number): [number, number, number] {
-  // Realistic Czech night palette: mostly warm sodium orange-amber + some newer warm LED white
-  if (seed < 0.62) return [1.0, 0.69, 0.30]; // classic sodium-vapor amber
-  if (seed < 0.84) return [1.0, 0.82, 0.48]; // warm gold streetlamp
-  if (seed < 0.96) return [1.0, 0.93, 0.78]; // modern warm-white LED
-  return [1.0, 0.56, 0.24]; // deep orange highway lamp
+  // Subtle warm yellow-white European night lighting palette
+  if (seed < 0.48) return [1.0, 0.86, 0.56]; // soft warm yellow-white
+  if (seed < 0.78) return [1.0, 0.94, 0.78]; // warm-white LED
+  if (seed < 0.93) return [1.0, 0.74, 0.38]; // classic amber streetlamp
+  return [0.98, 0.96, 0.90]; // neutral soft white
 }
 
 function buildPointsFromBuffers(
@@ -198,12 +217,20 @@ export class NightWorldSystem {
     this.gridH = Math.ceil((terrain.meta.halfSizeZ * 2) / URBAN_GRID_CELL_M) + 2;
     this.urbanMask = new Uint8Array(this.gridW * this.gridH);
 
-    // Calm, steady street lamps (wider minPx & softer gain prevent sub-pixel strobing)
-    this.lampMat = createLightShaderMaterial(pixelRatio, 2.3, 8.5, 0.28, 2.4, 290.0);
-    // Wide, understated, completely steady warm amber skyglow over cities & towns
-    this.cityGlowMat = createLightShaderMaterial(pixelRatio, 22.0, 128.0, 0.055, 2.6, 620.0);
+    // Calm, steady pinpoint street lamps with gentle atmospheric scatter
+    this.lampMat = createLightShaderMaterial(pixelRatio, 2.2, 8.5, 0.30, 22.0, 290.0);
+    // Wide, gentle yellow-white atmospheric mist glow over cities, towns & villages
+    this.cityGlowMat = createLightShaderMaterial(
+      pixelRatio,
+      18.0,
+      195.0,
+      0.088,
+      1.0,
+      780.0,
+      CITY_GLOW_FRAGMENT_SHADER,
+    );
     // Crisp moving headlights & taillights on roads
-    this.carMat = createLightShaderMaterial(pixelRatio, 1.9, 11.5, 0.82, 5.8, 340.0);
+    this.carMat = createLightShaderMaterial(pixelRatio, 1.9, 11.5, 0.82, 24.0, 340.0);
 
     this.group.add(this.lampGroup, this.dynamicGlowGroup, this.dynamicLampGroup);
 
@@ -324,6 +351,10 @@ export class NightWorldSystem {
       return c;
     };
 
+    const staticGlowPos: number[] = [];
+    const staticGlowCol: number[] = [];
+    const staticGlowSize: number[] = [];
+
     for (let pIdx = 0; pIdx < cover.urban.length; pIdx++) {
       const poly = cover.urban[pIdx];
       if (poly.length < 6) continue;
@@ -382,9 +413,9 @@ export class NightWorldSystem {
       }
 
       // Guarantee at least a warm cluster in small settlements
+      const cx = (minX + maxX) * 0.5;
+      const cz = (minZ + maxZ) * 0.5;
       if (placed === 0) {
-        const cx = (minX + maxX) * 0.5;
-        const cz = (minZ + maxZ) * 0.5;
         this.markUrbanCell(cx, cz, 1);
         const ly = this.terrain.sampleRawHeight(cx, cz) + 8.5;
         const [r, g, b] = pickStreetLampColor(hash2(cx, cz));
@@ -393,12 +424,22 @@ export class NightWorldSystem {
         ch.col.push(r, g, b);
         ch.size.push(14.0);
       }
+
+      // Gentle yellow-white atmospheric skyglow over major cities & towns across the horizon
+      if (span >= 280) {
+        const gy = this.terrain.sampleRawHeight(cx, cz) + 52;
+        staticGlowPos.push(cx, gy, cz);
+        staticGlowCol.push(1.0, 0.94, 0.78);
+        staticGlowSize.push(Math.min(560, Math.max(110, span * 0.28)));
+      }
     }
 
     for (const ch of chunks.values()) {
       const pts = buildPointsFromBuffers(ch.pos, ch.col, ch.size, this.lampMat);
       if (pts) this.lampGroup.add(pts);
     }
+    const staticGlowPts = buildPointsFromBuffers(staticGlowPos, staticGlowCol, staticGlowSize, this.cityGlowMat);
+    if (staticGlowPts) this.lampGroup.add(staticGlowPts);
 
     this.urbanReady = true;
     if (this.staticInfra && !this.staticRoadLampsBuilt) {
@@ -547,12 +588,12 @@ export class NightWorldSystem {
       this.markUrbanCell(cx, cz, 0);
 
       const span = Math.max(maxX - minX, maxZ - minZ);
-      // Wide, subtle, steady warm ambient skyglow over towns & city districts
-      if (span >= 320) {
-        const gy = this.terrain.sampleRawHeight(cx, cz) + 38;
+      // Gentle yellow-white atmospheric skyglow over cities, towns & villages
+      if (span >= 140) {
+        const gy = this.terrain.sampleRawHeight(cx, cz) + 36;
         glowPos.push(cx, gy, cz);
-        glowCol.push(1.0, 0.67, 0.32);
-        glowSize.push(Math.min(420, Math.max(95, span * 0.22)));
+        glowCol.push(1.0, 0.94, 0.78);
+        glowSize.push(Math.min(540, Math.max(72, span * 0.28)));
       }
 
       const step = span > 4000 ? 340 : span > 1500 ? 270 : 215;

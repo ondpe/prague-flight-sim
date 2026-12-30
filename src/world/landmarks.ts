@@ -351,17 +351,34 @@ export function buildCzechLandmarks(terrain: TerrainQuery): CzechLandmarksHandle
 
   // 4. Red aviation obstruction beacons on all tall masts, towers & chimneys (1 draw call!)
   const makeBeaconTex = (): THREE.CanvasTexture => {
+    const size = 64;
     const c = document.createElement('canvas');
-    c.width = 32;
-    c.height = 32;
+    c.width = size;
+    c.height = size;
     const g = c.getContext('2d')!;
-    const grad = g.createRadialGradient(16, 16, 1, 16, 16, 15);
-    grad.addColorStop(0, 'rgba(255, 210, 195, 1)');
-    grad.addColorStop(0.28, 'rgba(255, 42, 24, 0.95)');
-    grad.addColorStop(0.65, 'rgba(220, 20, 12, 0.38)');
-    grad.addColorStop(1, 'rgba(220, 20, 12, 0)');
-    g.fillStyle = grad;
-    g.fillRect(0, 0, 32, 32);
+    const img = g.createImageData(size, size);
+    const half = size * 0.5;
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const dx = (x + 0.5 - half) / half;
+        const dy = (y + 0.5 - half) / half;
+        const r = Math.hypot(dx, dy);
+        const idx = (y * size + x) * 4;
+        if (r >= 1) {
+          img.data[idx + 3] = 0;
+          continue;
+        }
+        // Tiny pinpoint filament + free atmospheric scatter dissolving cleanly before edge
+        const core = Math.exp(-r * r * 52.0);
+        const scatter = Math.exp(-r * r * 5.2) * 0.24 * Math.pow(1 - r, 1.6);
+        const a = Math.min(1, core * 0.95 + scatter);
+        img.data[idx] = 255;
+        img.data[idx + 1] = Math.round(38 + core * 165);
+        img.data[idx + 2] = Math.round(24 + core * 145);
+        img.data[idx + 3] = Math.round(a * 255);
+      }
+    }
+    g.putImageData(img, 0, 0);
     const tex = new THREE.CanvasTexture(c);
     tex.needsUpdate = true;
     return tex;
@@ -371,12 +388,12 @@ export function buildCzechLandmarks(terrain: TerrainQuery): CzechLandmarksHandle
   const beaconPosAttr = new THREE.Float32BufferAttribute(beaconCoords, 3);
   beaconGeo.setAttribute('position', beaconPosAttr);
   const beaconMat = new THREE.PointsMaterial({
-    color: '#ff3020',
+    color: '#ffffff',
     map: makeBeaconTex(),
-    size: 8.5,
+    size: 13.0,
     sizeAttenuation: false,
     transparent: true,
-    opacity: 0.45,
+    opacity: 0.48,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
   });
@@ -388,10 +405,10 @@ export function buildCzechLandmarks(terrain: TerrainQuery): CzechLandmarksHandle
   return {
     group,
     update(nightFactor: number, timeSec: number) {
-      const pulse = 0.72 + 0.28 * Math.sin(timeSec * 3.8);
+      const pulse = 0.74 + 0.26 * Math.sin(timeSec * 3.6);
       const nf = Math.max(0, Math.min(1, nightFactor));
-      beaconMat.size = 6.2 + nf * 4.2;
-      beaconMat.opacity = (0.36 + nf * 0.64) * pulse;
+      beaconMat.size = 10.5 + nf * 5.5;
+      beaconMat.opacity = (0.38 + nf * 0.62) * pulse;
     },
     resnapElevations() {
       let changed = false;

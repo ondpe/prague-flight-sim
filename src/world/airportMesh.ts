@@ -271,6 +271,82 @@ function makeInstancedSpheres(
   return mesh;
 }
 
+const AIRPORT_LIGHT_VERT = /* glsl */ `
+  uniform float uWorldSize;
+  uniform float uMinPx;
+  uniform float uMaxPx;
+  uniform float uPixelRatio;
+  varying float vDistFade;
+
+  void main() {
+    vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+    float dist = max(1.0, -mvPos.z);
+    gl_Position = projectionMatrix * mvPos;
+    float px = (uWorldSize * uPixelRatio) / dist;
+    gl_PointSize = clamp(px, uMinPx * uPixelRatio, uMaxPx * uPixelRatio);
+    vDistFade = clamp(1.18 - dist / 24000.0, 0.22, 1.0);
+  }
+`;
+
+const AIRPORT_LIGHT_FRAG = /* glsl */ `
+  uniform vec3 uColor;
+  uniform float uOpacity;
+  uniform float uScatter;
+  varying float vDistFade;
+
+  void main() {
+    vec2 p = gl_PointCoord - vec2(0.5);
+    float r2 = dot(p, p);
+    if (r2 > 0.25) discard;
+    float r = sqrt(r2) * 2.0;
+    // Tiny pinpoint lamp filament + free atmospheric Gaussian scatter (zero hard sphere edge)
+    float core = exp(-r * r * 38.0);
+    float scatter = exp(-r * r * 4.8) * uScatter * pow(max(0.0, 1.0 - r), 1.4);
+    float intensity = (core * 0.92 + scatter) * uOpacity * vDistFade;
+    if (intensity <= 0.004) discard;
+    vec3 col = mix(uColor, vec3(1.0, 0.99, 0.96), core * 0.42);
+    gl_FragColor = vec4(col * intensity, intensity);
+  }
+`;
+
+function makeAirportLightMat(
+  hexColor: string,
+  worldSize: number,
+  minPx: number,
+  maxPx: number,
+  opacity: number,
+  scatter = 0.24,
+): THREE.ShaderMaterial {
+  const dpr = typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1;
+  return new THREE.ShaderMaterial({
+    vertexShader: AIRPORT_LIGHT_VERT,
+    fragmentShader: AIRPORT_LIGHT_FRAG,
+    uniforms: {
+      uColor: { value: new THREE.Color(hexColor) },
+      uWorldSize: { value: worldSize },
+      uMinPx: { value: minPx },
+      uMaxPx: { value: maxPx },
+      uPixelRatio: { value: dpr },
+      uOpacity: { value: opacity },
+      uScatter: { value: scatter },
+    },
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+}
+
+function makeSoftLightPoints(coords: number[], mat: THREE.ShaderMaterial): THREE.Points | null {
+  const count = Math.floor(coords.length / 3);
+  if (count === 0) return null;
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.Float32BufferAttribute(coords, 3));
+  geom.computeBoundingSphere();
+  const pts = new THREE.Points(geom, mat);
+  pts.frustumCulled = true;
+  return pts;
+}
+
 /** Sample realistic blue edge lights, green centerline lights, and amber holding guard lights along a taxiway */
 function sampleTaxiwayLights(
   pts: number[],
@@ -450,29 +526,25 @@ export function buildAirportsWorld(
   const matGrassTdzCore = makePolyMat('#856e43', -11);
   const matMarking = makePolyMat('#f2f4f7', -12, true);
 
-  const lightSphereGeom = new THREE.SphereGeometry(0.42, 6, 5);
-  const rwyCenterLightGeom = new THREE.SphereGeometry(0.24, 5, 4);
-  const alsWhiteGeom = new THREE.SphereGeometry(0.55, 6, 5);
-  const alsRedGeom = new THREE.SphereGeometry(0.50, 6, 5);
   const alsStanchionGeom = new THREE.CylinderGeometry(0.08, 0.12, 1.3, 4);
-  const taxiLightGeom = new THREE.SphereGeometry(0.28, 6, 5);
-  const taxiCenterGeom = new THREE.SphereGeometry(0.20, 5, 4);
   const poleGeom = new THREE.CylinderGeometry(0.16, 0.24, 9.5, 6);
   const poleMat = new THREE.MeshLambertMaterial({ color: '#e2e8f0', flatShading: true });
   const alsStanchionMat = new THREE.MeshLambertMaterial({ color: '#94a3b8', flatShading: true });
 
-  const rwyGreenMat = new THREE.MeshBasicMaterial({ color: '#39ff7a' });
-  const rwyRedMat = new THREE.MeshBasicMaterial({ color: '#ff3b3b' });
-  const rwyEdgeMat = new THREE.MeshBasicMaterial({ color: '#ffe8a8' });
-  const rwyCenterMat = new THREE.MeshBasicMaterial({ color: '#f8fafc', transparent: true, opacity: 0.88 });
-  const alsWhiteMat = new THREE.MeshBasicMaterial({ color: '#ffffff' });
-  const alsRedMat = new THREE.MeshBasicMaterial({ color: '#ff2b2b' });
+  // Crisp pinpoint runway & approach lights with free atmospheric scatter (no hard sphere blobs)
+  const rwyGreenMat = makeAirportLightMat('#34f57a', 950, 2.4, 11.5, 0.85, 0.22);
+  const rwyRedMat = makeAirportLightMat('#ff3b30', 950, 2.4, 11.5, 0.85, 0.22);
+  const rwyEdgeMat = makeAirportLightMat('#ffe9b3', 880, 2.2, 10.5, 0.82, 0.20);
+  const rwyCenterMat = makeAirportLightMat('#f8fafc', 620, 1.8, 7.5, 0.78, 0.18);
+  const alsWhiteMat = makeAirportLightMat('#fffdf5', 1150, 2.6, 13.5, 0.90, 0.25);
+  const alsRedMat = makeAirportLightMat('#ff3326', 1020, 2.4, 12.0, 0.88, 0.24);
 
   // Night taxiway lighting materials (faded in smoothly from dusk to night)
-  const taxiBlueMat = new THREE.MeshBasicMaterial({ color: '#38a8ff', transparent: true, opacity: 0.92 });
-  const taxiGreenMat = new THREE.MeshBasicMaterial({ color: '#34f57a', transparent: true, opacity: 0.88 });
-  const taxiAmberMat = new THREE.MeshBasicMaterial({ color: '#fbbf24', transparent: true, opacity: 0.94 });
-  const taxiLightMeshes: THREE.InstancedMesh[] = [];
+  const taxiBlueMat = makeAirportLightMat('#38a8ff', 680, 2.0, 8.5, 0.85, 0.20);
+  const taxiGreenMat = makeAirportLightMat('#34f57a', 520, 1.8, 7.0, 0.80, 0.18);
+  const taxiAmberMat = makeAirportLightMat('#fbbf24', 720, 2.1, 8.8, 0.88, 0.22);
+  const taxiLightMeshes: THREE.Object3D[] = [];
+  const rwyLightMats = [rwyGreenMat, rwyRedMat, rwyEdgeMat, alsWhiteMat, alsRedMat];
 
   const papiSphereGeom = new THREE.SphereGeometry(1.8, 7, 7);
   const sockRedMat = new THREE.MeshLambertMaterial({ color: '#ef4444', flatShading: true, side: THREE.DoubleSide });
@@ -920,12 +992,12 @@ export function buildAirportsWorld(
       if (m) apGroup.add(m);
     }
 
-    const gLightMesh = makeInstancedSpheres(greenLights, lightSphereGeom, rwyGreenMat);
-    const rLightMesh = makeInstancedSpheres(redLights, lightSphereGeom, rwyRedMat);
-    const eLightMesh = makeInstancedSpheres(edgeLights, lightSphereGeom, rwyEdgeMat);
-    const cLightMesh = makeInstancedSpheres(rwyCenterLights, rwyCenterLightGeom, rwyCenterMat);
-    const alsWMesh = makeInstancedSpheres(alsWhiteLights, alsWhiteGeom, alsWhiteMat);
-    const alsRMesh = makeInstancedSpheres(alsRedLights, alsRedGeom, alsRedMat);
+    const gLightMesh = makeSoftLightPoints(greenLights, rwyGreenMat);
+    const rLightMesh = makeSoftLightPoints(redLights, rwyRedMat);
+    const eLightMesh = makeSoftLightPoints(edgeLights, rwyEdgeMat);
+    const cLightMesh = makeSoftLightPoints(rwyCenterLights, rwyCenterMat);
+    const alsWMesh = makeSoftLightPoints(alsWhiteLights, alsWhiteMat);
+    const alsRMesh = makeSoftLightPoints(alsRedLights, alsRedMat);
     const alsPoleMesh = makeInstancedSpheres(alsStanchions, alsStanchionGeom, alsStanchionMat);
     if (gLightMesh) apGroup.add(gLightMesh);
     if (rLightMesh) apGroup.add(rLightMesh);
@@ -939,9 +1011,9 @@ export function buildAirportsWorld(
       taxiLightMeshes.push(cLightMesh);
     }
 
-    const tBlueMesh = makeInstancedSpheres(taxiBlueLights, taxiLightGeom, taxiBlueMat);
-    const tGreenMesh = makeInstancedSpheres(taxiGreenLights, taxiCenterGeom, taxiGreenMat);
-    const tAmberMesh = makeInstancedSpheres(taxiAmberLights, taxiLightGeom, taxiAmberMat);
+    const tBlueMesh = makeSoftLightPoints(taxiBlueLights, taxiBlueMat);
+    const tGreenMesh = makeSoftLightPoints(taxiGreenLights, taxiGreenMat);
+    const tAmberMesh = makeSoftLightPoints(taxiAmberLights, taxiAmberMat);
     if (tBlueMesh) {
       tBlueMesh.visible = false;
       apGroup.add(tBlueMesh);
@@ -972,11 +1044,20 @@ export function buildAirportsWorld(
     if (bucket === lastNightBucket) return;
     lastNightBucket = bucket;
 
+    // Gentle day->night atmospheric scatter boost on runway & approach lights
+    const rwyOp = 0.58 + 0.42 * nf;
+    const rwyScat = 0.14 + 0.16 * nf;
+    for (let i = 0; i < rwyLightMats.length; i++) {
+      rwyLightMats[i].uniforms.uOpacity.value = rwyOp;
+      rwyLightMats[i].uniforms.uScatter.value = rwyScat;
+    }
+
     const showTaxi = nf > 0.06;
     const taxiAlpha = Math.min(1, (nf - 0.06) / 0.35);
-    taxiBlueMat.opacity = 0.25 + 0.75 * taxiAlpha;
-    taxiGreenMat.opacity = 0.25 + 0.72 * taxiAlpha;
-    taxiAmberMat.opacity = 0.3 + 0.7 * taxiAlpha;
+    rwyCenterMat.uniforms.uOpacity.value = 0.25 + 0.65 * taxiAlpha;
+    taxiBlueMat.uniforms.uOpacity.value = 0.25 + 0.70 * taxiAlpha;
+    taxiGreenMat.uniforms.uOpacity.value = 0.25 + 0.68 * taxiAlpha;
+    taxiAmberMat.uniforms.uOpacity.value = 0.30 + 0.68 * taxiAlpha;
     for (let i = 0; i < taxiLightMeshes.length; i++) {
       taxiLightMeshes[i].visible = showTaxi;
     }

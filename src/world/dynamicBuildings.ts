@@ -182,24 +182,40 @@ export class DynamicCzechBuildingsStreamer {
     this.maxInfraRadiusM = isTouch ? 10500 : 14500;
     this.adaptiveRadiusM = isTouch ? 11500 : 15500;
 
+    const bSize = 64;
     const c = document.createElement('canvas');
-    c.width = 32;
-    c.height = 32;
+    c.width = bSize;
+    c.height = bSize;
     const g = c.getContext('2d')!;
-    const grad = g.createRadialGradient(16, 16, 1, 16, 16, 15);
-    grad.addColorStop(0, 'rgba(255, 210, 195, 1)');
-    grad.addColorStop(0.28, 'rgba(255, 42, 24, 0.95)');
-    grad.addColorStop(0.65, 'rgba(220, 20, 12, 0.38)');
-    grad.addColorStop(1, 'rgba(220, 20, 12, 0)');
-    g.fillStyle = grad;
-    g.fillRect(0, 0, 32, 32);
+    const img = g.createImageData(bSize, bSize);
+    const half = bSize * 0.5;
+    for (let y = 0; y < bSize; y++) {
+      for (let x = 0; x < bSize; x++) {
+        const dx = (x + 0.5 - half) / half;
+        const dy = (y + 0.5 - half) / half;
+        const r = Math.hypot(dx, dy);
+        const idx = (y * bSize + x) * 4;
+        if (r >= 1) {
+          img.data[idx + 3] = 0;
+          continue;
+        }
+        const core = Math.exp(-r * r * 54.0);
+        const scatter = Math.exp(-r * r * 5.4) * 0.22 * Math.pow(1 - r, 1.6);
+        const a = Math.min(1, core * 0.94 + scatter);
+        img.data[idx] = 255;
+        img.data[idx + 1] = Math.round(38 + core * 165);
+        img.data[idx + 2] = Math.round(24 + core * 145);
+        img.data[idx + 3] = Math.round(a * 255);
+      }
+    }
+    g.putImageData(img, 0, 0);
     const beaconTex = new THREE.CanvasTexture(c);
     beaconTex.needsUpdate = true;
 
     this.beaconMat = new THREE.PointsMaterial({
-      color: '#ff3020',
+      color: '#ffffff',
       map: beaconTex,
-      size: 6.5,
+      size: 11.0,
       sizeAttenuation: false,
       transparent: true,
       opacity: 0.42,
@@ -214,8 +230,8 @@ export class DynamicCzechBuildingsStreamer {
 
   setNightFactor(nightFactor: number, timeSec: number): void {
     const nf = Math.max(0, Math.min(1, nightFactor));
-    const pulse = 0.74 + 0.26 * Math.sin(timeSec * 3.2 + 1.1);
-    this.beaconMat.size = 5.2 + nf * 3.4;
+    const pulse = 0.76 + 0.24 * Math.sin(timeSec * 3.2 + 1.1);
+    this.beaconMat.size = 9.0 + nf * 4.8;
     this.beaconMat.opacity = (0.34 + nf * 0.64) * pulse;
   }
 
