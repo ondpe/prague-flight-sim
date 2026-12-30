@@ -450,33 +450,25 @@ body.mobile-mode .start-item {
   cursor: pointer;
 }
 
-.panel-footer {
+.status-row {
   display: flex;
-  justify-content: center;
+  flex-wrap: wrap;
   align-items: center;
-  margin-top: 4px;
-  pointer-events: none;
+  justify-content: center;
+  gap: 5px;
 }
 
 .nd-skip-btn {
   pointer-events: auto;
-  background: rgba(11, 16, 24, 0.88);
-  border: 1px solid rgba(148, 163, 184, 0.42);
-  color: #e2e8f0;
-  font-family: monospace;
-  font-size: 10px;
+  border-color: rgba(56, 189, 248, 0.55);
+  color: #7dd3fc;
   font-weight: 700;
-  letter-spacing: 0.04em;
-  padding: 3px 10px;
-  border-radius: 999px;
   cursor: pointer;
-  backdrop-filter: blur(6px);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
 }
 
 .nd-skip-btn:hover {
   background: rgba(56, 189, 248, 0.22);
-  border-color: rgba(56, 189, 248, 0.75);
+  border-color: rgba(56, 189, 248, 0.85);
   color: #ffffff;
 }
 

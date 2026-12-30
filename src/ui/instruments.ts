@@ -214,10 +214,28 @@ export class InstrumentPanel {
     this.ndSkipBtn = null;
     this.lastRouteRedrawMs = 0;
 
+    const statusRow = document.createElement('div');
+    statusRow.className = 'status-row';
     const status = document.createElement('div');
     status.className = 'status-strip';
     this.statusEl = status;
-    this.contentEl.appendChild(status);
+    statusRow.appendChild(status);
+
+    if (this.onSkipWaypoint) {
+      const skipBtn = document.createElement('button');
+      skipBtn.type = 'button';
+      skipBtn.className = 'badge nd-skip-btn hidden';
+      skipBtn.title = 'Přeskočit aktivní waypoint';
+      skipBtn.textContent = 'SKIP WP ⏭';
+      skipBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        skipBtn.blur();
+        this.onSkipWaypoint?.();
+      });
+      statusRow.appendChild(skipBtn);
+      this.ndSkipBtn = skipBtn;
+    }
+    this.contentEl.appendChild(statusRow);
 
     const row = document.createElement('div');
     row.className = this.hasGlass ? `dial-row has-glass glass-${this.cockpitMode}` : 'dial-row analog-only';
@@ -236,24 +254,6 @@ export class InstrumentPanel {
       row.appendChild(this.buildVsi());
     }
     this.contentEl.appendChild(row);
-
-    if (this.onSkipWaypoint) {
-      const footer = document.createElement('div');
-      footer.className = 'panel-footer';
-      const skipBtn = document.createElement('button');
-      skipBtn.type = 'button';
-      skipBtn.className = 'nd-skip-btn hidden';
-      skipBtn.title = 'Přeskočit aktivní waypoint';
-      skipBtn.textContent = 'SKIP WP ⏭';
-      skipBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        skipBtn.blur();
-        this.onSkipWaypoint?.();
-      });
-      footer.appendChild(skipBtn);
-      this.contentEl.appendChild(footer);
-      this.ndSkipBtn = skipBtn;
-    }
   }
 
   /** Clean frameless airliner Glass Cockpit PFD (200x200): FMA, Attitude Sphere, Scrolling IAS/ALT/HDG Tapes & ILS */
