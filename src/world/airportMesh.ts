@@ -633,6 +633,17 @@ export function buildAirportsWorld(
   const papiBoxGeom = new THREE.BoxGeometry(1.45, 0.52, 0.72);
   const papiBoxMat = new THREE.MeshLambertMaterial({ color: '#d9a426', flatShading: true });
   const papiGlowTex = makePapiGlowTexture();
+
+  // Shared architectural terminal & control tower geometries/materials for European airports
+  const termBoxGeo = new THREE.BoxGeometry(1, 1, 1);
+  const towerShaftGeo = new THREE.CylinderGeometry(3.8, 5.4, 1, 8);
+  const towerCabGeo = new THREE.CylinderGeometry(8.2, 6.2, 6.2, 8);
+  const towerRoofGeo = new THREE.CylinderGeometry(8.8, 8.8, 1.4, 8);
+  const termBodyMat = new THREE.MeshLambertMaterial({ color: '#d5dce4', flatShading: true });
+  const termGlassMat = new THREE.MeshLambertMaterial({ color: '#5f86a8', flatShading: true });
+  const towerShaftMat = new THREE.MeshLambertMaterial({ color: '#cfd6de', flatShading: true });
+  const towerCabMat = new THREE.MeshLambertMaterial({ color: '#3b536b', flatShading: true });
+  const CUSTOM_HUB_ICAOS = new Set(['LKPR', 'LKTB', 'LKMT', 'LKPD', 'LKKV', 'LKCS']);
   const sockRedMat = new THREE.MeshLambertMaterial({ color: '#ef4444', flatShading: true, side: THREE.DoubleSide });
   const sockWhiteMat = new THREE.MeshLambertMaterial({ color: '#f8fafc', flatShading: true, side: THREE.DoubleSide });
   const sockSegGeoms = [
@@ -1155,6 +1166,126 @@ export function buildAirportsWorld(
       tAmberMesh.visible = false;
       apGroup.add(tAmberMesh);
       taxiLightMeshes.push(tAmberMesh);
+    }
+
+    // 2. Stylized terminal concourse & control tower for European / regional paved airports
+    if (!CUSTOM_HUB_ICAOS.has(ap.icao) && ap.runways.length > 0) {
+      const rwy = ap.runways[0];
+      if (rwy.surface === 'paved' && rwy.lengthM >= 1100) {
+        const [e0, e1] = rwy.ends;
+        const rdx = e1.x - e0.x;
+        const rdz = e1.z - e0.z;
+        const rLen = Math.hypot(rdx, rdz);
+        if (rLen >= 1000) {
+          const ux = rdx / rLen;
+          const uz = rdz / rLen;
+          const rx = -uz;
+          const rz = ux;
+          const rcx = (e0.x + e1.x) * 0.5;
+          const rcz = (e0.z + e1.z) * 0.5;
+
+          const dotToCenter = (ap.x - rcx) * rx + (ap.z - rcz) * rz;
+          let side = Math.abs(dotToCenter) > 40 ? (dotToCenter >= 0 ? 1 : -1) : 1;
+
+          const twOff = Math.round(rwy.widthM * 0.5 + 95);
+          const apronLen = Math.min(820, Math.max(220, Math.round(rLen * 0.26)));
+          const apronDepth = Math.min(200, Math.max(85, Math.round(rLen * 0.06)));
+          const termAcross = twOff + 22 + apronDepth + 24;
+
+          // Verify clearance from any secondary runway; flip side if too close
+          const isClearOfRunways = (wx: number, wz: number): boolean => {
+            for (let ri = 0; ri < ap.runways.length; ri++) {
+              const other = ap.runways[ri];
+              const [oe0, oe1] = other.ends;
+              const odx = oe1.x - oe0.x;
+              const odz = oe1.z - oe0.z;
+              const olen = Math.hypot(odx, odz);
+              if (olen < 10) continue;
+              const oux = odx / olen;
+              const ouz = odz / olen;
+              const proj = (wx - oe0.x) * oux + (wz - oe0.z) * ouz;
+              if (proj < -120 || proj > olen + 120) continue;
+              const perp = Math.abs((wx - oe0.x) * -ouz + (wz - oe0.z) * oux);
+              if (perp < other.widthM * 0.5 + 95) return false;
+            }
+            return true;
+          };
+
+          let sx = rx * side;
+          let sz = rz * side;
+          let termWx = rcx + sx * termAcross;
+          let termWz = rcz + sz * termAcross;
+          if (!isClearOfRunways(termWx, termWz)) {
+            side = -side;
+            sx = rx * side;
+            sz = rz * side;
+            termWx = rcx + sx * termAcross;
+            termWz = rcz + sz * termAcross;
+          }
+
+          if (isClearOfRunways(termWx, termWz)) {
+            const baseY = rwy.elevationM + 0.8;
+            const termLen = Math.min(340, Math.max(90, Math.round(apronLen * 0.58)));
+            const termH = rLen >= 2600 ? 18 : rLen >= 1800 ? 14 : 11;
+            const termD = rLen >= 2600 ? 44 : 34;
+            const yaw = -Math.atan2(ux, -uz);
+
+            const hubGroup = new THREE.Group();
+            hubGroup.position.set(termWx - ox, baseY, termWz - oz);
+            hubGroup.rotation.y = yaw;
+
+            // Main terminal hall + upper glass facade band
+            const mainHall = new THREE.Mesh(termBoxGeo, termBodyMat);
+            mainHall.scale.set(termD, termH, termLen);
+            mainHall.position.set(0, termH * 0.5, 0);
+            hubGroup.add(mainHall);
+
+            const glassBand = new THREE.Mesh(termBoxGeo, termGlassMat);
+            glassBand.scale.set(termD + 0.8, termH * 0.42, termLen * 0.94);
+            glassBand.position.set(0, termH * 0.58, 0);
+            hubGroup.add(glassBand);
+
+            // Concourse pier wings on large international airports (>= 2600 m runway)
+            if (rLen >= 2600) {
+              const pierLen = Math.round(termLen * 0.36);
+              for (const endDir of [-1, 1]) {
+                const pier = new THREE.Mesh(termBoxGeo, termBodyMat);
+                pier.scale.set(22, termH * 0.68, pierLen);
+                pier.position.set(-side * (termD * 0.5 + 10), termH * 0.34, endDir * (termLen * 0.32));
+                hubGroup.add(pier);
+              }
+            }
+
+            // Control tower beside the terminal
+            const twrH = rLen >= 2800 ? 52 : rLen >= 1800 ? 40 : 28;
+            const twrZ = -termLen * 0.5 - 32;
+            const shaft = new THREE.Mesh(towerShaftGeo, towerShaftMat);
+            shaft.scale.set(1, twrH, 1);
+            shaft.position.set(0, twrH * 0.5, twrZ);
+            hubGroup.add(shaft);
+
+            const cab = new THREE.Mesh(towerCabGeo, towerCabMat);
+            cab.position.set(0, twrH + 2.8, twrZ);
+            hubGroup.add(cab);
+
+            const roof = new THREE.Mesh(towerRoofGeo, termBodyMat);
+            roof.position.set(0, twrH + 6.4, twrZ);
+            hubGroup.add(roof);
+
+            apGroup.add(hubGroup);
+
+            // Red aviation obstruction beacon on top of the control tower
+            const twrLocalX = termWx - ox + ux * twrZ;
+            const twrLocalZ = termWz - oz + uz * twrZ;
+            const twrBeacon = makeSoftLightPoints([twrLocalX, baseY + twrH + 8.0, twrLocalZ], alsRedMat);
+            if (twrBeacon) apGroup.add(twrBeacon);
+
+            // Soft night ground floodlight pools around terminal & tower
+            apronGlowPools.push(termWx - ox, baseY + 0.35, termWz - oz, Math.min(220, termLen * 1.15 + 45));
+            apronGlowPools.push(twrLocalX, baseY + 0.35, twrLocalZ, 85);
+          }
+        }
+      }
     }
 
     if (apronGlowPools.length > 0) {
