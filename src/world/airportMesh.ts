@@ -11,15 +11,14 @@ interface PapiUnit {
   dirX: number;
   dirZ: number;
   group: THREE.Group;
-  lights: THREE.Mesh[];
-  materials: THREE.MeshBasicMaterial[];
+  lights: THREE.Sprite[];
+  materials: THREE.SpriteMaterial[];
   wasVisible: boolean;
 }
 
 const PAPI_THRESHOLDS_DEG = [3.5, 3.17, 2.83, 2.5];
 const COLOR_WHITE = new THREE.Color('#fff9e6');
-const COLOR_RED = new THREE.Color('#ff2424');
-const COLOR_OFF = new THREE.Color('#2a2a2a');
+const COLOR_RED = new THREE.Color('#ff2b22');
 
 interface WindsockUnit {
   x: number;
@@ -299,15 +298,49 @@ const AIRPORT_LIGHT_FRAG = /* glsl */ `
     float r2 = dot(p, p);
     if (r2 > 0.25) discard;
     float r = sqrt(r2) * 2.0;
-    // Tiny pinpoint lamp filament + free atmospheric Gaussian scatter (zero hard sphere edge)
-    float core = exp(-r * r * 38.0);
-    float scatter = exp(-r * r * 4.8) * uScatter * pow(max(0.0, 1.0 - r), 1.4);
-    float intensity = (core * 0.92 + scatter) * uOpacity * vDistFade;
+    // Realistic lamp bulb core + gentle atmospheric glow fading smoothly "do ztracena"
+    float core = exp(-r * r * 18.0);
+    float scatter = exp(-r * r * 3.6) * uScatter * pow(max(0.0, 1.0 - r), 1.8);
+    float intensity = (core * 0.90 + scatter) * uOpacity * vDistFade;
     if (intensity <= 0.004) discard;
-    vec3 col = mix(uColor, vec3(1.0, 0.99, 0.96), core * 0.42);
+    vec3 col = mix(uColor, vec3(1.0, 0.99, 0.96), core * 0.38);
     gl_FragColor = vec4(col * intensity, intensity);
   }
 `;
+
+function makePapiGlowTexture(): THREE.CanvasTexture {
+  const size = 64;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const g = c.getContext('2d')!;
+  const img = g.createImageData(size, size);
+  const half = size * 0.5;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const dx = (x + 0.5 - half) / half;
+      const dy = (y + 0.5 - half) / half;
+      // Slightly wider horizontal reflector beam feel
+      const r = Math.hypot(dx * 0.92, dy * 1.08);
+      const idx = (y * size + x) * 4;
+      if (r >= 1) {
+        img.data[idx + 3] = 0;
+        continue;
+      }
+      const core = Math.exp(-r * r * 15.0);
+      const halo = Math.exp(-r * r * 3.4) * 0.36 * Math.pow(1 - r, 1.8);
+      const a = Math.min(1, core * 0.96 + halo);
+      img.data[idx] = 255;
+      img.data[idx + 1] = 255;
+      img.data[idx + 2] = 255;
+      img.data[idx + 3] = Math.round(a * 255);
+    }
+  }
+  g.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(c);
+  tex.needsUpdate = true;
+  return tex;
+}
 
 function makeAirportLightMat(
   hexColor: string,
@@ -531,22 +564,24 @@ export function buildAirportsWorld(
   const poleMat = new THREE.MeshLambertMaterial({ color: '#e2e8f0', flatShading: true });
   const alsStanchionMat = new THREE.MeshLambertMaterial({ color: '#94a3b8', flatShading: true });
 
-  // Crisp pinpoint runway & approach lights with free atmospheric scatter (no hard sphere blobs)
-  const rwyGreenMat = makeAirportLightMat('#34f57a', 950, 2.4, 11.5, 0.85, 0.22);
-  const rwyRedMat = makeAirportLightMat('#ff3b30', 950, 2.4, 11.5, 0.85, 0.22);
-  const rwyEdgeMat = makeAirportLightMat('#ffe9b3', 880, 2.2, 10.5, 0.82, 0.20);
-  const rwyCenterMat = makeAirportLightMat('#f8fafc', 620, 1.8, 7.5, 0.78, 0.18);
-  const alsWhiteMat = makeAirportLightMat('#fffdf5', 1150, 2.6, 13.5, 0.90, 0.25);
-  const alsRedMat = makeAirportLightMat('#ff3326', 1020, 2.4, 12.0, 0.88, 0.24);
+  // Realistic runway & approach lamps with gentle atmospheric glow fading "do ztracena"
+  const rwyGreenMat = makeAirportLightMat('#34f57a', 1250, 3.0, 15.0, 0.88, 0.28);
+  const rwyRedMat = makeAirportLightMat('#ff3b30', 1250, 3.0, 15.0, 0.88, 0.28);
+  const rwyEdgeMat = makeAirportLightMat('#ffe9b3', 1150, 2.8, 14.0, 0.85, 0.26);
+  const rwyCenterMat = makeAirportLightMat('#f8fafc', 820, 2.3, 10.0, 0.80, 0.22);
+  const alsWhiteMat = makeAirportLightMat('#fffdf5', 1480, 3.4, 17.5, 0.92, 0.32);
+  const alsRedMat = makeAirportLightMat('#ff3326', 1320, 3.2, 16.0, 0.90, 0.30);
 
   // Night taxiway lighting materials (faded in smoothly from dusk to night)
-  const taxiBlueMat = makeAirportLightMat('#38a8ff', 680, 2.0, 8.5, 0.85, 0.20);
-  const taxiGreenMat = makeAirportLightMat('#34f57a', 520, 1.8, 7.0, 0.80, 0.18);
-  const taxiAmberMat = makeAirportLightMat('#fbbf24', 720, 2.1, 8.8, 0.88, 0.22);
+  const taxiBlueMat = makeAirportLightMat('#38a8ff', 920, 2.5, 11.5, 0.86, 0.26);
+  const taxiGreenMat = makeAirportLightMat('#34f57a', 720, 2.2, 9.5, 0.82, 0.22);
+  const taxiAmberMat = makeAirportLightMat('#fbbf24', 960, 2.6, 12.0, 0.88, 0.28);
   const taxiLightMeshes: THREE.Object3D[] = [];
   const rwyLightMats = [rwyGreenMat, rwyRedMat, rwyEdgeMat, alsWhiteMat, alsRedMat];
 
-  const papiSphereGeom = new THREE.SphereGeometry(1.8, 7, 7);
+  const papiBoxGeom = new THREE.BoxGeometry(1.45, 0.52, 0.72);
+  const papiBoxMat = new THREE.MeshLambertMaterial({ color: '#d9a426', flatShading: true });
+  const papiGlowTex = makePapiGlowTexture();
   const sockRedMat = new THREE.MeshLambertMaterial({ color: '#ef4444', flatShading: true, side: THREE.DoubleSide });
   const sockWhiteMat = new THREE.MeshLambertMaterial({ color: '#f8fafc', flatShading: true, side: THREE.DoubleSide });
   const sockSegGeoms = [
@@ -918,20 +953,34 @@ export function buildAirportsWorld(
 
         const papiGroup = new THREE.Group();
         papiGroup.visible = false;
-        const lights: THREE.Mesh[] = [];
-        const materials: THREE.MeshBasicMaterial[] = [];
+        const lights: THREE.Sprite[] = [];
+        const materials: THREE.SpriteMaterial[] = [];
 
         for (let i = 0; i < 4; i++) {
           const offsetLeft = (3 - i) * 9;
-          const mat = new THREE.MeshBasicMaterial({ color: COLOR_WHITE.clone() });
-          const mesh = new THREE.Mesh(papiSphereGeom, mat);
-          mesh.position.set(
-            papiCenterX - ox - rightX * offsetLeft,
-            papiY,
-            papiCenterZ - oz - rightZ * offsetLeft,
-          );
-          papiGroup.add(mesh);
-          lights.push(mesh);
+          const lx = papiCenterX - ox - rightX * offsetLeft;
+          const lz = papiCenterZ - oz - rightZ * offsetLeft;
+
+          // Physical low-profile PAPI reflector housing facing approaching aircraft
+          const box = new THREE.Mesh(papiBoxGeom, papiBoxMat);
+          box.position.set(lx, rwy.elevationM + 1.48, lz);
+          box.rotation.y = -rad;
+          papiGroup.add(box);
+
+          // Directional glowing reflector lamp sprite
+          const mat = new THREE.SpriteMaterial({
+            map: papiGlowTex,
+            color: COLOR_WHITE.clone(),
+            transparent: true,
+            opacity: 0.95,
+            depthWrite: false,
+            blending: THREE.AdditiveBlending,
+          });
+          const sprite = new THREE.Sprite(mat);
+          sprite.position.set(lx - dirX * 0.45, rwy.elevationM + 1.62, lz - dirZ * 0.45);
+          sprite.scale.set(3.2, 2.8, 1);
+          papiGroup.add(sprite);
+          lights.push(sprite);
           materials.push(mat);
         }
         apGroup.add(papiGroup);
@@ -1095,20 +1144,21 @@ export function buildAirportsWorld(
       const distAhead = -(rx * p.dirX + rz * p.dirZ);
       const horizDist = Math.sqrt(distSq);
 
-      if (distAhead < 20 || horizDist > 12000) {
+      if (distAhead < 12 || horizDist > 12000) {
         for (let k = 0; k < 4; k++) {
-          p.materials[k].color.copy(COLOR_OFF);
-          p.lights[k].scale.setScalar(1);
+          p.lights[k].visible = false;
         }
         continue;
       }
 
       const angleDeg = Math.atan2(aircraftPos.y - p.y, distAhead) * RAD_TO_DEG;
-      const visScale = Math.max(1, Math.min(7.5, horizDist / 750));
+      const beamW = Math.max(2.6, Math.min(44, 2.2 + horizDist * 0.0042));
+      const beamH = beamW * 0.85;
 
       for (let k = 0; k < 4; k++) {
+        p.lights[k].visible = true;
         p.materials[k].color.copy(angleDeg >= PAPI_THRESHOLDS_DEG[k] ? COLOR_WHITE : COLOR_RED);
-        p.lights[k].scale.setScalar(visScale);
+        p.lights[k].scale.set(beamW, beamH, 1);
       }
     }
   }
