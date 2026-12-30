@@ -47,6 +47,7 @@ import type {
   AirportData,
   AirportGroundData,
   AirspaceData,
+  EuropeOutlineData,
   FlightDestination,
   IlsStation,
   OverviewData,
@@ -73,20 +74,23 @@ async function loadCoreData(): Promise<{
   elevBuffer: ArrayBuffer;
   airports: AirportData[];
   airportGround: AirportGroundData;
+  euroGroundReal: AirportGroundData | null;
 }> {
-  const [metaRes, elevRes, airportsRes, taxiRes] = await Promise.all([
+  const [metaRes, elevRes, airportsRes, taxiRes, euroTaxiRes] = await Promise.all([
     fetch('./data/prague/metadata.json'),
     fetch('./data/prague/elevation.bin'),
     fetch('./data/prague/airports.json'),
     fetch('./data/prague/taxiways.json'),
+    fetch('./data/prague/europe_taxiways.json').catch(() => null),
   ]);
-  const [meta, elevBuffer, airportsJson, airportGround] = await Promise.all([
+  const [meta, elevBuffer, airportsJson, airportGround, euroGroundReal] = await Promise.all([
     metaRes.json() as Promise<RegionMetadata>,
     elevRes.arrayBuffer(),
     airportsRes.json() as Promise<{ airports: AirportData[] }>,
     taxiRes.json() as Promise<AirportGroundData>,
+    euroTaxiRes && euroTaxiRes.ok ? (euroTaxiRes.json() as Promise<AirportGroundData>) : Promise.resolve(null),
   ]);
-  return { meta, elevBuffer, airports: airportsJson.airports, airportGround };
+  return { meta, elevBuffer, airports: airportsJson.airports, airportGround, euroGroundReal };
 }
 
 function buildPresets(meta: RegionMetadata, airports: AirportData[], ilsStations: IlsStation[]): StartPreset[] {
@@ -221,15 +225,23 @@ async function bootstrap(): Promise<void> {
 
   const isTouch = detectTouchDevice();
 
-  // PHASE 1: Instant terrain + Czech airports + European hubs + taxiways & aprons
-  const { meta, elevBuffer, airports: coreAirports, airportGround: coreGround } = await loadCoreData();
+  // PHASE 1: Instant terrain + Czech airports + European hubs + real OSM taxiways, aprons & terminals
+  const { meta, elevBuffer, airports: coreAirports, airportGround: coreGround, euroGroundReal } = await loadCoreData();
   const seenIcaos = new Set(coreAirports.map((a) => a.icao));
   const euroAirports = buildEuropeanAirports(meta).filter((a) => !seenIcaos.has(a.icao));
   const airports: AirportData[] = [...coreAirports, ...euroAirports];
-  const euroGround = buildEuropeanAirportGround(euroAirports);
+
+  const realEuroIcaos = new Set<string>();
+  if (euroGroundReal) {
+    for (const tw of euroGroundReal.taxiways) realEuroIcaos.add(tw.icao);
+    for (const ap of euroGroundReal.aprons) realEuroIcaos.add(ap.icao);
+  }
+  const missingEuroAirports = euroAirports.filter((a) => !realEuroIcaos.has(a.icao));
+  const euroGroundFallback = buildEuropeanAirportGround(missingEuroAirports);
   const airportGround: AirportGroundData = {
-    aprons: [...coreGround.aprons, ...euroGround.aprons],
-    taxiways: [...coreGround.taxiways, ...euroGround.taxiways],
+    aprons: [...coreGround.aprons, ...(euroGroundReal?.aprons ?? []), ...euroGroundFallback.aprons],
+    taxiways: [...coreGround.taxiways, ...(euroGroundReal?.taxiways ?? []), ...euroGroundFallback.taxiways],
+    buildings: [...(coreGround.buildings ?? []), ...(euroGroundReal?.buildings ?? [])],
   };
   const terrain = new TerrainQuery(meta, elevBuffer, airports, airportGround);
   const ilsStations = buildIlsStations(airports);
@@ -767,6 +779,12 @@ async function bootstrap(): Promise<void> {
   void loadEuropeanNavaids(meta).then((navaids) => {
     if (navaids.length > 0) navMap.setNavaids(navaids);
   });
+  void fetch('./data/prague/europe_outline.json')
+    .then((r) => (r.ok ? (r.json() as Promise<EuropeOutlineData>) : null))
+    .then((outline) => {
+      if (outline) navMap.setEuropeOutline(outline);
+    })
+    .catch(() => {});
 
   topBarHandle = buildTopBar(topBarEl, AIRCRAFT_LIST, presets, airports, ilsStations, weather.state, {
     onAircraftChange: (id) => {

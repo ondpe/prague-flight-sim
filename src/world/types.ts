@@ -111,9 +111,28 @@ export interface TaxiwayData {
   pts: number[];
 }
 
+export interface AirportBuildingData {
+  icao: string;
+  x: number;
+  z: number;
+  y: number;
+  w: number;
+  d: number;
+  h: number;
+  yaw: number;
+}
+
 export interface AirportGroundData {
   aprons: ApronData[];
   taxiways: TaxiwayData[];
+  buildings?: AirportBuildingData[];
+}
+
+export interface EuropeOutlineData {
+  land: number[][];
+  lakes: number[][];
+  borders: number[][];
+  rivers: number[][];
 }
 
 export interface AirspaceData {

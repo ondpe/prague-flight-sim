@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import earcut from 'earcut';
 import { DEG_TO_RAD, RAD_TO_DEG } from '../physics/atmosphere';
 import { appendSmoothRibbon } from './ribbon';
-import type { AirportData, AirportGroundData, ApronData, TaxiwayData } from './types';
+import type { AirportBuildingData, AirportData, AirportGroundData, ApronData, TaxiwayData } from './types';
 
 interface PapiUnit {
   x: number;
@@ -504,9 +504,12 @@ export function buildAirportsWorld(
   const windsocks: WindsockUnit[] = [];
   const airportChunks: AirportChunk[] = [];
 
-  // Map aprons & taxiways to their nearest airport so they share its exact local-origin Float64 group
+  // Map aprons, taxiways & real OSM terminal buildings to their nearest airport so they share its Float64 local origin
   const apronsByAp = new Map<number, ApronData[]>();
   const taxiwaysByAp = new Map<number, TaxiwayData[]>();
+  const buildingsByAp = new Map<number, AirportBuildingData[]>();
+  const icaoToIdx = new Map<string, number>();
+  for (let i = 0; i < airports.length; i++) icaoToIdx.set(airports[i].icao, i);
 
   const findNearestAirportIdx = (wx: number, wz: number): number => {
     let bestIdx = 0;
@@ -526,7 +529,7 @@ export function buildAirportsWorld(
   if (groundData && airports.length > 0) {
     for (const apr of groundData.aprons) {
       if (apr.pts.length < 6) continue;
-      const idx = findNearestAirportIdx(apr.pts[0], apr.pts[1]);
+      const idx = icaoToIdx.get(apr.icao) ?? findNearestAirportIdx(apr.pts[0], apr.pts[1]);
       let list = apronsByAp.get(idx);
       if (!list) {
         list = [];
@@ -536,13 +539,24 @@ export function buildAirportsWorld(
     }
     for (const tw of groundData.taxiways) {
       if (tw.pts.length < 4) continue;
-      const idx = findNearestAirportIdx(tw.pts[0], tw.pts[1]);
+      const idx = icaoToIdx.get(tw.icao) ?? findNearestAirportIdx(tw.pts[0], tw.pts[1]);
       let list = taxiwaysByAp.get(idx);
       if (!list) {
         list = [];
         taxiwaysByAp.set(idx, list);
       }
       list.push(tw);
+    }
+    if (groundData.buildings) {
+      for (const b of groundData.buildings) {
+        const idx = icaoToIdx.get(b.icao) ?? findNearestAirportIdx(b.x, b.z);
+        let list = buildingsByAp.get(idx);
+        if (!list) {
+          list = [];
+          buildingsByAp.set(idx, list);
+        }
+        list.push(b);
+      }
     }
   }
 
@@ -1169,8 +1183,54 @@ export function buildAirportsWorld(
       taxiLightMeshes.push(tAmberMesh);
     }
 
-    // 2. Stylized terminal concourse & control tower placed along the airport's actual apron landside edge
-    if (!CUSTOM_HUB_ICAOS.has(ap.icao) && ap.runways.length > 0) {
+    // 2. Real OSM terminal & airport hub buildings (from pre-extracted z=14 data) with procedural fallback
+    const apRealBldgs = buildingsByAp.get(apIdx);
+    if (!CUSTOM_HUB_ICAOS.has(ap.icao) && apRealBldgs && apRealBldgs.length > 0) {
+      const twrBeaconCoords: number[] = [];
+      let tallestTower: AirportBuildingData | null = null;
+      for (const b of apRealBldgs) {
+        const lx = b.x - ox;
+        const lz = b.z - oz;
+        const by = b.y + 0.8;
+        const grp = new THREE.Group();
+        grp.position.set(lx, by, lz);
+        grp.rotation.y = -b.yaw;
+
+        const isTower = b.h >= 24 && Math.max(b.w, b.d) <= 36;
+        if (isTower) {
+          const shaft = new THREE.Mesh(towerShaftGeo, towerShaftMat);
+          shaft.scale.set(1, b.h, 1);
+          shaft.position.set(0, b.h * 0.5, 0);
+          const cab = new THREE.Mesh(towerCabGeo, towerCabMat);
+          cab.position.set(0, b.h + 2.5, 0);
+          const roof = new THREE.Mesh(towerRoofGeo, termBodyMat);
+          roof.position.set(0, b.h + 6.0, 0);
+          grp.add(shaft, cab, roof);
+          twrBeaconCoords.push(lx, by + b.h + 7.5, lz);
+          apronGlowPools.push(lx, by + 0.35, lz, 85);
+        } else {
+          const hall = new THREE.Mesh(termBoxGeo, termBodyMat);
+          hall.scale.set(b.w, b.h, b.d);
+          hall.position.set(0, b.h * 0.5, 0);
+          grp.add(hall);
+          if (b.w * b.d >= 2400) {
+            const glass = new THREE.Mesh(termBoxGeo, termGlassMat);
+            glass.scale.set(b.w + 0.7, b.h * 0.42, b.d + 0.7);
+            glass.position.set(0, b.h * 0.58, 0);
+            grp.add(glass);
+            apronGlowPools.push(lx, by + 0.35, lz, Math.min(220, Math.max(b.w, b.d) * 1.15 + 36));
+          }
+        }
+        apGroup.add(grp);
+        if (!tallestTower || b.h > tallestTower.h) tallestTower = b;
+      }
+      // Guarantee at least one red obstruction beacon on the tallest airport structure
+      if (twrBeaconCoords.length === 0 && tallestTower) {
+        twrBeaconCoords.push(tallestTower.x - ox, tallestTower.y + tallestTower.h + 2.5, tallestTower.z - oz);
+      }
+      const twrBeacons = makeSoftLightPoints(twrBeaconCoords, alsRedMat);
+      if (twrBeacons) apGroup.add(twrBeacons);
+    } else if (!CUSTOM_HUB_ICAOS.has(ap.icao) && ap.runways.length > 0) {
       const rwy = ap.runways[0];
       if (rwy.surface === 'paved' && rwy.lengthM >= 1100) {
         const maxRwyLen = ap.runways.reduce((m, r) => Math.max(m, r.lengthM), 0);

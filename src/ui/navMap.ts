@@ -20,6 +20,7 @@ import type {
   AirspaceData,
   CoverData,
   DynamicTilePayload,
+  EuropeOutlineData,
   FlightDestination,
   FlightPlanSnapshot,
   InfraData,
@@ -205,10 +206,11 @@ export class NavMapPanel {
 
   private readonly mPerLat = 111320;
   private readonly mPerLon: number;
-  private readonly euroLandPolys: number[][];
+  private euroLandPolys: number[][];
+  private euroLakePolys: number[][] = [];
   private readonly euroReliefPolys: { tier: 1 | 2; pts: number[] }[];
-  private readonly euroRiverLines: number[][];
-  private readonly euroBorderLines: number[][];
+  private euroRiverLines: number[][];
+  private euroBorderLines: number[][];
   private readonly euroCities: { name: string; tier: 1 | 2; x: number; z: number }[];
   private readonly euroFirLabels: { icao: string; name: string; x: number; z: number }[];
 
@@ -484,6 +486,25 @@ export class NavMapPanel {
     this.primaryRoads = indexLines(primary, 160);
     this.secondaryRoads = indexLines(secondary, 120);
     this.mainRails = indexLines(rails, 400);
+    this.baseDirty = true;
+    if (this.open) this.renderFrame(true);
+  }
+
+  setEuropeOutline(outline: EuropeOutlineData): void {
+    const projectFlat = (flatLatLon: number[]): number[] => {
+      const out = new Array<number>(flatLatLon.length);
+      for (let i = 0; i < flatLatLon.length; i += 2) {
+        const lat = flatLatLon[i];
+        const lon = flatLatLon[i + 1];
+        out[i] = (lon - this.meta.originLon) * this.mPerLon;
+        out[i + 1] = -(lat - this.meta.originLat) * this.mPerLat;
+      }
+      return out;
+    };
+    if (outline.land.length > 0) this.euroLandPolys = outline.land.map(projectFlat);
+    if (outline.lakes.length > 0) this.euroLakePolys = outline.lakes.map(projectFlat);
+    if (outline.borders.length > 0) this.euroBorderLines = outline.borders.map(projectFlat);
+    if (outline.rivers.length > 0) this.euroRiverLines = outline.rivers.map(projectFlat);
     this.baseDirty = true;
     if (this.open) this.renderFrame(true);
   }
@@ -1167,6 +1188,24 @@ export class NavMapPanel {
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
+    }
+
+    // 0a1. Major European lakes (Geneva, Constance, Balaton, Garda, Vänern, etc.)
+    if (this.euroLakePolys.length > 0) {
+      ctx.fillStyle = '#0c1c2c';
+      for (let i = 0; i < this.euroLakePolys.length; i++) {
+        const pts = this.euroLakePolys[i];
+        if (pts.length < 6) continue;
+        ctx.beginPath();
+        const [sx0, sy0] = this.worldToScreen(pts[0], pts[1]);
+        ctx.moveTo(sx0, sy0);
+        for (let k = 2; k < pts.length; k += 2) {
+          const [sx, sy] = this.worldToScreen(pts[k], pts[k + 1]);
+          ctx.lineTo(sx, sy);
+        }
+        ctx.closePath();
+        ctx.fill();
+      }
     }
 
     // 0a2. Multi-tier European mountain & highland relief shading (Alps, Pyrenees, Carpathians, Apennines, Dinaric, Scandes...)
