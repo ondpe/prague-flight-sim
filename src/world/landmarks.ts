@@ -129,6 +129,49 @@ export function buildCzechLandmarks(terrain: TerrainQuery): CzechLandmarksHandle
   const coolingGeo = createCoolingTowerGeo();
   const beaconCoords: number[] = [];
 
+  const hubGlowGeo = new THREE.PlaneGeometry(1, 1);
+  hubGlowGeo.rotateX(-Math.PI / 2);
+  const hubGlowTex = (() => {
+    const size = 64;
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const g = c.getContext('2d')!;
+    const img = g.createImageData(size, size);
+    const half = size * 0.5;
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const r = Math.hypot((x + 0.5 - half) / half, (y + 0.5 - half) / half);
+        const idx = (y * size + x) * 4;
+        if (r >= 1) {
+          img.data[idx + 3] = 0;
+          continue;
+        }
+        const a = Math.exp(-r * r * 4.4) * Math.pow(1 - r, 1.4);
+        img.data[idx] = 255;
+        img.data[idx + 1] = 242;
+        img.data[idx + 2] = 208;
+        img.data[idx + 3] = Math.round(a * 255);
+      }
+    }
+    g.putImageData(img, 0, 0);
+    const t = new THREE.CanvasTexture(c);
+    t.needsUpdate = true;
+    return t;
+  })();
+  const hubGlowMat = new THREE.MeshBasicMaterial({
+    map: hubGlowTex,
+    color: '#fff4d6',
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    polygonOffset: true,
+    polygonOffsetFactor: -7,
+    polygonOffsetUnits: -7,
+  });
+  const hubGlowMeshes: THREE.Mesh[] = [];
+
   interface LandmarkAnchor {
     node: THREE.Group;
     x: number;
@@ -346,6 +389,16 @@ export function buildCzechLandmarks(terrain: TerrainQuery): CzechLandmarksHandle
       term.position.set(termLen * 0.55 + 22, 8, 12);
       anchor.node.add(twr, cab, term);
       addBeacon(anchor, x, 52, z);
+
+      // Soft warm ground floodlight pools around terminal & tower base at night
+      const g1 = new THREE.Mesh(hubGlowGeo, hubGlowMat);
+      g1.position.set(0, 0.75, 0);
+      g1.scale.set(95, 1, 95);
+      const g2 = new THREE.Mesh(hubGlowGeo, hubGlowMat);
+      g2.position.set(termLen * 0.55 + 22, 0.75, 12);
+      g2.scale.set(termLen * 1.9 + 55, 1, 130);
+      anchor.node.add(g1, g2);
+      hubGlowMeshes.push(g1, g2);
     }
   }
 
@@ -409,6 +462,13 @@ export function buildCzechLandmarks(terrain: TerrainQuery): CzechLandmarksHandle
       const nf = Math.max(0, Math.min(1, nightFactor));
       beaconMat.size = 10.5 + nf * 5.5;
       beaconMat.opacity = (0.38 + nf * 0.62) * pulse;
+
+      const showGlow = nf > 0.06;
+      const gAlpha = Math.min(1, (nf - 0.06) / 0.35);
+      hubGlowMat.opacity = 0.26 * gAlpha;
+      for (let i = 0; i < hubGlowMeshes.length; i++) {
+        hubGlowMeshes[i].visible = showGlow;
+      }
     },
     resnapElevations() {
       let changed = false;

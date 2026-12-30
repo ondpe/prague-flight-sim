@@ -20,6 +20,7 @@ interface LoadedBldgTile {
   cz: number;
   mesh: THREE.InstancedMesh | null;
   beacons: THREE.Points | null;
+  groundGlow: THREE.InstancedMesh | null;
   infraGroup: THREE.Group | null;
   totalCount: number;
   hasDetailDem: boolean;
@@ -82,6 +83,7 @@ export class DynamicCzechBuildingsStreamer {
   readonly group = new THREE.Group();
   private readonly buildingGroup = new THREE.Group();
   private readonly beaconGroup = new THREE.Group();
+  private readonly groundGlowGroup = new THREE.Group();
   private readonly infraGroup = new THREE.Group();
   mode: BuildingMode = 'auto';
 
@@ -95,8 +97,15 @@ export class DynamicCzechBuildingsStreamer {
   private readonly maxInfraRadiusM: number;
 
   private readonly boxGeo = new THREE.BoxGeometry(1, 1, 1);
+  private readonly groundGlowGeo = (() => {
+    const g = new THREE.PlaneGeometry(1, 1);
+    g.rotateX(-Math.PI / 2);
+    return g;
+  })();
   private readonly mat = new THREE.MeshLambertMaterial({ flatShading: true });
   private readonly beaconMat: THREE.PointsMaterial;
+  private readonly groundGlowMat: THREE.MeshBasicMaterial;
+  private currentNightFactor = 0;
   private readonly minorRoadMat = new THREE.MeshLambertMaterial({
     color: '#9399a2',
     flatShading: true,
@@ -223,16 +232,62 @@ export class DynamicCzechBuildingsStreamer {
       blending: THREE.AdditiveBlending,
     });
 
+    // Soft warm yellow-white ground-level light spill around city buildings at night
+    const gCanvas = document.createElement('canvas');
+    gCanvas.width = 64;
+    gCanvas.height = 64;
+    const gg = gCanvas.getContext('2d')!;
+    const gImg = gg.createImageData(64, 64);
+    for (let y = 0; y < 64; y++) {
+      for (let x = 0; x < 64; x++) {
+        const r = Math.hypot((x + 0.5 - 32) / 32, (y + 0.5 - 32) / 32);
+        const idx = (y * 64 + x) * 4;
+        if (r >= 1) {
+          gImg.data[idx + 3] = 0;
+          continue;
+        }
+        const a = Math.exp(-r * r * 4.6) * Math.pow(1 - r, 1.5);
+        gImg.data[idx] = 255;
+        gImg.data[idx + 1] = 238;
+        gImg.data[idx + 2] = 198;
+        gImg.data[idx + 3] = Math.round(a * 255);
+      }
+    }
+    gg.putImageData(gImg, 0, 0);
+    const groundGlowTex = new THREE.CanvasTexture(gCanvas);
+    groundGlowTex.needsUpdate = true;
+    this.groundGlowMat = new THREE.MeshBasicMaterial({
+      map: groundGlowTex,
+      color: '#fff1cc',
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      polygonOffset: true,
+      polygonOffsetFactor: -6,
+      polygonOffsetUnits: -6,
+    });
+
     this.group.add(this.infraGroup);
+    this.group.add(this.groundGlowGroup);
     this.group.add(this.buildingGroup);
     this.group.add(this.beaconGroup);
+    this.groundGlowGroup.visible = false;
   }
 
   setNightFactor(nightFactor: number, timeSec: number): void {
     const nf = Math.max(0, Math.min(1, nightFactor));
+    this.currentNightFactor = nf;
     const pulse = 0.76 + 0.24 * Math.sin(timeSec * 3.2 + 1.1);
     this.beaconMat.size = 9.0 + nf * 4.8;
     this.beaconMat.opacity = (0.34 + nf * 0.64) * pulse;
+
+    const showGlow = nf > 0.06 && this.buildingGroup.visible;
+    this.groundGlowGroup.visible = showGlow;
+    if (showGlow) {
+      const alpha = Math.min(1, (nf - 0.06) / 0.38);
+      this.groundGlowMat.opacity = 0.14 * alpha;
+    }
   }
 
   setTileTemplate(template: string): void {
@@ -304,6 +359,10 @@ export class DynamicCzechBuildingsStreamer {
       this.beaconGroup.remove(tile.beacons);
       tile.beacons.geometry.dispose();
     }
+    if (tile.groundGlow) {
+      this.groundGlowGroup.remove(tile.groundGlow);
+      tile.groundGlow.dispose();
+    }
     if (tile.infraGroup) {
       this.infraGroup.remove(tile.infraGroup);
       tile.infraGroup.traverse((obj) => {
@@ -372,6 +431,7 @@ export class DynamicCzechBuildingsStreamer {
       const showBuildings = this.mode !== 'off' && this.adaptiveDensity > 0.02;
       this.buildingGroup.visible = showBuildings;
       this.beaconGroup.visible = showBuildings;
+      this.groundGlowGroup.visible = showBuildings && this.currentNightFactor > 0.06;
       const maxBldgDist = Math.min(this.adaptiveRadiusM, Math.max(6000, effectiveVisibilityM * 1.05));
       const maxInfraDist = Math.min(this.maxInfraRadiusM, Math.max(6000, effectiveVisibilityM * 1.05));
 
@@ -386,6 +446,9 @@ export class DynamicCzechBuildingsStreamer {
         }
         if (tile.beacons) {
           tile.beacons.visible = showBuildings && dist <= maxBldgDist;
+        }
+        if (tile.groundGlow) {
+          tile.groundGlow.visible = showBuildings && dist <= maxBldgDist;
         }
 
         if (!tile.mesh) continue;
@@ -619,6 +682,7 @@ export class DynamicCzechBuildingsStreamer {
 
       let mesh: THREE.InstancedMesh | null = null;
       let beacons: THREE.Points | null = null;
+      let groundGlow: THREE.InstancedMesh | null = null;
       let keptCount = 0;
 
       if (rawBuildings.length > 0) {
@@ -712,6 +776,36 @@ export class DynamicCzechBuildingsStreamer {
           beacons.frustumCulled = true;
           this.beaconGroup.add(beacons);
         }
+
+        // Subtle warm ground-level light spill around prominent urban buildings at night (max 55 per tile)
+        const glowCandidates: RawBldg[] = [];
+        for (let k = 0; k < keptCount && glowCandidates.length < 55; k++) {
+          const b = rawBuildings[k];
+          if (b.w * b.d >= 180 || b.h >= 11) {
+            glowCandidates.push(b);
+          }
+        }
+        if (glowCandidates.length > 0) {
+          groundGlow = new THREE.InstancedMesh(this.groundGlowGeo, this.groundGlowMat, glowCandidates.length);
+          for (let k = 0; k < glowCandidates.length; k++) {
+            const b = glowCandidates[k];
+            const sx = Math.min(130, b.w * 2.25 + 18);
+            const sz = Math.min(130, b.d * 2.25 + 18);
+            this.dummy.position.set(b.cx, b.baseY + 0.68, b.cz);
+            this.dummy.rotation.set(0, -b.yaw, 0);
+            this.dummy.scale.set(sx, 1, sz);
+            this.dummy.updateMatrix();
+            groundGlow.setMatrixAt(k, this.dummy.matrix);
+          }
+          groundGlow.instanceMatrix.needsUpdate = true;
+          groundGlow.boundingSphere = new THREE.Sphere(
+            new THREE.Vector3(item.cx, (minY + maxY) * 0.5, item.cz),
+            1400,
+          );
+          groundGlow.frustumCulled = true;
+          groundGlow.renderOrder = 3;
+          this.groundGlowGroup.add(groundGlow);
+        }
       }
 
       // 2. COMPLETE surface local streets (minor/residential, service), tramways & rail station yards/sidings
@@ -804,6 +898,7 @@ export class DynamicCzechBuildingsStreamer {
         cz: item.cz,
         mesh,
         beacons,
+        groundGlow,
         infraGroup: tileInfraGroup,
         totalCount: keptCount,
         hasDetailDem,

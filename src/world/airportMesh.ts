@@ -342,6 +342,38 @@ function makePapiGlowTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+function makeGroundSpillTexture(): THREE.CanvasTexture {
+  const size = 64;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const g = c.getContext('2d')!;
+  const img = g.createImageData(size, size);
+  const half = size * 0.5;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const dx = (x + 0.5 - half) / half;
+      const dy = (y + 0.5 - half) / half;
+      const r = Math.hypot(dx, dy);
+      const idx = (y * size + x) * 4;
+      if (r >= 1) {
+        img.data[idx + 3] = 0;
+        continue;
+      }
+      // Pure soft Gaussian ground spill dissolving seamlessly into the dark pavement
+      const a = Math.exp(-r * r * 4.5) * Math.pow(1 - r, 1.4);
+      img.data[idx] = 255;
+      img.data[idx + 1] = 242;
+      img.data[idx + 2] = 208;
+      img.data[idx + 3] = Math.round(a * 255);
+    }
+  }
+  g.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(c);
+  tex.needsUpdate = true;
+  return tex;
+}
+
 function makeAirportLightMat(
   hexColor: string,
   worldSize: number,
@@ -579,6 +611,20 @@ export function buildAirportsWorld(
   const taxiLightMeshes: THREE.Object3D[] = [];
   const rwyLightMats = [rwyGreenMat, rwyRedMat, rwyEdgeMat, alsWhiteMat, alsRedMat];
 
+  const apronGlowGeom = new THREE.PlaneGeometry(1, 1);
+  apronGlowGeom.rotateX(-Math.PI / 2);
+  const apronGlowMat = new THREE.MeshBasicMaterial({
+    map: makeGroundSpillTexture(),
+    color: '#fff4d6',
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    polygonOffset: true,
+    polygonOffsetFactor: -8,
+    polygonOffsetUnits: -8,
+  });
+
   const papiBoxGeom = new THREE.BoxGeometry(1.45, 0.52, 0.72);
   const papiBoxMat = new THREE.MeshLambertMaterial({ color: '#d9a426', flatShading: true });
   const papiGlowTex = makePapiGlowTexture();
@@ -607,15 +653,26 @@ export function buildAirportsWorld(
     const taxiBlueLights: number[] = [];
     const taxiGreenLights: number[] = [];
     const taxiAmberLights: number[] = [];
+    const apronGlowPools: number[] = []; // [x, y, z, diameter]
 
     // 0. Aprons & Taxiways in airport-local coordinates
     const apAprons = apronsByAp.get(apIdx);
     if (apAprons) {
       for (const apr of apAprons) {
         const localPts = new Array<number>(apr.pts.length);
+        let minAx = Infinity;
+        let maxAx = -Infinity;
+        let minAz = Infinity;
+        let maxAz = -Infinity;
         for (let i = 0; i < apr.pts.length; i += 2) {
-          localPts[i] = apr.pts[i] - ox;
-          localPts[i + 1] = apr.pts[i + 1] - oz;
+          const lx = apr.pts[i] - ox;
+          const lz = apr.pts[i + 1] - oz;
+          localPts[i] = lx;
+          localPts[i + 1] = lz;
+          if (lx < minAx) minAx = lx;
+          if (lx > maxAx) maxAx = lx;
+          if (lz < minAz) minAz = lz;
+          if (lz > maxAz) maxAz = lz;
         }
         const tris = earcut(localPts);
         const y = apr.elev + 1.03;
@@ -633,7 +690,7 @@ export function buildAirportsWorld(
             apronPos.push(x0, y, z0, x2, y, z2, x1, y, z1);
           }
         }
-        // Subtle blue perimeter lights around aprons (every ~55m)
+        // Subtle blue perimeter lights around aprons (every ~55m) + warm terminal apron floodlight pools
         const nVerts = localPts.length / 2;
         for (let i = 0; i < nVerts; i++) {
           const j = (i + 1) % nVerts;
@@ -645,6 +702,22 @@ export function buildAirportsWorld(
             const t = s / steps;
             taxiBlueLights.push(ax + (bx - ax) * t, y + 0.45, az + (bz - az) * t);
           }
+          if (len >= 60) {
+            const floodSteps = Math.min(6, Math.max(1, Math.floor(len / 95)));
+            for (let s = 0; s < floodSteps; s++) {
+              const t = (s + 0.5) / floodSteps;
+              apronGlowPools.push(ax + (bx - ax) * t, y + 0.14, az + (bz - az) * t, 62);
+            }
+          }
+        }
+        const spanA = Math.max(maxAx - minAx, maxAz - minAz);
+        if (spanA >= 40) {
+          apronGlowPools.push(
+            (minAx + maxAx) * 0.5,
+            y + 0.14,
+            (minAz + maxAz) * 0.5,
+            Math.min(180, Math.max(68, spanA * 0.85)),
+          );
         }
       }
     }
@@ -1079,6 +1152,28 @@ export function buildAirportsWorld(
       taxiLightMeshes.push(tAmberMesh);
     }
 
+    if (apronGlowPools.length > 0) {
+      const poolCount = apronGlowPools.length / 4;
+      const glowMesh = new THREE.InstancedMesh(apronGlowGeom, apronGlowMat, poolCount);
+      const dummy = new THREE.Object3D();
+      for (let i = 0; i < poolCount; i++) {
+        const px = apronGlowPools[i * 4];
+        const py = apronGlowPools[i * 4 + 1];
+        const pz = apronGlowPools[i * 4 + 2];
+        const diam = apronGlowPools[i * 4 + 3];
+        dummy.position.set(px, py, pz);
+        dummy.scale.set(diam, 1, diam);
+        dummy.updateMatrix();
+        glowMesh.setMatrixAt(i, dummy.matrix);
+      }
+      glowMesh.instanceMatrix.needsUpdate = true;
+      glowMesh.computeBoundingSphere();
+      glowMesh.visible = false;
+      glowMesh.renderOrder = 8;
+      apGroup.add(glowMesh);
+      taxiLightMeshes.push(glowMesh);
+    }
+
     const poleMesh = makeInstancedSpheres(poleCoords, poleGeom, poleMat);
     if (poleMesh) apGroup.add(poleMesh);
 
@@ -1103,6 +1198,7 @@ export function buildAirportsWorld(
 
     const showTaxi = nf > 0.06;
     const taxiAlpha = Math.min(1, (nf - 0.06) / 0.35);
+    apronGlowMat.opacity = 0.24 * taxiAlpha;
     rwyCenterMat.uniforms.uOpacity.value = 0.25 + 0.65 * taxiAlpha;
     taxiBlueMat.uniforms.uOpacity.value = 0.25 + 0.70 * taxiAlpha;
     taxiGreenMat.uniforms.uOpacity.value = 0.25 + 0.68 * taxiAlpha;
