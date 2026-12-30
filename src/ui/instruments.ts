@@ -1228,10 +1228,9 @@ export class InstrumentPanel {
     }
 
     // 0b. Stabilized predictive flight-path trend vector (5 / 10 / 15 min intervals)
-    // On Airbus: cyan guidance color so it never visually collides with the green flight plan.
-    // On Garmin: green trend curve distinct from magenta active / white upcoming legs.
+    // Shown only when autopilot is engaged (hidden during manual flight so it never whips around).
     const gsMps = gsKt * KT_TO_MPS;
-    if (gsMps > 8) {
+    if (ctx.apEngaged && gsMps > 8) {
       const stepSec = 300; // 5, 10, 15 min
       const totalSec = stepSec * 3;
       const maxTheta = Math.PI * 1.05;
