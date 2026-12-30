@@ -208,7 +208,7 @@ export function buildTopBar(
         <div><b>F / R</b></div><div>Klapky +1 / −1</div>
         <div><b>G</b></div><div>Podvozek</div>
         <div><b>B</b></div><div>Speed brakes / spoilery (RET → ARM → EXT)</div>
-        <div><b>Z</b></div><div>Autopilot zap / vyp</div>
+        <div><b>Z</b></div><div>Autopilot postupně: zapnout (+panel) → odpojit řízení (nechat A/T) → vypnout A/T</div>
         <div><b>T</b></div><div>Rádio / ATC — potvrdit pokyn nebo přeladit frekvenci</div>
         <div><b>Tab</b></div><div>Rychlost simulace (1× / 2× / 4× / 8× / 16×)</div>
         <div><b>, / .</b></div><div>Levá / pravá brzda</div>

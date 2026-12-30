@@ -538,7 +538,12 @@ async function bootstrap(): Promise<void> {
     onNavMapToggle: toggleNavMap,
     onApToggle: () => {
       if (!autopilot.state.available) return;
-      apPanel?.toggleOpen();
+      const wasOff = !autopilot.state.engaged && !autopilot.state.atEngaged;
+      const tel = fdm.getTelemetry(terrain, controls.state);
+      const next = autopilot.stepToggle(tel, controls.state.throttle);
+      if (wasOff || next === 'engaged') {
+        apPanel?.setOpen(true);
+      }
       syncApUi();
     },
     onHudToggle: () => {

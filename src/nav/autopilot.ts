@@ -104,12 +104,18 @@ export class AutopilotController {
     this.spdPreselected = false;
   }
 
-  disengage(keepAutothrottle = false): void {
+  disengage(keepAutothrottle = false, telemetry?: AircraftTelemetry): void {
     this.state.engaged = false;
     this.state.lateralMode = 'OFF';
     this.state.verticalMode = 'ALT';
     this.state.aprPhase = 'OFF';
-    if (!keepAutothrottle) {
+    if (keepAutothrottle && this.state.hasAutothrottle && this.state.atEngaged) {
+      if (telemetry && !telemetry.onGround) {
+        this.state.spdBugKt = Math.round(
+          clamp(telemetry.iasKt, this.spec.speedsKt.approach, this.spec.speedsKt.vno * 0.96),
+        );
+      }
+    } else {
       this.state.atEngaged = false;
       this.thrIntegral = 0.5;
     }
@@ -171,6 +177,27 @@ export class AutopilotController {
       return false;
     }
     return this.engage(telemetry, currentThrottle);
+  }
+
+  /**
+   * 3-step autopilot key [Z] progression:
+   * 1. Both AP & A/T OFF -> Engage AP (HDG + ALT/VS + A/T if available)
+   * 2. AP ON (HDG/NAV/ILS) -> Disengage lateral/vertical flight controls, keeping A/T locked to current IAS
+   * 3. AP OFF & A/T ON -> Disengage A/T completely
+   */
+  stepToggle(telemetry: AircraftTelemetry, currentThrottle?: number): 'engaged' | 'at_only' | 'off' {
+    if (!this.state.available) return 'off';
+    if (this.state.engaged) {
+      const keepAt = this.state.hasAutothrottle && this.state.atEngaged;
+      this.disengage(keepAt, telemetry);
+      return keepAt ? 'at_only' : 'off';
+    }
+    if (this.state.atEngaged) {
+      this.disengage(false);
+      return 'off';
+    }
+    const ok = this.engage(telemetry, currentThrottle);
+    return ok ? 'engaged' : 'off';
   }
 
   setHeadingBug(deg: number): void {
@@ -235,8 +262,7 @@ export class AutopilotController {
   ): void {
     if (!this.state.available) return;
     if (mode === 'OFF') {
-      this.state.lateralMode = 'OFF';
-      this.state.aprPhase = 'OFF';
+      this.disengage(true, telemetry);
       return;
     }
     if (mode === 'ILS' && (!this.state.hasIls || !ilsStation)) return;
