@@ -56,6 +56,7 @@ const LIGHT_VERTEX_SHADER = /* glsl */ `
   uniform float uMinPx;
   uniform float uMaxPx;
   uniform float uScale;
+  uniform float uMaxRange;
   varying vec3 vColor;
   varying float vAlpha;
 
@@ -64,12 +65,13 @@ const LIGHT_VERTEX_SHADER = /* glsl */ `
     float dist = max(1.0, -mvPos.z);
     gl_Position = projectionMatrix * mvPos;
 
+    float dNorm = clamp(dist / uMaxRange, 0.0, 1.0);
     float ptSize = (aSize * uScale * uPixelRatio) / dist;
-    gl_PointSize = clamp(ptSize, uMinPx * uPixelRatio, uMaxPx * uPixelRatio);
+    gl_PointSize = clamp(ptSize, uMinPx * uPixelRatio, uMaxPx * uPixelRatio) * (1.0 - 0.3 * dNorm);
 
     float fogArg = uFogDensity * dist;
     float fogVis = exp(-fogArg * fogArg * 0.72);
-    float distAtten = clamp(1.12 - dist / 48000.0, 0.22, 1.0);
+    float distAtten = pow(1.0 - dNorm, 1.75);
     vColor = aColor;
     vAlpha = uNightFactor * fogVis * distAtten;
   }
@@ -121,6 +123,7 @@ function createLightShaderMaterial(
   coreSharpness = 16.0,
   scale = 340.0,
   fragmentShader = LIGHT_FRAGMENT_SHADER,
+  maxRangeM = 16000.0,
 ): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     vertexShader: LIGHT_VERTEX_SHADER,
@@ -132,6 +135,7 @@ function createLightShaderMaterial(
       uMinPx: { value: minPx },
       uMaxPx: { value: maxPx },
       uScale: { value: scale },
+      uMaxRange: { value: maxRangeM },
       uGain: { value: gain },
       uCoreSharpness: { value: coreSharpness },
     },
@@ -217,9 +221,9 @@ export class NightWorldSystem {
     this.gridH = Math.ceil((terrain.meta.halfSizeZ * 2) / URBAN_GRID_CELL_M) + 2;
     this.urbanMask = new Uint8Array(this.gridW * this.gridH);
 
-    // Calm, steady pinpoint street lamps with gentle atmospheric scatter
-    this.lampMat = createLightShaderMaterial(pixelRatio, 2.2, 8.5, 0.30, 22.0, 290.0);
-    // Wide, gentle yellow-white atmospheric mist glow over cities, towns & villages
+    // Calm, steady pinpoint street lamps with gentle atmospheric scatter (~15 km visibility)
+    this.lampMat = createLightShaderMaterial(pixelRatio, 2.2, 8.5, 0.30, 22.0, 290.0, LIGHT_FRAGMENT_SHADER, 15000.0);
+    // Wide, gentle yellow-white atmospheric mist glow over cities, towns & villages (~68 km horizon glow)
     this.cityGlowMat = createLightShaderMaterial(
       pixelRatio,
       18.0,
@@ -228,9 +232,10 @@ export class NightWorldSystem {
       1.0,
       780.0,
       CITY_GLOW_FRAGMENT_SHADER,
+      68000.0,
     );
-    // Crisp moving headlights & taillights on roads
-    this.carMat = createLightShaderMaterial(pixelRatio, 1.9, 11.5, 0.82, 24.0, 340.0);
+    // Crisp moving headlights & taillights on roads (~8.5 km visibility)
+    this.carMat = createLightShaderMaterial(pixelRatio, 1.9, 11.5, 0.82, 24.0, 340.0, LIGHT_FRAGMENT_SHADER, 8500.0);
 
     this.group.add(this.lampGroup, this.dynamicGlowGroup, this.dynamicLampGroup);
 

@@ -582,6 +582,7 @@ export function buildTopBar(
 
   const tscaleBtns = weatherModal.querySelectorAll<HTMLButtonElement>('[data-tscale]');
   const bldgBtns = weatherModal.querySelectorAll<HTMLButtonElement>('[data-bldg]');
+  const seasonBtns = weatherModal.querySelectorAll<HTMLButtonElement>('[data-season]');
 
   btnLiveMetar.addEventListener('click', async () => {
     btnLiveMetar.disabled = true;
@@ -594,6 +595,9 @@ export function buildTopBar(
       wxWindDirInput.value = String(Math.round(metar.windFromDeg / 5) * 5);
       wxWindDirLabel.textContent = `${String(metar.windFromDeg).padStart(3, '0')}°`;
       tscaleBtns.forEach((x) => x.classList.toggle('active', x.dataset.tscale === '1'));
+      const curMonth = new Date().getMonth() + 1;
+      const autoSeason = curMonth === 12 || curMonth <= 2 ? 'winter' : curMonth <= 5 ? 'spring' : curMonth <= 8 ? 'summer' : 'autumn';
+      seasonBtns.forEach((x) => x.classList.toggle('active', x.dataset.season === autoSeason));
       refreshWxSummary(metar.estimatedLevel, metar);
     } catch (err) {
       wxLiveStatus.textContent = `Chyba (${String(err).slice(0, 24)})`;
@@ -636,7 +640,6 @@ export function buildTopBar(
     });
   });
 
-  const seasonBtns = Array.from(weatherModal.querySelectorAll<HTMLButtonElement>('[data-season]'));
   seasonBtns.forEach((b) => {
     b.addEventListener('click', () => {
       const season = (b.dataset.season as SeasonId) || 'summer';

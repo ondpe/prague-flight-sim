@@ -31,7 +31,7 @@ import { NavMapPanel } from './ui/navMap';
 import { buildAirportsWorld } from './world/airportMesh';
 import { DynamicCzechBuildingsStreamer } from './world/dynamicBuildings';
 import { buildCzechLandmarks } from './world/landmarks';
-import { fetchLiveMetar, getPragueTimeHours } from './world/metar';
+import { fetchLiveMetar, getPragueSeason, getPragueTimeHours } from './world/metar';
 import { NightWorldSystem } from './world/nightLife';
 import { CzechRoadStreamer } from './world/roadStreamer';
 import { DistantTerrainStreamer } from './world/distantTerrainStreamer';
@@ -823,6 +823,9 @@ async function bootstrap(): Promise<void> {
     onLoadLiveMetar: async () => {
       const metar = await fetchLiveMetar('LKPR');
       const pragueNow = getPragueTimeHours();
+      const season = getPragueSeason();
+      const pal = applyTerrainSeason(seasonUniforms, season);
+      hemiLight.groundColor.set(pal.hemiGround);
       weather.applyLiveMetar(metar, pragueNow);
       syncCameraFar();
       instruments.setQnh(metar.qnhHpa);

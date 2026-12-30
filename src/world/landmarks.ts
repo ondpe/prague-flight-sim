@@ -402,51 +402,52 @@ export function buildCzechLandmarks(terrain: TerrainQuery): CzechLandmarksHandle
     }
   }
 
-  // 4. Red aviation obstruction beacons on all tall masts, towers & chimneys (1 draw call!)
-  const makeBeaconTex = (): THREE.CanvasTexture => {
-    const size = 64;
-    const c = document.createElement('canvas');
-    c.width = size;
-    c.height = size;
-    const g = c.getContext('2d')!;
-    const img = g.createImageData(size, size);
-    const half = size * 0.5;
-    for (let y = 0; y < size; y++) {
-      for (let x = 0; x < size; x++) {
-        const dx = (x + 0.5 - half) / half;
-        const dy = (y + 0.5 - half) / half;
-        const r = Math.hypot(dx, dy);
-        const idx = (y * size + x) * 4;
-        if (r >= 1) {
-          img.data[idx + 3] = 0;
-          continue;
-        }
-        // Tiny pinpoint filament + free atmospheric scatter dissolving cleanly before edge
-        const core = Math.exp(-r * r * 52.0);
-        const scatter = Math.exp(-r * r * 5.2) * 0.24 * Math.pow(1 - r, 1.6);
-        const a = Math.min(1, core * 0.95 + scatter);
-        img.data[idx] = 255;
-        img.data[idx + 1] = Math.round(38 + core * 165);
-        img.data[idx + 2] = Math.round(24 + core * 145);
-        img.data[idx + 3] = Math.round(a * 255);
-      }
-    }
-    g.putImageData(img, 0, 0);
-    const tex = new THREE.CanvasTexture(c);
-    tex.needsUpdate = true;
-    return tex;
-  };
-
+  // 4. Red aviation obstruction beacons on all tall masts, towers & chimneys (distance-attenuated, 1 draw call!)
+  const dpr = typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1;
   const beaconGeo = new THREE.BufferGeometry();
   const beaconPosAttr = new THREE.Float32BufferAttribute(beaconCoords, 3);
   beaconGeo.setAttribute('position', beaconPosAttr);
-  const beaconMat = new THREE.PointsMaterial({
-    color: '#ffffff',
-    map: makeBeaconTex(),
-    size: 13.0,
-    sizeAttenuation: false,
+  const beaconMat = new THREE.ShaderMaterial({
+    vertexShader: /* glsl */ `
+      uniform float uPixelRatio;
+      uniform float uNightFactor;
+      uniform float uMaxRange;
+      varying float vDistFade;
+      void main() {
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        float dist = max(1.0, -mvPos.z);
+        gl_Position = projectionMatrix * mvPos;
+        float dNorm = clamp(dist / uMaxRange, 0.0, 1.0);
+        float basePx = (2400.0 * uPixelRatio) / dist;
+        float maxPx = (11.0 + uNightFactor * 5.0) * uPixelRatio;
+        float minPx = (2.4 + uNightFactor * 1.2) * uPixelRatio;
+        gl_PointSize = clamp(basePx, minPx, maxPx) * (1.0 - 0.35 * dNorm);
+        vDistFade = pow(1.0 - dNorm, 1.85);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uOpacity;
+      varying float vDistFade;
+      void main() {
+        vec2 p = gl_PointCoord - vec2(0.5);
+        float r2 = dot(p, p);
+        if (r2 > 0.25) discard;
+        float r = sqrt(r2) * 2.0;
+        float core = exp(-r * r * 22.0);
+        float scatter = exp(-r * r * 3.8) * 0.28 * pow(max(0.0, 1.0 - r), 1.8);
+        float a = (core * 0.94 + scatter) * uOpacity * vDistFade;
+        if (a <= 0.004) discard;
+        vec3 col = mix(vec3(1.0, 0.16, 0.10), vec3(1.0, 0.85, 0.78), core * 0.42);
+        gl_FragColor = vec4(col * a, a);
+      }
+    `,
+    uniforms: {
+      uPixelRatio: { value: dpr },
+      uNightFactor: { value: 0.0 },
+      uMaxRange: { value: 24000.0 },
+      uOpacity: { value: 0.45 },
+    },
     transparent: true,
-    opacity: 0.48,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
   });
@@ -460,8 +461,8 @@ export function buildCzechLandmarks(terrain: TerrainQuery): CzechLandmarksHandle
     update(nightFactor: number, timeSec: number) {
       const pulse = 0.74 + 0.26 * Math.sin(timeSec * 3.6);
       const nf = Math.max(0, Math.min(1, nightFactor));
-      beaconMat.size = 10.5 + nf * 5.5;
-      beaconMat.opacity = (0.38 + nf * 0.62) * pulse;
+      beaconMat.uniforms.uNightFactor.value = nf;
+      beaconMat.uniforms.uOpacity.value = (0.36 + nf * 0.64) * pulse;
 
       const showGlow = nf > 0.06;
       const gAlpha = Math.min(1, (nf - 0.06) / 0.35);

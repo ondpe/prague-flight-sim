@@ -275,15 +275,18 @@ const AIRPORT_LIGHT_VERT = /* glsl */ `
   uniform float uMinPx;
   uniform float uMaxPx;
   uniform float uPixelRatio;
+  uniform float uMaxRange;
   varying float vDistFade;
 
   void main() {
     vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
     float dist = max(1.0, -mvPos.z);
     gl_Position = projectionMatrix * mvPos;
+    float dNorm = clamp(dist / uMaxRange, 0.0, 1.0);
     float px = (uWorldSize * uPixelRatio) / dist;
-    gl_PointSize = clamp(px, uMinPx * uPixelRatio, uMaxPx * uPixelRatio);
-    vDistFade = clamp(1.18 - dist / 24000.0, 0.22, 1.0);
+    gl_PointSize = clamp(px, uMinPx * uPixelRatio, uMaxPx * uPixelRatio) * (1.0 - 0.35 * dNorm);
+    // Realistic progressive dimming with distance, dissolving smoothly to 0 at uMaxRange
+    vDistFade = pow(1.0 - dNorm, 1.9);
   }
 `;
 
@@ -381,6 +384,7 @@ function makeAirportLightMat(
   maxPx: number,
   opacity: number,
   scatter = 0.24,
+  maxRangeM = 14000,
 ): THREE.ShaderMaterial {
   const dpr = typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1;
   return new THREE.ShaderMaterial({
@@ -392,6 +396,7 @@ function makeAirportLightMat(
       uMinPx: { value: minPx },
       uMaxPx: { value: maxPx },
       uPixelRatio: { value: dpr },
+      uMaxRange: { value: maxRangeM },
       uOpacity: { value: opacity },
       uScatter: { value: scatter },
     },
@@ -596,18 +601,18 @@ export function buildAirportsWorld(
   const poleMat = new THREE.MeshLambertMaterial({ color: '#e2e8f0', flatShading: true });
   const alsStanchionMat = new THREE.MeshLambertMaterial({ color: '#94a3b8', flatShading: true });
 
-  // Realistic runway & approach lamps with gentle atmospheric glow fading "do ztracena"
-  const rwyGreenMat = makeAirportLightMat('#34f57a', 1250, 3.0, 15.0, 0.88, 0.28);
-  const rwyRedMat = makeAirportLightMat('#ff3b30', 1250, 3.0, 15.0, 0.88, 0.28);
-  const rwyEdgeMat = makeAirportLightMat('#ffe9b3', 1150, 2.8, 14.0, 0.85, 0.26);
-  const rwyCenterMat = makeAirportLightMat('#f8fafc', 820, 2.3, 10.0, 0.80, 0.22);
-  const alsWhiteMat = makeAirportLightMat('#fffdf5', 1480, 3.4, 17.5, 0.92, 0.32);
-  const alsRedMat = makeAirportLightMat('#ff3326', 1320, 3.2, 16.0, 0.90, 0.30);
+  // Realistic runway & approach lamps with distance-based attenuation & gentle atmospheric glow
+  const rwyGreenMat = makeAirportLightMat('#34f57a', 1250, 2.8, 15.0, 0.88, 0.28, 14000);
+  const rwyRedMat = makeAirportLightMat('#ff3b30', 1250, 2.8, 15.0, 0.88, 0.28, 14000);
+  const rwyEdgeMat = makeAirportLightMat('#ffe9b3', 1150, 2.6, 14.0, 0.85, 0.26, 14000);
+  const rwyCenterMat = makeAirportLightMat('#f8fafc', 820, 2.2, 10.0, 0.80, 0.22, 7500);
+  const alsWhiteMat = makeAirportLightMat('#fffdf5', 1480, 3.2, 17.5, 0.92, 0.32, 18000);
+  const alsRedMat = makeAirportLightMat('#ff3326', 1320, 3.0, 16.0, 0.90, 0.30, 16500);
 
-  // Night taxiway lighting materials (faded in smoothly from dusk to night)
-  const taxiBlueMat = makeAirportLightMat('#38a8ff', 920, 2.5, 11.5, 0.86, 0.26);
-  const taxiGreenMat = makeAirportLightMat('#34f57a', 720, 2.2, 9.5, 0.82, 0.22);
-  const taxiAmberMat = makeAirportLightMat('#fbbf24', 960, 2.6, 12.0, 0.88, 0.28);
+  // Night taxiway lighting materials (short realistic range ~4.2 km, faded smoothly from dusk to night)
+  const taxiBlueMat = makeAirportLightMat('#38a8ff', 920, 2.3, 11.5, 0.86, 0.26, 4200);
+  const taxiGreenMat = makeAirportLightMat('#34f57a', 720, 2.0, 9.5, 0.82, 0.22, 3800);
+  const taxiAmberMat = makeAirportLightMat('#fbbf24', 960, 2.4, 12.0, 0.88, 0.28, 4500);
   const taxiLightMeshes: THREE.Object3D[] = [];
   const rwyLightMats = [rwyGreenMat, rwyRedMat, rwyEdgeMat, alsWhiteMat, alsRedMat];
 

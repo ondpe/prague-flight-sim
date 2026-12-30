@@ -266,3 +266,25 @@ export async function fetchLiveMetar(icao = 'LKPR'): Promise<ParsedMetar> {
   }
   return parseMetar(raw, 'metar.vatsim.net');
 }
+
+/** Determine current meteorological season in Prague timezone (winter / spring / summer / autumn) */
+export function getPragueSeason(now = new Date()): 'spring' | 'summer' | 'autumn' | 'winter' {
+  try {
+    const mStr = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Europe/Prague',
+      month: 'numeric',
+    }).format(now);
+    const month = Number(mStr);
+    if (month === 12 || month <= 2) return 'winter';
+    if (month >= 3 && month <= 5) return 'spring';
+    if (month >= 6 && month <= 8) return 'summer';
+    return 'autumn';
+  } catch {
+    const m = now.getMonth() + 1;
+    if (m === 12 || m <= 2) return 'winter';
+    if (m >= 3 && m <= 5) return 'spring';
+    if (m >= 6 && m <= 8) return 'summer';
+    return 'autumn';
+  }
+}
+

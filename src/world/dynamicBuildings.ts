@@ -103,7 +103,7 @@ export class DynamicCzechBuildingsStreamer {
     return g;
   })();
   private readonly mat = new THREE.MeshLambertMaterial({ flatShading: true });
-  private readonly beaconMat: THREE.PointsMaterial;
+  private readonly beaconMat: THREE.ShaderMaterial;
   private readonly groundGlowMat: THREE.MeshBasicMaterial;
   private currentNightFactor = 0;
   private readonly minorRoadMat = new THREE.MeshLambertMaterial({
@@ -191,43 +191,48 @@ export class DynamicCzechBuildingsStreamer {
     this.maxInfraRadiusM = isTouch ? 10500 : 14500;
     this.adaptiveRadiusM = isTouch ? 11500 : 15500;
 
-    const bSize = 64;
-    const c = document.createElement('canvas');
-    c.width = bSize;
-    c.height = bSize;
-    const g = c.getContext('2d')!;
-    const img = g.createImageData(bSize, bSize);
-    const half = bSize * 0.5;
-    for (let y = 0; y < bSize; y++) {
-      for (let x = 0; x < bSize; x++) {
-        const dx = (x + 0.5 - half) / half;
-        const dy = (y + 0.5 - half) / half;
-        const r = Math.hypot(dx, dy);
-        const idx = (y * bSize + x) * 4;
-        if (r >= 1) {
-          img.data[idx + 3] = 0;
-          continue;
+    const dpr = typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1;
+    this.beaconMat = new THREE.ShaderMaterial({
+      vertexShader: /* glsl */ `
+        uniform float uPixelRatio;
+        uniform float uNightFactor;
+        uniform float uMaxRange;
+        varying float vDistFade;
+        void main() {
+          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+          float dist = max(1.0, -mvPos.z);
+          gl_Position = projectionMatrix * mvPos;
+          float dNorm = clamp(dist / uMaxRange, 0.0, 1.0);
+          float basePx = (1600.0 * uPixelRatio) / dist;
+          float maxPx = (9.5 + uNightFactor * 4.5) * uPixelRatio;
+          float minPx = (2.2 + uNightFactor * 1.0) * uPixelRatio;
+          gl_PointSize = clamp(basePx, minPx, maxPx) * (1.0 - 0.35 * dNorm);
+          vDistFade = pow(1.0 - dNorm, 1.9);
         }
-        const core = Math.exp(-r * r * 54.0);
-        const scatter = Math.exp(-r * r * 5.4) * 0.22 * Math.pow(1 - r, 1.6);
-        const a = Math.min(1, core * 0.94 + scatter);
-        img.data[idx] = 255;
-        img.data[idx + 1] = Math.round(38 + core * 165);
-        img.data[idx + 2] = Math.round(24 + core * 145);
-        img.data[idx + 3] = Math.round(a * 255);
-      }
-    }
-    g.putImageData(img, 0, 0);
-    const beaconTex = new THREE.CanvasTexture(c);
-    beaconTex.needsUpdate = true;
-
-    this.beaconMat = new THREE.PointsMaterial({
-      color: '#ffffff',
-      map: beaconTex,
-      size: 11.0,
-      sizeAttenuation: false,
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float uOpacity;
+        varying float vDistFade;
+        void main() {
+          vec2 p = gl_PointCoord - vec2(0.5);
+          float r2 = dot(p, p);
+          if (r2 > 0.25) discard;
+          float r = sqrt(r2) * 2.0;
+          float core = exp(-r * r * 22.0);
+          float scatter = exp(-r * r * 3.8) * 0.26 * pow(max(0.0, 1.0 - r), 1.8);
+          float a = (core * 0.92 + scatter) * uOpacity * vDistFade;
+          if (a <= 0.004) discard;
+          vec3 col = mix(vec3(1.0, 0.16, 0.10), vec3(1.0, 0.85, 0.78), core * 0.40);
+          gl_FragColor = vec4(col * a, a);
+        }
+      `,
+      uniforms: {
+        uPixelRatio: { value: dpr },
+        uNightFactor: { value: 0.0 },
+        uMaxRange: { value: 11000.0 },
+        uOpacity: { value: 0.42 },
+      },
       transparent: true,
-      opacity: 0.42,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
@@ -279,8 +284,8 @@ export class DynamicCzechBuildingsStreamer {
     const nf = Math.max(0, Math.min(1, nightFactor));
     this.currentNightFactor = nf;
     const pulse = 0.76 + 0.24 * Math.sin(timeSec * 3.2 + 1.1);
-    this.beaconMat.size = 9.0 + nf * 4.8;
-    this.beaconMat.opacity = (0.34 + nf * 0.64) * pulse;
+    this.beaconMat.uniforms.uNightFactor.value = nf;
+    this.beaconMat.uniforms.uOpacity.value = (0.34 + nf * 0.64) * pulse;
 
     const showGlow = nf > 0.06 && this.buildingGroup.visible;
     this.groundGlowGroup.visible = showGlow;
