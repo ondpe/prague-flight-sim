@@ -109,6 +109,7 @@ export class AtcPanel {
       const hasAp =
         snap.pending.apHeadingDeg !== undefined ||
         snap.pending.apAltitudeFt !== undefined ||
+        snap.pending.apSpeedKt !== undefined ||
         Boolean(snap.pending.apArmIls);
       this.btnConfirm.textContent = `[T] ${snap.pending.buttonLabel}${hasAp ? ' → AP' : ''}`;
       this.btnConfirm.classList.remove('hidden');

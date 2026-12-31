@@ -386,7 +386,7 @@ async function bootstrap(): Promise<void> {
   const autopilot = new AutopilotController(currentSpec);
   const flightPlan = new FlightPlanManager();
   const atc = new AtcSystem(airports, meta);
-  atc.setAircraft(currentSpec.id);
+  atc.setAircraft(currentSpec.id, currentSpec.speedsKt.cruise);
   const audio = new EngineAudio();
   const callouts = new CockpitCallouts();
   const instruments = new InstrumentPanel(instrumentsEl, currentSpec, () => {
@@ -529,8 +529,14 @@ async function bootstrap(): Promise<void> {
   const handleAtcConfirm = () => {
     const res = atc.confirmPending();
     if (!res) return;
-    if (autopilot.state.available && (res.apHeadingDeg !== undefined || res.apAltitudeFt !== undefined)) {
-      apPanel?.stageFromAtc(res.apHeadingDeg, res.apAltitudeFt);
+    if (res.advanceWaypoint && flightPlan.markActivePassed()) {
+      navMap.setFlightPlan(flightPlan.getSnapshot());
+    }
+    if (
+      autopilot.state.available &&
+      (res.apHeadingDeg !== undefined || res.apAltitudeFt !== undefined || res.apSpeedKt !== undefined)
+    ) {
+      apPanel?.stageFromAtc(res.apHeadingDeg, res.apAltitudeFt, res.apSpeedKt);
     }
     atcPanel?.sync();
   };
@@ -797,7 +803,7 @@ async function bootstrap(): Promise<void> {
       currentSpec = next;
       fdm.setAircraft(next);
       autopilot.setAircraft(next);
-      atc.setAircraft(next.id);
+      atc.setAircraft(next.id, next.speedsKt.cruise);
       landingLights.setAircraftScale(next.engine.type === 'jet');
       controls.setAircraftCapabilities(
         next.flapDetentsDeg.length,

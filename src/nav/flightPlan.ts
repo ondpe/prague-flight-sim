@@ -13,6 +13,9 @@ export interface ActiveNavLeg {
   fromZ: number;
   distM: number;
   bearingDeg: number;
+  nextWaypoint?: FlightPlanWaypoint | null;
+  nextDistM?: number;
+  nextBearingDeg?: number;
 }
 
 /**
@@ -89,6 +92,15 @@ export class FlightPlanManager {
     if (this.activeIndex < 0 || this.activeIndex >= this.waypoints.length) return false;
     const cur = this.waypoints[this.activeIndex];
     cur.skipped = true;
+    this.recomputeActiveIndex();
+    return true;
+  }
+
+  /** Mark the currently active waypoint as passed (used when ATC proactively clears direct to next waypoint) */
+  markActivePassed(): boolean {
+    if (this.activeIndex < 0 || this.activeIndex >= this.waypoints.length) return false;
+    const cur = this.waypoints[this.activeIndex];
+    cur.passed = true;
     this.recomputeActiveIndex();
     return true;
   }
@@ -171,6 +183,21 @@ export class FlightPlanManager {
     const bearingDeg = ((Math.atan2(dx, -dz) * RAD_TO_DEG) + 360) % 360;
     const isFinalDestination = this.activeIndex === this.waypoints.length - 1 && wp.destination !== undefined;
 
+    let nextWaypoint: FlightPlanWaypoint | null = null;
+    let nextDistM: number | undefined;
+    let nextBearingDeg: number | undefined;
+    for (let i = this.activeIndex + 1; i < this.waypoints.length; i++) {
+      const cand = this.waypoints[i];
+      if (!cand.passed && !cand.skipped) {
+        nextWaypoint = cand;
+        const ndx = cand.x - acX;
+        const ndz = cand.z - acZ;
+        nextDistM = Math.hypot(ndx, ndz);
+        nextBearingDeg = ((Math.atan2(ndx, -ndz) * RAD_TO_DEG) + 360) % 360;
+        break;
+      }
+    }
+
     return {
       waypoint: wp,
       index: this.activeIndex,
@@ -180,6 +207,9 @@ export class FlightPlanManager {
       fromZ,
       distM,
       bearingDeg,
+      nextWaypoint,
+      nextDistM,
+      nextBearingDeg,
     };
   }
 

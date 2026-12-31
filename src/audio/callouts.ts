@@ -3,15 +3,17 @@ import type { AircraftTelemetry, ControlInputs } from '../physics/fdm';
 
 const ALT_CALLOUTS_FT = [500, 400, 300, 200, 100, 50, 40, 30, 20, 10] as const;
 
+function hasGlassCockpit(spec: AircraftSpec): boolean {
+  return spec.id === 'airbusA320' || spec.id === 'airbusA220' || Boolean(spec.autopilot) || spec.id === 'sharkUl';
+}
+
 /**
- * Cockpit voice & visual callout system:
- * - Takeoff roll: "V1" (at ~88% Vr for jets/fast aircraft) and "Rotate" (at Vr)
- * - Landing approach: Radio altimeter height callouts (500..10 ft AGL) + "Retard" at 20 ft if throttle > idle
+ * Audio-only cockpit voice callout system:
+ * - Takeoff roll: "V1", "Rotate", "Positive climb"
+ * - Landing approach (glass-cockpit aircraft only): Radio altimeter height callouts (500..10 ft AGL)
+ *   + "Retard" at 20 ft if thrust levers are still above idle
  */
 export class CockpitCallouts {
-  private readonly pillEl: HTMLElement;
-  private hideTimer: number | null = null;
-
   private v1Called = false;
   private rotateCalled = false;
   private positiveClimbCalled = false;
@@ -24,10 +26,6 @@ export class CockpitCallouts {
 
   constructor() {
     document.getElementById('callout-pill')?.remove();
-    this.pillEl = document.createElement('div');
-    this.pillEl.id = 'callout-pill';
-    this.pillEl.className = 'callout-pill hidden';
-    document.body.appendChild(this.pillEl);
 
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       const pickVoice = () => {
@@ -51,7 +49,6 @@ export class CockpitCallouts {
     this.lastAglFt = initialAglFt;
     this.calledHeights.clear();
     this.retardCooldownSec = 0;
-    this.pillEl.classList.add('hidden');
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
         window.speechSynthesis.cancel();
@@ -87,11 +84,11 @@ export class CockpitCallouts {
         const v1 = Math.round(vr * 0.90);
         if (!this.v1Called && t.iasKt >= v1) {
           this.v1Called = true;
-          this.trigger('V1', 'V one', audioEnabled, false);
+          this.speak('V one', audioEnabled);
         }
         if (!this.rotateCalled && t.iasKt >= vr) {
           this.rotateCalled = true;
-          this.trigger('ROTATE', 'Rotate', audioEnabled, false);
+          this.speak('Rotate', audioEnabled);
         }
       } else if (t.iasKt < 15) {
         // Ready for next takeoff once slowed down
@@ -112,7 +109,7 @@ export class CockpitCallouts {
     if (this.wasOnGroundForTakeoff && !this.positiveClimbCalled && aglFt >= 35 && t.vsiFpm > 250) {
       this.positiveClimbCalled = true;
       this.wasOnGroundForTakeoff = false;
-      this.trigger('POSITIVE CLIMB', 'Positive climb', audioEnabled, false);
+      this.speak('Positive climb', audioEnabled);
     }
 
     // 3. Airborne: arm landing callouts once climbing past 220 ft AGL
@@ -123,16 +120,13 @@ export class CockpitCallouts {
       this.calledHeights.clear();
     }
 
-    // 3. Landing radio-altimeter callouts on descent
-    if (this.wasAirborneHigh && t.vsiFpm < -60 && aglFt <= 540) {
+    // 4. Landing radio-altimeter callouts on descent (glass-cockpit aircraft only, audio only)
+    if (hasGlassCockpit(spec) && this.wasAirborneHigh && t.vsiFpm < -60 && aglFt <= 540) {
       for (const h of ALT_CALLOUTS_FT) {
         if (this.lastAglFt > h && aglFt <= h && !this.calledHeights.has(h)) {
           this.calledHeights.add(h);
-          const spoken =
-            h >= 100
-              ? `${h / 100} hundred`
-              : String(h);
-          this.trigger(`${h}`, spoken, audioEnabled, false);
+          const spoken = h >= 100 ? `${h / 100} hundred` : String(h);
+          this.speak(spoken, audioEnabled);
           break;
         }
       }
@@ -140,22 +134,14 @@ export class CockpitCallouts {
       // Airbus-style "Retard" callout at <= 22 ft AGL when thrust levers are still above idle
       if (aglFt <= 22 && inputs.throttle > 0.08 && this.retardCooldownSec <= 0) {
         this.retardCooldownSec = 1.65;
-        this.trigger('RETARD', 'Retard', audioEnabled, true);
+        this.speak('Retard', audioEnabled);
       }
     }
 
     this.lastAglFt = aglFt;
   }
 
-  private trigger(label: string, speechText: string, audioEnabled: boolean, warn: boolean): void {
-    this.pillEl.textContent = label;
-    this.pillEl.classList.toggle('warn', warn);
-    this.pillEl.classList.remove('hidden');
-    if (this.hideTimer !== null) window.clearTimeout(this.hideTimer);
-    this.hideTimer = window.setTimeout(() => {
-      this.pillEl.classList.add('hidden');
-    }, 1500);
-
+  private speak(speechText: string, audioEnabled: boolean): void {
     if (!audioEnabled) return;
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
     try {

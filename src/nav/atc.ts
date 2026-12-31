@@ -110,7 +110,9 @@ export interface AtcMessage {
 export interface AtcConfirmResult {
   apHeadingDeg?: number;
   apAltitudeFt?: number;
+  apSpeedKt?: number;
   apArmIls?: boolean;
+  advanceWaypoint?: boolean;
 }
 
 export interface AtcPendingAction {
@@ -121,7 +123,9 @@ export interface AtcPendingAction {
   nextFreq?: string;
   apHeadingDeg?: number;
   apAltitudeFt?: number;
+  apSpeedKt?: number;
   apArmIls?: boolean;
+  advanceWaypoint?: boolean;
   onConfirm?: () => void;
 }
 
@@ -330,6 +334,9 @@ export class AtcSystem {
   private handedOffToEnrouteAcc = false;
   private todStep = 0;
   private lastLegWpId = '';
+  private proactiveOfferedWpId = '';
+  private aircraftCruiseKt = 110;
+  private lastSpeedWarnSec = -999;
 
   private lastVectorTimeSec = 0;
   private lastVectorHdg = -999;
@@ -348,9 +355,24 @@ export class AtcSystem {
     this.meta = meta;
   }
 
-  setAircraft(aircraftId: string): void {
+  setAircraft(aircraftId: string, cruiseKt?: number): void {
     this.callsign = callsignForAircraft(aircraftId);
+    if (cruiseKt !== undefined && Number.isFinite(cruiseKt)) {
+      this.aircraftCruiseKt = cruiseKt;
+    }
     this.dirty = true;
+  }
+
+  /**
+   * Sector speed restriction (ICAO 250 kt IAS below FL100 + terminal approach speeds).
+   * Returns undefined for slower GA/ultralight aircraft whose cruise speed is already below the limit.
+   */
+  private getSectorSpeedLimitKt(targetAltFt: number, stage?: ApproachVectorStage): number | undefined {
+    if (stage === 'FINAL') return this.aircraftCruiseKt > 180 ? 170 : undefined;
+    if (stage === 'INTERCEPT') return this.aircraftCruiseKt > 200 ? 190 : undefined;
+    if (stage === 'DOWNWIND' || stage === 'BASE') return this.aircraftCruiseKt > 225 ? 220 : undefined;
+    if (targetAltFt <= 10200 && this.aircraftCruiseKt > 250) return 250;
+    return undefined;
   }
 
   /** File an IFR flight plan with ATC (from runway or airborne) and receive immediate IFR clearance */
@@ -373,6 +395,8 @@ export class AtcSystem {
     this.todStep = 0;
     this.lastApproachStage = null;
     this.lastLegWpId = activeLeg?.waypoint.id ?? '';
+    this.proactiveOfferedWpId = '';
+    this.lastSpeedWarnSec = -999;
     this.lastDestKey = `${plan.destIcao}_${plan.destRunway}`;
 
     const nearAp = telemetry.onGround ? this.findNearestAirport(acX, acZ, 4500) : null;
@@ -645,7 +669,9 @@ export class AtcSystem {
     return {
       apHeadingDeg: action.apHeadingDeg,
       apAltitudeFt: action.apAltitudeFt,
+      apSpeedKt: action.apSpeedKt,
       apArmIls: action.apArmIls,
+      advanceWaypoint: action.advanceWaypoint,
     };
   }
 
@@ -840,6 +866,9 @@ export class AtcSystem {
                   ? Math.min(this.filedPlan.cruiseAltFt, 10000)
                   : Math.max(4000, Math.round((telemetry.altitudeFt + 1500) / 500) * 500);
                 const altStr = fmtAltOrFl(climbAlt);
+                const spdLim = this.getSectorSpeedLimitKt(climbAlt);
+                const spdCz = spdLim ? `, max ${spdLim} kt pod FL100` : '';
+                const spdEn = spdLim ? `, max ${spdLim} kt below FL100` : '';
                 this.lastVectorHdg = brgNum;
                 this.lastVectorTimeSec = this.simTimeSec;
                 this.lastLegWpId = activeLeg?.waypoint.id ?? '';
@@ -847,17 +876,20 @@ export class AtcSystem {
                   'atc',
                   fac.appName,
                   czApp
-                    ? `${this.callsign}, ${fac.appName}, radarový kontakt. Stoupejte na ${altStr}, točte kurz ${brg}° směr ${nextLabel}.`
-                    : `${this.callsign}, ${fac.appName}, radar contact. Climb to ${altStr}, fly heading ${brg}° direct ${nextLabel}.`,
+                    ? `${this.callsign}, ${fac.appName}, radarový kontakt. Stoupejte na ${altStr}${spdCz}, točte kurz ${brg}° směr ${nextLabel}.`
+                    : `${this.callsign}, ${fac.appName}, radar contact. Climb to ${altStr}${spdEn}, fly heading ${brg}° direct ${nextLabel}.`,
                 );
                 this.pending = {
                   kind: 'ack',
-                  buttonLabel: czApp ? `✓ Kurz ${brg}° / ${altStr}` : `✓ HDG ${brg}° / ${altStr}`,
+                  buttonLabel: czApp
+                    ? `✓ Kurz ${brg}° / ${altStr}${spdLim ? ` / ${spdLim} kt` : ''}`
+                    : `✓ HDG ${brg}° / ${altStr}${spdLim ? ` / ${spdLim} kt` : ''}`,
                   readback: czApp
-                    ? `Stoupám ${altStr}, kurz ${brg}°, ${this.callsign}.`
-                    : `Climbing ${altStr}, heading ${brg}°, ${this.callsign}.`,
+                    ? `Stoupám ${altStr}${spdLim ? `, max ${spdLim} kt` : ''}, kurz ${brg}°, ${this.callsign}.`
+                    : `Climbing ${altStr}${spdLim ? `, max ${spdLim} kt` : ''}, heading ${brg}°, ${this.callsign}.`,
                   apHeadingDeg: brgNum,
                   apAltitudeFt: climbAlt,
+                  apSpeedKt: spdLim,
                 };
               } else {
                 this.pushMsg(
@@ -920,6 +952,9 @@ export class AtcSystem {
                 const plan = computeApproachVector(acX, acZ, destination);
                 const hdgStr = fmtHdg(plan.headingDeg);
                 const turnRight = wrap180(plan.headingDeg - telemetry.headingDeg) >= 0;
+                const spdLim = this.getSectorSpeedLimitKt(plan.altitudeFt, plan.stage);
+                const spdCz = spdLim ? `, rychlost ${spdLim} kt` : '';
+                const spdEn = spdLim ? `, speed ${spdLim} knots` : '';
                 this.lastVectorHdg = plan.headingDeg;
                 this.lastVectorTimeSec = this.simTimeSec;
                 this.lastApproachStage = plan.stage;
@@ -930,39 +965,46 @@ export class AtcSystem {
                   'atc',
                   destFac.appName,
                   czNext
-                    ? `${this.callsign}, ${destFac.appName}, radarový kontakt, QNH ${Math.round(qnhHpa)}. Očekávejte ${ilsStrCz}, točte ${turnRight ? 'vpravo' : 'vlevo'} kurz ${hdgStr}° ${plan.reasonCz}, klesejte na ${plan.altitudeFt} ft${clearCz}.`
-                    : `${this.callsign}, ${destFac.appName}, radar contact, QNH ${Math.round(qnhHpa)}. Expect ${ilsStrEn}, turn ${turnRight ? 'right' : 'left'} heading ${hdgStr}° ${plan.reasonEn}, descend to ${plan.altitudeFt} ft${clearEn}.`,
+                    ? `${this.callsign}, ${destFac.appName}, radarový kontakt, QNH ${Math.round(qnhHpa)}. Očekávejte ${ilsStrCz}, točte ${turnRight ? 'vpravo' : 'vlevo'} kurz ${hdgStr}° ${plan.reasonCz}, klesejte na ${plan.altitudeFt} ft${spdCz}${clearCz}.`
+                    : `${this.callsign}, ${destFac.appName}, radar contact, QNH ${Math.round(qnhHpa)}. Expect ${ilsStrEn}, turn ${turnRight ? 'right' : 'left'} heading ${hdgStr}° ${plan.reasonEn}, descend to ${plan.altitudeFt} ft${spdEn}${clearEn}.`,
                 );
                 this.pending = {
                   kind: 'ack',
                   buttonLabel: plan.clearForApproach && destination.ilsId
-                    ? `✓ ILS ${hdgStr}° / ${plan.altitudeFt} ft`
+                    ? `✓ ILS ${hdgStr}° / ${plan.altitudeFt} ft${spdLim ? ` / ${spdLim} kt` : ''}`
                     : czNext
-                      ? `✓ Kurz ${hdgStr}° / ${plan.altitudeFt} ft`
-                      : `✓ HDG ${hdgStr}° / ${plan.altitudeFt} ft`,
+                      ? `✓ Kurz ${hdgStr}° / ${plan.altitudeFt} ft${spdLim ? ` / ${spdLim} kt` : ''}`
+                      : `✓ HDG ${hdgStr}° / ${plan.altitudeFt} ft${spdLim ? ` / ${spdLim} kt` : ''}`,
                   readback: czNext
-                    ? `Kurz ${hdgStr}°, klesám ${plan.altitudeFt} ft, QNH ${Math.round(qnhHpa)}, ${this.callsign}.`
-                    : `Heading ${hdgStr}°, descending ${plan.altitudeFt} ft, QNH ${Math.round(qnhHpa)}, ${this.callsign}.`,
+                    ? `Kurz ${hdgStr}°, klesám ${plan.altitudeFt} ft${spdCz}, QNH ${Math.round(qnhHpa)}, ${this.callsign}.`
+                    : `Heading ${hdgStr}°, descending ${plan.altitudeFt} ft${spdEn}, QNH ${Math.round(qnhHpa)}, ${this.callsign}.`,
                   apHeadingDeg: plan.headingDeg,
                   apAltitudeFt: plan.altitudeFt,
+                  apSpeedKt: spdLim,
                   apArmIls: plan.clearForApproach && Boolean(destination.ilsId),
                 };
               } else {
                 const appAltFt = Math.round((destination.elevationM * M_TO_FT + 2500) / 500) * 500;
+                const spdLim = this.getSectorSpeedLimitKt(appAltFt, 'DOWNWIND');
+                const spdCz = spdLim ? `, rychlost ${spdLim} kt` : '';
+                const spdEn = spdLim ? `, speed ${spdLim} knots` : '';
                 this.pushMsg(
                   'atc',
                   destFac.appName,
                   czNext
-                    ? `${this.callsign}, ${destFac.appName}, radarový kontakt, QNH ${Math.round(qnhHpa)}. Očekávejte ${ilsStrCz}, klesejte na ${appAltFt} ft.`
-                    : `${this.callsign}, ${destFac.appName}, radar contact, QNH ${Math.round(qnhHpa)}. Expect ${ilsStrEn}, descend to ${appAltFt} ft.`,
+                    ? `${this.callsign}, ${destFac.appName}, radarový kontakt, QNH ${Math.round(qnhHpa)}. Očekávejte ${ilsStrCz}, klesejte na ${appAltFt} ft${spdCz}.`
+                    : `${this.callsign}, ${destFac.appName}, radar contact, QNH ${Math.round(qnhHpa)}. Expect ${ilsStrEn}, descend to ${appAltFt} ft${spdEn}.`,
                 );
                 this.pending = {
                   kind: 'ack',
-                  buttonLabel: czNext ? `✓ Klesám ${appAltFt} ft` : `✓ Descend ${appAltFt} ft`,
+                  buttonLabel: czNext
+                    ? `✓ Klesám ${appAltFt} ft${spdLim ? ` / ${spdLim} kt` : ''}`
+                    : `✓ Descend ${appAltFt} ft${spdLim ? ` / ${spdLim} kt` : ''}`,
                   readback: czNext
-                    ? `Klesám ${appAltFt} ft, QNH ${Math.round(qnhHpa)}, ${this.callsign}.`
-                    : `Descending ${appAltFt} ft, QNH ${Math.round(qnhHpa)}, ${this.callsign}.`,
+                    ? `Klesám ${appAltFt} ft${spdCz}, QNH ${Math.round(qnhHpa)}, ${this.callsign}.`
+                    : `Descending ${appAltFt} ft${spdEn}, QNH ${Math.round(qnhHpa)}, ${this.callsign}.`,
                   apAltitudeFt: appAltFt,
+                  apSpeedKt: spdLim,
                 };
               }
             },
@@ -991,6 +1033,9 @@ export class AtcSystem {
             this.lastApproachStage = plan.stage;
             const turnRight = wrap180(plan.headingDeg - telemetry.headingDeg) >= 0;
             const hdgStr = fmtHdg(plan.headingDeg);
+            const spdLim = this.getSectorSpeedLimitKt(plan.altitudeFt, plan.stage);
+            const spdCz = spdLim ? `, rychlost ${spdLim} kt` : '';
+            const spdEn = spdLim ? `, speed ${spdLim} knots` : '';
             const appStrCz = destination.ilsId
               ? `přiblížení ILS dráha ${destination.runwayIdent}`
               : `vizuální přiblížení dráha ${destination.runwayIdent}`;
@@ -1004,21 +1049,22 @@ export class AtcSystem {
                 'atc',
                 this.station,
                 czCur
-                  ? `${this.callsign}, točte ${turnRight ? 'vpravo' : 'vlevo'} kurz ${hdgStr}° ${plan.reasonCz}, udržujte ${plan.altitudeFt} ft, povoleno ${appStrCz}.`
-                  : `${this.callsign}, turn ${turnRight ? 'right' : 'left'} heading ${hdgStr}° ${plan.reasonEn}, maintain ${plan.altitudeFt} ft, cleared ${appStrEn}.`,
+                  ? `${this.callsign}, točte ${turnRight ? 'vpravo' : 'vlevo'} kurz ${hdgStr}° ${plan.reasonCz}, udržujte ${plan.altitudeFt} ft${spdCz}, povoleno ${appStrCz}.`
+                  : `${this.callsign}, turn ${turnRight ? 'right' : 'left'} heading ${hdgStr}° ${plan.reasonEn}, maintain ${plan.altitudeFt} ft${spdEn}, cleared ${appStrEn}.`,
               );
               this.pending = {
                 kind: 'ack',
                 buttonLabel: destination.ilsId
-                  ? `✓ ILS ${hdgStr}° / ${plan.altitudeFt} ft`
+                  ? `✓ ILS ${hdgStr}° / ${plan.altitudeFt} ft${spdLim ? ` / ${spdLim} kt` : ''}`
                   : czCur
-                    ? `✓ Přiblížení ${hdgStr}°`
-                    : `✓ Approach ${hdgStr}°`,
+                    ? `✓ Přiblížení ${hdgStr}°${spdLim ? ` / ${spdLim} kt` : ''}`
+                    : `✓ Approach ${hdgStr}°${spdLim ? ` / ${spdLim} kt` : ''}`,
                 readback: czCur
-                  ? `Točím ${turnRight ? 'vpravo' : 'vlevo'} kurz ${hdgStr}°, ${plan.altitudeFt} ft, povoleno ${appStrCz}, ${this.callsign}.`
-                  : `Turning ${turnRight ? 'right' : 'left'} heading ${hdgStr}°, ${plan.altitudeFt} ft, cleared ${appStrEn}, ${this.callsign}.`,
+                  ? `Točím ${turnRight ? 'vpravo' : 'vlevo'} kurz ${hdgStr}°, ${plan.altitudeFt} ft${spdCz}, povoleno ${appStrCz}, ${this.callsign}.`
+                  : `Turning ${turnRight ? 'right' : 'left'} heading ${hdgStr}°, ${plan.altitudeFt} ft${spdEn}, cleared ${appStrEn}, ${this.callsign}.`,
                 apHeadingDeg: plan.headingDeg,
                 apAltitudeFt: plan.altitudeFt,
+                apSpeedKt: spdLim,
                 apArmIls: Boolean(destination.ilsId),
               };
             } else {
@@ -1026,17 +1072,20 @@ export class AtcSystem {
                 'atc',
                 this.station,
                 czCur
-                  ? `${this.callsign}, točte ${turnRight ? 'vpravo' : 'vlevo'} kurz ${hdgStr}° ${plan.reasonCz}, udržujte ${plan.altitudeFt} ft.`
-                  : `${this.callsign}, turn ${turnRight ? 'right' : 'left'} heading ${hdgStr}° ${plan.reasonEn}, maintain ${plan.altitudeFt} ft.`,
+                  ? `${this.callsign}, točte ${turnRight ? 'vpravo' : 'vlevo'} kurz ${hdgStr}° ${plan.reasonCz}, udržujte ${plan.altitudeFt} ft${spdCz}.`
+                  : `${this.callsign}, turn ${turnRight ? 'right' : 'left'} heading ${hdgStr}° ${plan.reasonEn}, maintain ${plan.altitudeFt} ft${spdEn}.`,
               );
               this.pending = {
                 kind: 'ack',
-                buttonLabel: czCur ? `✓ Kurz ${hdgStr}° / ${plan.altitudeFt} ft` : `✓ HDG ${hdgStr}° / ${plan.altitudeFt} ft`,
+                buttonLabel: czCur
+                  ? `✓ Kurz ${hdgStr}° / ${plan.altitudeFt} ft${spdLim ? ` / ${spdLim} kt` : ''}`
+                  : `✓ HDG ${hdgStr}° / ${plan.altitudeFt} ft${spdLim ? ` / ${spdLim} kt` : ''}`,
                 readback: czCur
-                  ? `Točím ${turnRight ? 'vpravo' : 'vlevo'} kurz ${hdgStr}°, ${plan.altitudeFt} ft, ${this.callsign}.`
-                  : `Turning ${turnRight ? 'right' : 'left'} heading ${hdgStr}°, ${plan.altitudeFt} ft, ${this.callsign}.`,
+                  ? `Točím ${turnRight ? 'vpravo' : 'vlevo'} kurz ${hdgStr}°, ${plan.altitudeFt} ft${spdCz}, ${this.callsign}.`
+                  : `Turning ${turnRight ? 'right' : 'left'} heading ${hdgStr}°, ${plan.altitudeFt} ft${spdEn}, ${this.callsign}.`,
                 apHeadingDeg: plan.headingDeg,
                 apAltitudeFt: plan.altitudeFt,
+                apSpeedKt: spdLim,
               };
             }
             return;
@@ -1260,32 +1309,110 @@ export class AtcSystem {
             this.todStep = 2;
             const descAlt = Math.max(appBaseFt + 1500, 6000);
             const descStr = fmtAltOrFl(descAlt);
+            const spdLim = this.getSectorSpeedLimitKt(descAlt);
+            const spdCz = spdLim ? `, max ${spdLim} kt pod FL100` : '';
+            const spdEn = spdLim ? `, max ${spdLim} knots below FL100` : '';
             this.pushMsg(
               'atc',
               this.station,
               czCur
-                ? `${this.callsign}, pokračujte v klesání na ${descStr}, QNH ${Math.round(qnhHpa)}.`
-                : `${this.callsign}, descend to ${descStr}, QNH ${Math.round(qnhHpa)}.`,
+                ? `${this.callsign}, pokračujte v klesání na ${descStr}${spdCz}, QNH ${Math.round(qnhHpa)}.`
+                : `${this.callsign}, descend to ${descStr}${spdEn}, QNH ${Math.round(qnhHpa)}.`,
             );
             this.pending = {
               kind: 'ack',
-              buttonLabel: czCur ? `✓ Klesám ${descStr}` : `✓ Descend ${descStr}`,
+              buttonLabel: czCur
+                ? `✓ Klesám ${descStr}${spdLim ? ` / ${spdLim} kt` : ''}`
+                : `✓ Descend ${descStr}${spdLim ? ` / ${spdLim} kt` : ''}`,
               readback: czCur
-                ? `Klesám na ${descStr}, QNH ${Math.round(qnhHpa)}, ${this.callsign}.`
-                : `Descending to ${descStr}, QNH ${Math.round(qnhHpa)}, ${this.callsign}.`,
+                ? `Klesám na ${descStr}${spdLim ? `, max ${spdLim} kt` : ''}, QNH ${Math.round(qnhHpa)}, ${this.callsign}.`
+                : `Descending to ${descStr}${spdLim ? `, max ${spdLim} kt` : ''}, QNH ${Math.round(qnhHpa)}, ${this.callsign}.`,
               apAltitudeFt: descAlt,
+              apSpeedKt: spdLim,
             };
             return;
           }
         }
 
-        // 3d-iv. Waypoint sequencing notification or off-course correction along flight plan
+        // 3d-iiib. Proactive sector speed reminder when exceeding 250 kt IAS below FL100
+        if (
+          this.aircraftCruiseKt > 250 &&
+          telemetry.altitudeFt < 9800 &&
+          telemetry.iasKt > 262 &&
+          this.simTimeSec - this.lastSpeedWarnSec > 45
+        ) {
+          this.lastSpeedWarnSec = this.simTimeSec;
+          this.pushMsg(
+            'atc',
+            this.station,
+            czCur
+              ? `${this.callsign}, maximální rychlost v sektoru pod FL100 je 250 kt, snižte na 250 kt.`
+              : `${this.callsign}, airspace speed limit below FL100 is 250 knots, reduce speed to 250 knots.`,
+          );
+          this.pending = {
+            kind: 'ack',
+            buttonLabel: czCur ? '✓ Snižuji na 250 kt' : '✓ Reduce 250 kt',
+            readback: czCur
+              ? `Snižuji na 250 kt, ${this.callsign}.`
+              : `Reducing to 250 knots, ${this.callsign}.`,
+            apSpeedKt: 250,
+          };
+          return;
+        }
+
+        // 3d-iv. Proactive next-waypoint clearance on approach, sequencing notification, or off-course correction
         if (activeLeg) {
           const vecHdg = roundHdg5(activeLeg.bearingDeg);
           const hdgErr = Math.abs(wrap180(telemetry.headingDeg - vecHdg));
           const legChanged = Boolean(this.lastLegWpId) && activeLeg.waypoint.id !== this.lastLegWpId;
           if (!this.lastLegWpId) {
             this.lastLegWpId = activeLeg.waypoint.id;
+          }
+
+          // Proactive early direct clearance to the NEXT waypoint while approaching an enroute waypoint
+          const curDistNm = activeLeg.distM * M_TO_NM;
+          const leadNm = Math.min(9.5, Math.max(3.8, telemetry.gsKt / 46));
+          if (
+            !activeLeg.isFinalDestination &&
+            activeLeg.nextWaypoint &&
+            activeLeg.nextBearingDeg !== undefined &&
+            activeLeg.nextDistM !== undefined &&
+            curDistNm <= leadNm &&
+            this.proactiveOfferedWpId !== activeLeg.waypoint.id
+          ) {
+            const nextWp = activeLeg.nextWaypoint;
+            const nextHdg = roundHdg5(activeLeg.nextBearingDeg);
+            const nextDistNm = activeLeg.nextDistM * M_TO_NM;
+            const turnRight = wrap180(nextHdg - telemetry.headingDeg) >= 0;
+            const hdgStr = fmtHdg(nextHdg);
+            const spdLim = this.getSectorSpeedLimitKt(telemetry.altitudeFt);
+            const spdCz = spdLim && telemetry.iasKt > spdLim + 8 ? `, udržujte max ${spdLim} kt` : '';
+            const spdEn = spdLim && telemetry.iasKt > spdLim + 8 ? `, maintain max ${spdLim} kt` : '';
+
+            this.proactiveOfferedWpId = activeLeg.waypoint.id;
+            this.lastVectorHdg = nextHdg;
+            this.lastVectorTimeSec = this.simTimeSec;
+            this.pushMsg(
+              'atc',
+              this.station,
+              czCur
+                ? `${this.callsign}, při přiblížení k ${activeLeg.waypoint.label} pokračujte přímo na ${nextWp.label} (${nextDistNm.toFixed(0)} NM), točte ${turnRight ? 'vpravo' : 'vlevo'} kurz ${hdgStr}°${spdCz}.`
+                : `${this.callsign}, approaching ${activeLeg.waypoint.label}, cleared direct ${nextWp.label} (${nextDistNm.toFixed(0)} NM), turn ${turnRight ? 'right' : 'left'} heading ${hdgStr}°${spdEn}.`,
+            );
+            this.pending = {
+              kind: 'ack',
+              buttonLabel: `✓ Přímo ${nextWp.label} (${hdgStr}°)`,
+              readback: czCur
+                ? `Přímo ${nextWp.label}, kurz ${hdgStr}°, ${this.callsign}.`
+                : `Direct ${nextWp.label}, heading ${hdgStr}°, ${this.callsign}.`,
+              apHeadingDeg: nextHdg,
+              apSpeedKt: spdLim && telemetry.iasKt > spdLim + 8 ? spdLim : undefined,
+              advanceWaypoint: true,
+              onConfirm: () => {
+                this.lastLegWpId = nextWp.id;
+              },
+            };
+            return;
           }
 
           if (legChanged) {

@@ -120,8 +120,8 @@ export class AutopilotPanel {
     this.sync();
   }
 
-  /** Pre-stage heading and/or altitude from an accepted ATC clearance; pilot commits with ↵ */
-  stageFromAtc(hdgDeg?: number, altFt?: number): void {
+  /** Pre-stage heading, altitude, and/or speed from an accepted ATC clearance; pilot commits with ↵ */
+  stageFromAtc(hdgDeg?: number, altFt?: number, spdKt?: number): void {
     if (hdgDeg !== undefined) {
       const wrapped = Math.round(((hdgDeg % 360) + 360) % 360);
       this.pendingHdg = wrapped === this.ap.state.hdgBugDeg ? null : wrapped;
@@ -129,6 +129,10 @@ export class AutopilotPanel {
     if (altFt !== undefined) {
       const clamped = Math.max(500, Math.min(this.ap.state.maxAltFt, Math.round(altFt / 100) * 100));
       this.pendingAlt = clamped === this.ap.state.altBugFt ? null : clamped;
+    }
+    if (spdKt !== undefined && this.ap.state.hasAutothrottle) {
+      const clampedSpd = Math.max(50, Math.min(420, Math.round(spdKt / 5) * 5));
+      this.pendingSpd = clampedSpd === this.ap.state.spdBugKt ? null : clampedSpd;
     }
     this.lastKey = '';
     this.sync();
