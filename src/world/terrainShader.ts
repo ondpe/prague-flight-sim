@@ -83,21 +83,21 @@ export const SEASON_PALETTES: Record<SeasonId, SeasonPalette> = {
   winter: {
     id: 'winter',
     label: 'Zima',
-    valley: '#cfd9e3',
-    fieldA: '#dce4ec',
-    fieldB: '#cad4df', // subtle snow-covered field patchwork
-    upland: '#d7e0ea',
-    mountain: '#e6edf5',
-    forestA: '#2d443c', // dark winter pine/spruce
-    forestB: '#495f58', // snow-dusted conifer ridges
+    valley: '#6b7556', // dormant winter grass & muted lowlands (snow driven by climate snowline)
+    fieldA: '#7d7a5d', // fallow winter fields
+    fieldB: '#6e634c', // damp dark winter soil
+    upland: '#666b54',
+    mountain: '#5b6156',
+    forestA: '#294036', // dark winter pine/spruce
+    forestB: '#3f5043', // bare deciduous & mixed winter ridges
     urban: '#a6aeb8',
     industrial: '#959ca6',
     slopeRock: '#6f737a',
     cliffRock: '#595e66',
     water: '#224c73',
     snow: '#e7eef6',
-    snowLineM: 160,
-    hemiGround: '#8c99a8',
+    snowLineM: 460,
+    hemiGround: '#6c7782',
   },
 };
 
@@ -557,27 +557,27 @@ ${splatSampleCode}`,
       tSrgb(0.42, 0.49, 0.29) * sSpr +
       tSrgb(0.35, 0.49, 0.28) * sSum +
       tSrgb(0.48, 0.49, 0.27) * sAut +
-      tSrgb(0.86, 0.89, 0.93) * sWin;
+      tSrgb(0.34, 0.40, 0.28) * sWin;
     vec3 nFieldA =
       tSrgb(0.49, 0.54, 0.33) * sSpr +
       tSrgb(0.44, 0.55, 0.31) * sSum +
       tSrgb(0.62, 0.53, 0.28) * sAut +
-      tSrgb(0.89, 0.92, 0.95) * sWin;
+      tSrgb(0.41, 0.43, 0.30) * sWin;
     vec3 nFieldB =
       tSrgb(0.59, 0.55, 0.35) * sSpr +
       tSrgb(0.55, 0.55, 0.33) * sSum +
       tSrgb(0.55, 0.38, 0.24) * sAut +
-      tSrgb(0.82, 0.86, 0.90) * sWin;
+      tSrgb(0.38, 0.34, 0.26) * sWin;
     vec3 nUpland =
       tSrgb(0.46, 0.45, 0.32) * sSpr +
       tSrgb(0.41, 0.44, 0.29) * sSum +
       tSrgb(0.50, 0.36, 0.24) * sAut +
-      tSrgb(0.87, 0.91, 0.95) * sWin;
+      tSrgb(0.36, 0.34, 0.27) * sWin;
     vec3 nMountain =
       tSrgb(0.43, 0.44, 0.37) * sSpr +
       tSrgb(0.39, 0.39, 0.33) * sSum +
       tSrgb(0.43, 0.36, 0.28) * sAut +
-      tSrgb(0.91, 0.94, 0.97) * sWin;
+      tSrgb(0.35, 0.36, 0.34) * sWin;
     vec3 nForestA =
       tSrgb(0.16, 0.30, 0.21) * sSpr +
       tSrgb(0.15, 0.28, 0.20) * sSum +
@@ -630,11 +630,29 @@ ${splatSampleCode}`,
   tLandCol = mix(tLandCol, lSlopeRock, tRockW * 0.72 * (1.0 - tUrbanW * 0.6));
   tLandCol = mix(tLandCol, lCliffRock, tCliffW * 0.75);
 
-  // 4. Regional seasonal snowline (adapts to latitude & maritime/Mediterranean moderation)
-  float latSnowShift = (50.0 - tLatEff) * 90.0;
-  float winterMildBoost = (wMed * 520.0 + wOceanic * 420.0) * sWin;
-  float northSnowDrop = wNorth * (180.0 * sWin + 220.0 * (sSpr + sAut));
-  float localSnowLineM = max(10.0, uSnowLineM + latSnowShift + winterMildBoost - northSnowDrop);
+  // 4. European climate-aware seasonal snowline
+  // - South of the Alps (~46°N divide): snowline jumps high into the peaks (1350-1500m Po/N.Italy, 2000-2800m S.Italy/Sicily/Spain)
+  // - Atlantic/Gulf Stream West (England, Wales, Ireland, Benelux, W.France): snow-free mild winters (~1450-1600m)
+  // - Scotland: maritime-moderated lowlands, winter snow only on high Highland summits (~850-1050m)
+  // - Central Europe (Czechia, N.Alps, Poland): winter snowline ~380-650m (valleys crisp winter, hills & mountains snowy)
+  // - Boreal Scandinavia (Norway, Sweden, Finland): winter snow down to sea level
+  float wSouthAlps = smoothstep(46.6, 44.8, tLatEff);
+  float wAtlanticMild = smoothstep(7.5, 1.5, tLonEff) * smoothstep(42.5, 48.0, tLatEff) * smoothstep(61.0, 54.5, tLatEff);
+  float wScottishMar = smoothstep(2.0, -3.5, tLonEff) * smoothstep(54.5, 57.5, tLatEff) * smoothstep(61.5, 58.5, tLatEff);
+  float wBorealSnow = smoothstep(55.0, 61.0, tLatEff) * smoothstep(3.5, 10.0, tLonEff);
+  float wContEast = smoothstep(11.0, 21.0, tLonEff) * smoothstep(46.5, 49.5, tLatEff);
+
+  float latSnowShift = (50.0 - tLatEff) * 75.0;
+  float southAlpsBoost =
+    wSouthAlps * (820.0 * sWin + 520.0 * (sSpr + sAut) + 420.0 * sSum) +
+    wMed * (680.0 * sWin + 480.0 * (sSpr + sAut) + 480.0 * sSum);
+  float maritimeBoost =
+    wAtlanticMild * (1150.0 * sWin + 450.0 * (sSpr + sAut) + 400.0 * sSum) +
+    wScottishMar * (720.0 * sWin + 250.0 * (sSpr + sAut));
+  float coldDrop =
+    wBorealSnow * (560.0 * sWin + 320.0 * (sSpr + sAut) + 220.0 * sSum) +
+    wContEast * (140.0 * sWin + 80.0 * (sSpr + sAut));
+  float localSnowLineM = max(-40.0, uSnowLineM + latSnowShift + southAlpsBoost + maritimeBoost - coldDrop);
 
   float tSnowNoise = (tMacroNoise - 0.5) * 90.0;
   float tSnowW = smoothstep(localSnowLineM - 70.0, localSnowLineM + 140.0, tElev + tSnowNoise);
@@ -656,7 +674,7 @@ ${splatSampleCode}`,
   };
 
   mat.customProgramCacheKey = () =>
-    `cz-smooth-terrain-v3-${hasSplat ? 'splat' : 'base'}-${hasCutout ? 'cutout' : 'full'}-${hasSeaWater ? 'sea' : 'land'}`;
+    `cz-smooth-terrain-v4-${hasSplat ? 'splat' : 'base'}-${hasCutout ? 'cutout' : 'full'}-${hasSeaWater ? 'sea' : 'land'}`;
 
   return mat;
 }
