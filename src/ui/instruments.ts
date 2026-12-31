@@ -1209,26 +1209,7 @@ export class InstrumentPanel {
 
     const pxPerM = ND_ARC_R / (this.ndRangeNm * 1852);
 
-    // 0a. Airbus A320 Selected Heading (HDG) cyan dashed line from aircraft to compass arc
-    if (isAirbus && ctx.apEngaged && ctx.apLateralMode === 'HDG') {
-      const relHdgRad = (ctx.hdgBugDeg - headingDeg) * DEG_TO_RAD;
-      const hx = ND_CX + Math.sin(relHdgRad) * ND_ARC_R;
-      const hy = ND_CY - Math.cos(relHdgRad) * ND_ARC_R;
-      g.appendChild(
-        el('line', {
-          x1: ND_CX,
-          y1: ND_CY,
-          x2: hx.toFixed(1),
-          y2: hy.toFixed(1),
-          stroke: '#38bdf8',
-          'stroke-width': 1.25,
-          'stroke-dasharray': '5 3.5',
-          opacity: 0.9,
-        }),
-      );
-    }
-
-    // 0b. Stabilized predictive flight-path trend vector (5 / 10 / 15 min intervals)
+    // 0. Stabilized predictive flight-path trend vector (5 / 10 / 15 min intervals)
     // Shown only when autopilot is engaged (hidden during manual flight so it never whips around).
     const gsMps = gsKt * KT_TO_MPS;
     if (ctx.apEngaged && gsMps > 8) {
